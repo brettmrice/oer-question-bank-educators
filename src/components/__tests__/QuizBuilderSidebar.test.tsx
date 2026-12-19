@@ -1939,30 +1939,42 @@ describe('QuizBuilderSidebar', () => {
       within(exportCard).queryByRole('button', { name: /D2L Brightspace.*\.csv/i }),
     ).not.toBeInTheDocument();
 
-    // Sync text exports (Aiken, HTML, Markdown, JSON) + Answer Key checkbox
-    await user.click(within(exportCard).getByRole('button', { name: /Aiken Format/i }));
-    expect(triggerTextDownload).toHaveBeenCalledWith(
-      expect.any(String),
-      expect.stringMatching(/_Aiken\.txt$/),
-      'text/plain;charset=utf-8',
-    );
+    // Async text exports (Aiken, HTML, Markdown) and sync JSON export
+    const aikenButton = within(exportCard).getByRole('button', { name: /Aiken Format/i });
+    await user.click(aikenButton);
+    await waitFor(() => {
+      expect(triggerTextDownload).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.stringMatching(/_Aiken\.txt$/),
+        'text/plain;charset=utf-8',
+      );
+      expect(aikenButton).toBeEnabled();
+    });
 
     // Answer Key & Rationales checkbox is removed
     expect(within(exportCard).queryByRole('checkbox')).not.toBeInTheDocument();
 
-    await user.click(within(exportCard).getByRole('button', { name: /Printable HTML/i }));
-    expect(triggerTextDownload).toHaveBeenCalledWith(
-      expect.any(String),
-      expect.stringMatching(/_printable\.html$/),
-      'text/html;charset=utf-8',
-    );
+    const htmlButton = within(exportCard).getByRole('button', { name: /Printable HTML/i });
+    await user.click(htmlButton);
+    await waitFor(() => {
+      expect(triggerTextDownload).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.stringMatching(/_printable\.html$/),
+        'text/html;charset=utf-8',
+      );
+      expect(htmlButton).toBeEnabled();
+    });
 
-    await user.click(within(exportCard).getByRole('button', { name: /Printable Markdown/i }));
-    expect(triggerTextDownload).toHaveBeenCalledWith(
-      expect.any(String),
-      expect.stringMatching(/\.md$/),
-      'text/markdown;charset=utf-8',
-    );
+    const markdownButton = within(exportCard).getByRole('button', { name: /Printable Markdown/i });
+    await user.click(markdownButton);
+    await waitFor(() => {
+      expect(triggerTextDownload).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.stringMatching(/\.md$/),
+        'text/markdown;charset=utf-8',
+      );
+      expect(markdownButton).toBeEnabled();
+    });
 
     await user.click(within(exportCard).getByRole('button', { name: /Export Quiz JSON/i }));
     expect(triggerTextDownload).toHaveBeenCalledWith(
