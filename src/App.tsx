@@ -13,7 +13,6 @@ import React, {
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
   AlertCircle,
-  CheckCircle2,
   ChevronsLeft,
   ChevronsRight,
   ClipboardList,
@@ -364,10 +363,6 @@ export function App(): React.ReactElement {
   );
   const [feedbackDrawerOpen, setFeedbackDrawerOpen] = useState<boolean>(false);
   const [errataQuestion, setErrataQuestion] = useState<QuestionRecord | null>(null);
-  const [notice, setNotice] = useState<{ id: number; message: string; isError: boolean } | null>(
-    null,
-  );
-  const noticeTimerRef = useRef<number | null>(null);
 
   // Explorer Query State (independent filter states for Explore vs Search modes)
   const [sidebarMode, setSidebarMode] = useState<'explore' | 'search'>('explore');
@@ -777,28 +772,7 @@ export function App(): React.ReactElement {
     };
   }, [manifest, sidebarMode, searchVocabulary]);
 
-  const showNotice = useCallback((msg: string) => {
-    const trimmed = msg.trim();
-    if (!trimmed) return;
-    const isError =
-      /\b(error|failed|unable|mismatch|invalid|not configured|denied|expired)\b/i.test(trimmed);
-    setNotice({ id: Date.now(), message: trimmed, isError });
-    if (noticeTimerRef.current !== null) {
-      window.clearTimeout(noticeTimerRef.current);
-    }
-    noticeTimerRef.current = window.setTimeout(() => {
-      setNotice(null);
-      noticeTimerRef.current = null;
-    }, 6000);
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      if (noticeTimerRef.current !== null) {
-        window.clearTimeout(noticeTimerRef.current);
-      }
-    };
-  }, []);
+  const showNotice = useCallback((_msg: string) => {}, []);
 
   const activateAuthenticatedSession = useCallback(
     async (session: GitHubSession, options: { isFreshLogin: boolean }) => {
@@ -2899,6 +2873,9 @@ export function App(): React.ReactElement {
             catalogItem={adaptiveSession.catalogItem}
             initialPresetId={adaptiveSession.presetId}
             isEducatorPreview={adaptiveSession.isEducatorPreview ?? true}
+            isAuthenticated={Boolean(githubSession)}
+            githubAuthBusy={githubAuthBusy}
+            onOpenLocalOnlyModal={() => setLocalOnlyModalOpen(true)}
             onExit={() => {
               const nextView = adaptiveSession.returnView ?? 'explore';
               setAdaptiveSession(null);
@@ -4084,33 +4061,6 @@ export function App(): React.ReactElement {
       )}
 
       <TruncatedTextTooltip />
-
-      {notice && (
-        <div
-          role="status"
-          aria-live="polite"
-          className={`fixed bottom-4 right-4 z-50 flex max-w-md items-start gap-2.5 rounded-xl border px-4 py-3 text-sm shadow-lg backdrop-blur-sm ${
-            notice.isError
-              ? 'border-rose-300 bg-rose-50/95 text-rose-950 dark:border-rose-800 dark:bg-rose-950/95 dark:text-rose-100'
-              : 'border-emerald-300 bg-emerald-50/95 text-emerald-950 dark:border-emerald-800 dark:bg-emerald-950/95 dark:text-emerald-100'
-          }`}
-        >
-          {notice.isError ? (
-            <AlertCircle className="h-4 w-4 text-rose-600 dark:text-rose-400 mt-0.5 shrink-0" />
-          ) : (
-            <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400 mt-0.5 shrink-0" />
-          )}
-          <span className="flex-1 leading-snug">{notice.message}</span>
-          <button
-            type="button"
-            onClick={() => setNotice(null)}
-            aria-label="Dismiss notification"
-            className="rounded p-0.5 opacity-70 hover:opacity-100 cursor-pointer"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      )}
     </div>
   );
 }

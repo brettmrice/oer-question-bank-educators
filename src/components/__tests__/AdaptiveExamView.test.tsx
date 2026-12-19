@@ -12,6 +12,7 @@ import type { ManifestData, QuestionRecord } from '@/types/question';
 vi.mock('@/lib/duckdb', () => ({
   queryAdaptivePoolIndex: vi.fn(),
   fetchQuestionsByIds: vi.fn(),
+  resolveCandidateShards: vi.fn(() => undefined),
 }));
 
 function buildMockQuestions(count: number): QuestionRecord[] {
@@ -236,26 +237,60 @@ describe('AdaptiveExamView', () => {
     expect(screen.queryByText(/^A\)$/)).not.toBeInTheDocument();
     expect(screen.queryByText(/^B\)$/)).not.toBeInTheDocument();
 
-    // Pause & Save, then remount and verify Resume card appears
+    // Pause & Save, then remount and verify History bar + slide-in History panel
     await user.click(screen.getByRole('button', { name: /Pause & Save/i }));
     unmount();
 
-    render(
+    const { container } = render(
       <AdaptiveExamView
         manifest={MOCK_MANIFEST}
         catalogItem={catalogItem}
+        isAuthenticated={true}
         onExit={vi.fn()}
         onNotice={vi.fn()}
       />,
     );
 
     await waitFor(() => {
-      expect(screen.getByText(/Saved In-Progress Attempt Available/i)).toBeInTheDocument();
+      expect(screen.getByText('1 in progress')).toBeInTheDocument();
     });
+    // Standalone top amber banner is no longer rendered on initial setup
+    expect(screen.queryByText(/Saved In-Progress Attempt Available/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Resume Attempt/i })).not.toBeInTheDocument();
+
+    // Open slide-in History pane using dual-track horizontal transition inside 820px middle column
+    await user.click(screen.getByRole('button', { name: /^View$/i }));
+    const trackEl = container.querySelector('[data-setup-track]');
+    expect(trackEl).toBeInTheDocument();
+    expect(trackEl?.parentElement).toHaveClass('overflow-x-hidden');
+    expect(trackEl?.parentElement?.parentElement).toHaveClass('max-w-[820px]');
+    await waitFor(() => {
+      expect(screen.queryByText(/Exam Length & Timing Preset/i)).not.toBeInTheDocument();
+    });
+    expect(screen.getByText('In Progress (1)')).toBeInTheDocument();
+    expect(screen.getByText('Completed (0)')).toBeInTheDocument();
+    expect(screen.getByText('No completed attempts.')).toBeInTheDocument();
+    expect(screen.getByText('Saved In-Progress Attempt')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Resume Attempt/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Discard/i })).toBeInTheDocument();
+    expect(screen.queryByText(/Live pool:/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Exit Preview/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Begin Preview/i })).not.toBeInTheDocument();
+
+    // Return to setup config pane
+    await user.click(screen.getByRole('button', { name: /^Return$/i }));
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: /^Return$/i })).not.toBeInTheDocument();
+    });
+    expect(container.querySelector('[data-setup-track="config"]')).toBeInTheDocument();
+    expect(screen.getByText(/Exam Length & Timing Preset/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Exit Preview/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Begin Preview/i })).toBeInTheDocument();
   });
 
-  it('renders Exit Exam when not in educator preview and omits the Local Only card', () => {
+  it('renders auth-aware History bar and educator preview labels', async () => {
+    const user = userEvent.setup();
+    const onOpenLocalOnlyModal = vi.fn();
     const catalogItem = buildBuiltinAdaptivePrebuilts(MOCK_MANIFEST)[0];
 
     const { rerender } = render(
@@ -263,6 +298,7 @@ describe('AdaptiveExamView', () => {
         manifest={MOCK_MANIFEST}
         catalogItem={catalogItem}
         isEducatorPreview={false}
+        onOpenLocalOnlyModal={onOpenLocalOnlyModal}
         onExit={vi.fn()}
         onNotice={vi.fn()}
       />,
@@ -272,13 +308,21 @@ describe('AdaptiveExamView', () => {
     expect(screen.queryByRole('button', { name: /Exit Preview/i })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Begin Assessment/i })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Begin Preview/i })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Local Only — GitHub Login/i })).not.toBeInTheDocument();
+    expect(
+      screen.getByText(/Sign in to view attempt history for this assessment/i),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^View$/i })).not.toBeInTheDocument();
+    const loginBtn = screen.getByRole('button', { name: /Local Only — GitHub Login/i });
+    await user.click(loginBtn);
+    expect(onOpenLocalOnlyModal).toHaveBeenCalledTimes(1);
 
     rerender(
       <AdaptiveExamView
         manifest={MOCK_MANIFEST}
         catalogItem={catalogItem}
         isEducatorPreview={true}
+        isAuthenticated={true}
+        onOpenLocalOnlyModal={onOpenLocalOnlyModal}
         onExit={vi.fn()}
         onNotice={vi.fn()}
       />,
@@ -288,6 +332,214 @@ describe('AdaptiveExamView', () => {
     expect(screen.getByRole('button', { name: /Begin Preview/i })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Begin Assessment/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Local Only — GitHub Login/i })).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByText('No attempts yet')).toBeInTheDocument();
+    });
+    expect(screen.queryByRole('button', { name: /^View$/i })).not.toBeInTheDocument();
+  });
+
+  it('lists multiple in-progress attempts before completed attempts and updates stats on discard', async () => {
+    const user = userEvent.setup();
+    const catalogItem = buildBuiltinAdaptivePrebuilts(MOCK_MANIFEST)[0];
+
+    await db.adaptiveAttempts.bulkPut([
+      {
+        id: 'att_inprog_older',
+        catalogId: catalogItem.id,
+        title: catalogItem.title,
+        mode: 'tutor',
+        presetId: catalogItem.adaptiveConfig!.defaultPresetId,
+        totalQuestions: 25,
+        timeLimitSeconds: null,
+        remainingSeconds: null,
+        elapsedSeconds: 120,
+        status: 'in_progress',
+        disciplineSchedule: ['BB'],
+        items: [],
+        currentIndex: 0,
+        currentTheta: 0,
+        currentSe: 1.25,
+        startedAt: '2026-12-01T10:00:00Z',
+        updatedAt: '2026-12-01T10:05:00Z',
+      },
+      {
+        id: 'att_inprog_newer',
+        catalogId: catalogItem.id,
+        title: catalogItem.title,
+        mode: 'exam',
+        presetId: catalogItem.adaptiveConfig!.defaultPresetId,
+        totalQuestions: 50,
+        timeLimitSeconds: 4500,
+        remainingSeconds: 4200,
+        elapsedSeconds: 300,
+        status: 'in_progress',
+        disciplineSchedule: ['BB'],
+        items: [],
+        currentIndex: 0,
+        currentTheta: 0,
+        currentSe: 1.25,
+        startedAt: '2026-12-02T10:00:00Z',
+        updatedAt: '2026-12-02T10:10:00Z',
+      },
+      {
+        id: 'att_completed',
+        catalogId: catalogItem.id,
+        title: catalogItem.title,
+        mode: 'exam',
+        presetId: catalogItem.adaptiveConfig!.defaultPresetId,
+        totalQuestions: 25,
+        timeLimitSeconds: 2280,
+        remainingSeconds: 900,
+        elapsedSeconds: 1380,
+        status: 'completed',
+        disciplineSchedule: ['BB'],
+        items: [],
+        currentIndex: 0,
+        currentTheta: 0.5,
+        currentSe: 0.4,
+        finalScore: 510,
+        finalCiLow: 460,
+        finalCiHigh: 560,
+        finalBand: 'clear_pass',
+        startedAt: '2026-12-03T10:00:00Z',
+        updatedAt: '2026-12-03T10:25:00Z',
+        completedAt: '2026-12-03T10:25:00Z',
+      },
+    ]);
+
+    render(
+      <AdaptiveExamView
+        manifest={MOCK_MANIFEST}
+        catalogItem={catalogItem}
+        isAuthenticated={true}
+        onExit={vi.fn()}
+        onNotice={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('2 in progress • 1 completed')).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: /^View$/i }));
+    await waitFor(() => {
+      expect(screen.queryByText(/Exam Length & Timing Preset/i)).not.toBeInTheDocument();
+    });
+
+    expect(screen.getByText('In Progress (2)')).toBeInTheDocument();
+    expect(screen.getByText('Completed (1)')).toBeInTheDocument();
+
+    const inProgHeadings = screen.getAllByText('Saved In-Progress Attempt');
+    expect(inProgHeadings).toHaveLength(2);
+    const completedScore = screen.getByText(/Score: 510/i);
+    // Verify both in-progress pills appear before the completed pill in DOM order
+    expect(
+      inProgHeadings[0].compareDocumentPosition(inProgHeadings[1]) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      inProgHeadings[1].compareDocumentPosition(completedScore) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    // Discard one in-progress attempt and verify stats update
+    await user.click(screen.getAllByRole('button', { name: /Discard/i })[0]);
+    await waitFor(() => {
+      expect(screen.getByText('1 in progress • 1 completed')).toBeInTheDocument();
+    });
+    expect(screen.getByText('In Progress (1)')).toBeInTheDocument();
+    expect(screen.getAllByText('Saved In-Progress Attempt')).toHaveLength(1);
+  });
+
+  it('supports Local Only history viewing after creating an attempt while logged out and pins the History bar', async () => {
+    const user = userEvent.setup();
+    const onOpenLocalOnlyModal = vi.fn();
+    const catalogItem = buildBuiltinAdaptivePrebuilts(MOCK_MANIFEST)[0];
+
+    const { container } = render(
+      <AdaptiveExamView
+        manifest={MOCK_MANIFEST}
+        catalogItem={catalogItem}
+        isAuthenticated={false}
+        onOpenLocalOnlyModal={onOpenLocalOnlyModal}
+        onExit={vi.fn()}
+        onNotice={vi.fn()}
+      />,
+    );
+
+    // Initially logged out with 0 local attempts: sign-in notice + button in pinned footer
+    await waitFor(() => {
+      expect(
+        screen.getByText(/Sign in to view attempt history for this assessment/i),
+      ).toBeInTheDocument();
+    });
+    const footerEl = screen
+      .getByText(/Sign in to view attempt history for this assessment/i)
+      .closest('.shrink-0') as HTMLElement | null;
+    expect(footerEl).toBeInTheDocument();
+    expect(container.querySelector('.overflow-y-auto')).not.toContainElement(footerEl);
+    expect(screen.getByRole('button', { name: /Local Only — GitHub Login/i })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^View$/i })).not.toBeInTheDocument();
+
+    // Start a Tutor Mode attempt and pause & save while still logged out
+    await user.click(screen.getByText(/Tutor Mode/i));
+    await user.click(screen.getAllByRole('button', { name: /Begin Preview/i })[0]);
+    await waitFor(() => {
+      expect(screen.getByText(/Question 1 of 2/i)).toBeInTheDocument();
+    });
+    await user.click(screen.getByRole('button', { name: /Pause & Save/i }));
+
+    // Bottom bar now shows local stats and View button (login button removed from bottom bar)
+    await waitFor(() => {
+      expect(screen.getByText('1 in progress')).toBeInTheDocument();
+    });
+    expect(screen.getByRole('button', { name: /^View$/i })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Local Only — GitHub Login/i })).not.toBeInTheDocument();
+
+    // Open slide-in History panel: shows Local Only History notice + login button
+    await user.click(screen.getByRole('button', { name: /^View$/i }));
+    await waitFor(() => {
+      expect(screen.queryByText(/Exam Length & Timing Preset/i)).not.toBeInTheDocument();
+    });
+    expect(container.querySelector('[data-setup-track="history"]')).toBeInTheDocument();
+    expect(screen.getByText('Local Only History')).toBeInTheDocument();
+    expect(
+      screen.getByText(/Viewing local attempts only\. Sign in with GitHub to view all attempts\./i),
+    ).toBeInTheDocument();
+    expect(screen.getByText('In Progress (1)')).toBeInTheDocument();
+    expect(screen.getByText('Completed (0)')).toBeInTheDocument();
+    expect(screen.getByText('Saved In-Progress Attempt')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Resume Attempt/i })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /Local Only — GitHub Login/i }));
+    expect(onOpenLocalOnlyModal).toHaveBeenCalledTimes(1);
+
+    // Resuming from History and pausing returns directly to the History view
+    await user.click(screen.getByRole('button', { name: /Resume Attempt/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Question 1 of 2/i)).toBeInTheDocument();
+    });
+    await user.click(screen.getByRole('button', { name: /Pause & Save/i }));
+    await waitFor(() => {
+      expect(screen.getByText('In Progress (1)')).toBeInTheDocument();
+    });
+    expect(container.querySelector('[data-setup-track="history"]')).toBeInTheDocument();
+    expect(screen.queryByText(/Exam Length & Timing Preset/i)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Return$/i })).toBeInTheDocument();
+
+    // Discard the only local attempt and Return to setup -> sign-in bar returns
+    await user.click(screen.getByRole('button', { name: /Discard/i }));
+    await waitFor(() => {
+      expect(screen.getByText('No attempts yet')).toBeInTheDocument();
+    });
+    await user.click(screen.getByRole('button', { name: /^Return$/i }));
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: /^Return$/i })).not.toBeInTheDocument();
+    });
+    expect(
+      screen.getByText(/Sign in to view attempt history for this assessment/i),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Local Only — GitHub Login/i })).toBeInTheDocument();
   });
 
   it('shows "Loading all questions..." with 0-100% progress bar until the first question is ready', async () => {
