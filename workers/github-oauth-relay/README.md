@@ -1,4 +1,4 @@
-# MLS OER GitHub OAuth Token Relay (Stateless Cloudflare Worker)
+# Laboratory Science OER GitHub OAuth Token Relay (Stateless Cloudflare Worker)
 
 GitHub's OAuth Web Application Flow requires exchanging the short-lived `code` parameter for an `access_token` using the OAuth App's `client_secret`, which cannot be embedded in a static SPA.
 
