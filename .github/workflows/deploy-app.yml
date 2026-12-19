@@ -51,6 +51,7 @@ jobs:
           VITE_GISCUS_REPO_ID: ${{ vars.VITE_GISCUS_REPO_ID || '' }}
           VITE_GISCUS_CATEGORY: ${{ vars.VITE_GISCUS_CATEGORY || 'Question Discussions' }}
           VITE_GISCUS_CATEGORY_ID: ${{ vars.VITE_GISCUS_CATEGORY_ID || '' }}
+          VITE_LEARNER_API_URL: ${{ vars.VITE_LEARNER_API_URL || '' }}
         run: npm run build
 
       - name: Setup GitHub Pages
