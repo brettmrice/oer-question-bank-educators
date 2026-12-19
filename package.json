@@ -6,8 +6,11 @@
   "license": "CC0-1.0",
   "scripts": {
     "dev": "vite",
+    "dev:learner": "vite --mode learner --port 5174",
     "build": "tsc -b && vite build",
+    "build:learner": "tsc -b && vite build --mode learner",
     "preview": "vite preview",
+    "preview:learner": "vite preview --port 4174",
     "test": "vitest run",
     "test:watch": "vitest"
   },

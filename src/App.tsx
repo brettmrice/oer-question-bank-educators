@@ -83,6 +83,11 @@ const QuestionErrataModal = lazy(() =>
 const QuestionRemixModal = lazy(() =>
   import('@/components/QuestionRemixModal').then((m) => ({ default: m.QuestionRemixModal })),
 );
+const CoursesLearnersView = lazy(() =>
+  import('@/components/courses/CoursesLearnersView').then((m) => ({
+    default: m.CoursesLearnersView,
+  })),
+);
 import { OverflowBlurScrollArea } from '@/components/ui/OverflowBlurScrollArea';
 import { Select } from '@/components/ui/Select';
 import { TruncatedTextTooltip } from '@/components/ui/TruncatedTextTooltip';
@@ -274,7 +279,7 @@ export function App(): React.ReactElement {
   const [manifestError, setManifestError] = useState<string | null>(null);
   const [searchVocabulary, setSearchVocabularyState] = useState<VocabularyIndex | null>(null);
 
-  const [activeView, setActiveView] = useState<'explore' | 'practice' | 'adaptive'>(
+  const [activeView, setActiveView] = useState<'explore' | 'practice' | 'adaptive' | 'courses'>(
     'explore',
   );
   const [quizManagerOpen, setQuizManagerOpen] = useState<boolean>(false);
@@ -2741,6 +2746,7 @@ export function App(): React.ReactElement {
           onSelectView={() => {}}
           onOpenSemanticModal={() => {}}
           onOpenQuizManager={() => setQuizManagerOpen(true)}
+        onOpenCourses={() => setActiveView('courses')}
           onOpenFeedback={() => setFeedbackDrawerOpen(true)}
           onGitHubLogin={(options) => {
             if (githubSession) {
@@ -2831,6 +2837,7 @@ export function App(): React.ReactElement {
         onSelectView={(v) => setActiveView(v)}
         onOpenSemanticModal={() => openSemanticModal()}
         onOpenQuizManager={() => setQuizManagerOpen(true)}
+        onOpenCourses={() => setActiveView('courses')}
         onOpenFeedback={() => setFeedbackDrawerOpen(true)}
         onGitHubLogin={(options) => {
           if (githubSession) {
@@ -2860,7 +2867,21 @@ export function App(): React.ReactElement {
         onLocalOnlyOpenChange={setLocalOnlyModalOpen}
       />
 
-      {activeView === 'adaptive' && adaptiveSession && manifest ? (
+      {activeView === 'courses' ? (
+        <Suspense
+          fallback={
+            <div className="flex flex-1 items-center justify-center p-8 text-sm text-[var(--text-secondary)]">
+              Loading Courses &amp; Learners…
+            </div>
+          }
+        >
+          <CoursesLearnersView
+            githubToken={githubSession?.accessToken ?? null}
+            onExit={() => setActiveView('explore')}
+            onNotice={showNotice}
+          />
+        </Suspense>
+      ) : activeView === 'adaptive' && adaptiveSession && manifest ? (
         <Suspense
           fallback={
             <div className="flex flex-1 items-center justify-center p-8 text-sm text-[var(--text-secondary)]">
@@ -2947,7 +2968,7 @@ export function App(): React.ReactElement {
               }
               tabIndex={effectiveSidebarCollapsed ? 0 : -1}
               inert={!effectiveSidebarCollapsed}
-              className={`absolute top-0 left-0 z-10 flex h-14 w-12 flex-col items-center justify-center gap-1 rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] text-[var(--text-secondary)] shadow-2xs transition-all duration-300 ease-in-out hover:bg-[var(--cream-surface-soft)] hover:text-[var(--text-primary)] cursor-pointer ${
+              className={`absolute top-0 left-0 z-10 flex w-12 flex-col items-center justify-center gap-1 pt-3.5 pb-[11px] rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] text-[var(--text-secondary)] shadow-2xs transition-all duration-300 ease-in-out hover:bg-[var(--cream-surface-soft)] hover:text-[var(--text-primary)] cursor-pointer ${
                 effectiveSidebarCollapsed
                   ? 'scale-100 opacity-100 pointer-events-auto'
                   : 'scale-95 opacity-0 pointer-events-none'
@@ -3640,8 +3661,8 @@ export function App(): React.ReactElement {
               }
               tabIndex={quizSidebarCollapsed ? 0 : -1}
               inert={!quizSidebarCollapsed}
-              className={`absolute top-0 right-0 z-10 flex w-12 flex-col items-center justify-center ${
-                unsyncedCount > 0 ? 'py-2.5 gap-2' : 'h-14 gap-1'
+              className={`absolute top-0 right-0 z-10 flex w-12 flex-col items-center justify-center pt-3.5 pb-[11px] ${
+                unsyncedCount > 0 ? 'gap-2' : 'gap-1'
               } rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] text-[var(--text-secondary)] shadow-2xs transition-all duration-300 ease-in-out hover:bg-[var(--cream-surface-soft)] hover:text-[var(--text-primary)] cursor-pointer ${
                 quizSidebarCollapsed
                   ? 'scale-100 opacity-100 pointer-events-auto'
@@ -3657,7 +3678,7 @@ export function App(): React.ReactElement {
                 />
               )}
               <ChevronsLeft
-                className={`h-4 w-4 shrink-0${unsyncedCount > 0 ? ' -my-1' : ''}`}
+                className={`h-4 w-4 shrink-0${unsyncedCount > 0 ? ' -mt-1' : ''}`}
                 aria-hidden="true"
               />
             </button>

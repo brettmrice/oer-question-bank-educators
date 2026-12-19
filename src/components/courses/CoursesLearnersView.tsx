@@ -1,0 +1,357 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  ArrowLeft,
+  Copy,
+  Download,
+  GraduationCap,
+  Plus,
+  RefreshCw,
+} from 'lucide-react';
+import { Badge, Button, Card, Input } from '@/components/ui/primitives';
+import {
+  exportCanvasGradebookCsv,
+  exportD2LGradebookCsv,
+  type GradeAggregation,
+} from '@/lib/exporters/gradebookExporters';
+import {
+  createEducatorCourse,
+  fetchCourseRoster,
+  fetchCourseSharedAttempts,
+  fetchEducatorCourses,
+  isLearnerApiConfigured,
+  updateEducatorCourse,
+  type EducatorCourseSummary,
+  type EducatorRosterLearner,
+  type EducatorSharedAttempt,
+  type RemoteAssignment,
+} from '@/lib/learnerApi';
+
+export interface CoursesLearnersViewProps {
+  githubToken: string | null;
+  onExit: () => void;
+  onNotice?: (message: string) => void;
+}
+
+export function CoursesLearnersView({
+  githubToken,
+  onExit,
+  onNotice,
+}: CoursesLearnersViewProps): React.ReactElement {
+  const [courses, setCourses] = useState<EducatorCourseSummary[]>([]);
+  const [activeCourseId, setActiveCourseId] = useState<string | null>(null);
+  const [roster, setRoster] = useState<EducatorRosterLearner[]>([]);
+  const [assignments, setAssignments] = useState<RemoteAssignment[]>([]);
+  const [sharedAttempts, setSharedAttempts] = useState<EducatorSharedAttempt[]>([]);
+  const [newTitle, setNewTitle] = useState('');
+  const [newTerm, setNewTerm] = useState('');
+  const [aggregation, setAggregation] = useState<GradeAggregation>('best');
+  const [error, setError] = useState<string | null>(null);
+
+  const loadCourses = useCallback(async () => {
+    if (!githubToken || !isLearnerApiConfigured()) return;
+    try {
+      setError(null);
+      const res = await fetchEducatorCourses(githubToken);
+      setCourses(res.courses);
+      if (!activeCourseId && res.courses.length > 0) {
+        setActiveCourseId(res.courses[0].id);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load courses.');
+    }
+  }, [githubToken, activeCourseId]);
+
+  const loadCourseDetail = useCallback(async () => {
+    if (!githubToken || !activeCourseId || !isLearnerApiConfigured()) return;
+    try {
+      const [rosterRes, attRes] = await Promise.all([
+        fetchCourseRoster(githubToken, activeCourseId),
+        fetchCourseSharedAttempts(githubToken, activeCourseId),
+      ]);
+      setRoster(rosterRes.learners);
+      setAssignments(rosterRes.assignments);
+      setSharedAttempts(attRes.attempts);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load course details.');
+    }
+  }, [githubToken, activeCourseId]);
+
+  useEffect(() => {
+    void loadCourses();
+  }, [loadCourses]);
+
+  useEffect(() => {
+    void loadCourseDetail();
+  }, [loadCourseDetail]);
+
+  const activeCourse = useMemo(
+    () => courses.find((c) => c.id === activeCourseId) ?? null,
+    [courses, activeCourseId],
+  );
+
+  const itemAnalysis = useMemo(() => {
+    const map = new Map<string, { total: number; correct: number }>();
+    for (const att of sharedAttempts) {
+      const items = (att.payload?.items as Array<{ questionId?: string; isCorrect?: boolean | null }> | undefined) ?? [];
+      for (const item of items) {
+        if (!item?.questionId || item.isCorrect === null || item.isCorrect === undefined) continue;
+        const curr = map.get(item.questionId) ?? { total: 0, correct: 0 };
+        curr.total += 1;
+        if (item.isCorrect) curr.correct += 1;
+        map.set(item.questionId, curr);
+      }
+    }
+    return Array.from(map.entries())
+      .map(([questionId, stats]) => ({
+        questionId,
+        total: stats.total,
+        correct: stats.correct,
+        pct: Math.round((stats.correct / Math.max(1, stats.total)) * 100),
+      }))
+      .sort((a, b) => a.pct - b.pct)
+      .slice(0, 15);
+  }, [sharedAttempts]);
+
+  const handleDownloadCsv = (format: 'd2l' | 'canvas') => {
+    if (!activeCourse) return;
+    const csv =
+      format === 'd2l'
+        ? exportD2LGradebookCsv(roster, assignments, sharedAttempts, aggregation)
+        : exportCanvasGradebookCsv(roster, assignments, sharedAttempts, aggregation);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${activeCourse.title.replace(/[^a-z0-9]/gi, '_')}_${format}_gradebook.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleCreateCourse = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!githubToken || !newTitle.trim()) return;
+    try {
+      const res = await createEducatorCourse(githubToken, {
+        title: newTitle.trim(),
+        term: newTerm.trim() || undefined,
+      });
+      setNewTitle('');
+      setNewTerm('');
+      await loadCourses();
+      setActiveCourseId(res.course.id);
+      onNotice?.(`Created course "${res.course.title}". Invite code: ${res.course.inviteCode}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to create course.');
+    }
+  };
+
+  return (
+    <div className="mx-auto max-w-[1600px] space-y-6 px-4 py-6 sm:px-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <Button variant="ghost" size="sm" onClick={onExit} className="gap-1">
+            <ArrowLeft className="h-4 w-4" />
+            Back to Explorer
+          </Button>
+          <div>
+            <h1 className="flex items-center gap-2 text-xl font-bold text-[var(--text-primary)]">
+              <GraduationCap className="h-5 w-5 text-indigo-600 dark:text-indigo-400" />
+              Courses &amp; Learners
+            </h1>
+            <p className="text-xs text-[var(--text-secondary)]">
+              Manage linked learner rosters, invite codes, assigned quizzes, and LMS gradebook exports.
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {!githubToken ? (
+        <Card className="p-8 text-center text-sm text-[var(--text-secondary)]">
+          Sign in with GitHub using a verified <code>.edu</code> or allowlisted email to create courses and view linked learners.
+        </Card>
+      ) : !isLearnerApiConfigured() ? (
+        <Card className="p-8 text-center text-sm text-[var(--text-secondary)]">
+          Learner API backend is not configured in this build. Set <code>VITE_LEARNER_API_URL</code> to enable live courses and assignments.
+        </Card>
+      ) : (
+        <>
+          {error && (
+            <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-700 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-300">
+              {error}
+            </div>
+          )}
+
+          <div className="grid gap-6 lg:grid-cols-4">
+            {/* Course List & Creation */}
+            <Card className="space-y-4 p-4">
+              <form onSubmit={handleCreateCourse} className="space-y-2 border-b border-[var(--border-color)] pb-4">
+                <div className="text-xs font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
+                  New Course
+                </div>
+                <Input
+                  value={newTitle}
+                  onChange={(e) => setNewTitle(e.target.value)}
+                  placeholder="Course title (e.g., Hematology 401)"
+                  required
+                />
+                <Input
+                  value={newTerm}
+                  onChange={(e) => setNewTerm(e.target.value)}
+                  placeholder="Term (e.g., Fall 2026)"
+                />
+                <Button type="submit" size="sm" className="w-full gap-1">
+                  <Plus className="h-3.5 w-3.5" /> Create Course
+                </Button>
+              </form>
+
+              <div className="space-y-1.5">
+                {courses.map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => setActiveCourseId(c.id)}
+                    className={`w-full rounded-lg border p-2.5 text-left text-xs transition-colors ${
+                      c.id === activeCourseId
+                        ? 'border-indigo-600 bg-indigo-50 dark:bg-indigo-950/40'
+                        : 'border-[var(--border-color)] hover:bg-[var(--bg-primary)]'
+                    }`}
+                  >
+                    <div className="font-semibold text-[var(--text-primary)]">{c.title}</div>
+                    <div className="text-[11px] text-[var(--text-secondary)]">
+                      {c.learnerCount} learners • {c.assignmentCount} assigned
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </Card>
+
+            {/* Active Course Detail */}
+            <div className="space-y-6 lg:col-span-3">
+              {!activeCourse ? (
+                <Card className="p-8 text-center text-sm text-[var(--text-secondary)]">
+                  Create or select a course to manage learners and assignments.
+                </Card>
+              ) : (
+                <>
+                  <Card className="flex flex-wrap items-center justify-between gap-4 p-5">
+                    <div>
+                      <h2 className="text-lg font-bold text-[var(--text-primary)]">{activeCourse.title}</h2>
+                      <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[var(--text-secondary)]">
+                        <span>Invite Code:</span>
+                        <Badge variant="outline" className="font-mono font-bold">
+                          {activeCourse.inviteCode}
+                        </Badge>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => {
+                            const url = `https://learners.mlsascp.prof/?join=${activeCourse.inviteCode}`;
+                            void navigator.clipboard?.writeText(url);
+                            onNotice?.('Copied learner invite link!');
+                          }}
+                          className="h-7 gap-1 text-xs"
+                        >
+                          <Copy className="h-3 w-3" /> Copy Join Link
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={async () => {
+                            if (!githubToken) return;
+                            await updateEducatorCourse(githubToken, activeCourse.id, {
+                              rotateInviteCode: true,
+                            });
+                            await loadCourses();
+                          }}
+                          className="h-7 gap-1 text-xs"
+                        >
+                          <RefreshCw className="h-3 w-3" /> Rotate
+                        </Button>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        value={aggregation}
+                        onChange={(e) => setAggregation(e.target.value as GradeAggregation)}
+                        className="h-8 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-2 text-xs"
+                      >
+                        <option value="best">Best score</option>
+                        <option value="latest">Latest score</option>
+                        <option value="average">Average score</option>
+                      </select>
+                      <Button variant="outline" size="sm" onClick={() => handleDownloadCsv('d2l')} className="gap-1">
+                        <Download className="h-3.5 w-3.5" /> D2L CSV
+                      </Button>
+                      <Button variant="outline" size="sm" onClick={() => handleDownloadCsv('canvas')} className="gap-1">
+                        <Download className="h-3.5 w-3.5" /> Canvas CSV
+                      </Button>
+                    </div>
+                  </Card>
+
+                  {/* Roster & Shared Attempts */}
+                  <Card className="space-y-3 p-5">
+                    <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+                      Linked Learners ({roster.length}) &amp; Shared Attempts ({sharedAttempts.length})
+                    </h3>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead>
+                          <tr className="border-b border-[var(--border-color)] text-[var(--text-secondary)]">
+                            <th className="py-2 pr-4">Learner</th>
+                            <th className="py-2 pr-4">Student ID</th>
+                            <th className="py-2 pr-4">GitHub</th>
+                            <th className="py-2">Shared Attempts</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {roster.map((l) => {
+                            const mine = sharedAttempts.filter((a) => a.learnerGithubId === l.githubId);
+                            return (
+                              <tr key={l.enrollmentId} className="border-b border-[var(--border-color)]/60">
+                                <td className="py-2 pr-4 font-medium text-[var(--text-primary)]">
+                                  {l.courseDisplayName}
+                                </td>
+                                <td className="py-2 pr-4 font-mono text-[var(--text-secondary)]">
+                                  {l.studentIdentifier || '—'}
+                                </td>
+                                <td className="py-2 pr-4 text-[var(--text-secondary)]">@{l.githubLogin}</td>
+                                <td className="py-2">{mine.length}</td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </Card>
+
+                  {/* Class Item Analysis */}
+                  {itemAnalysis.length > 0 && (
+                    <Card className="space-y-3 p-5">
+                      <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+                        Class Item Analysis (Lowest Accuracy First)
+                      </h3>
+                      <div className="space-y-2">
+                        {itemAnalysis.map((row) => (
+                          <div key={row.questionId} className="flex items-center justify-between text-xs">
+                            <span className="font-mono text-[var(--text-primary)]">{row.questionId}</span>
+                            <div className="flex items-center gap-3">
+                              <span className="text-[var(--text-secondary)]">
+                                {row.correct}/{row.total} correct
+                              </span>
+                              <Badge variant={row.pct < 60 ? 'outline' : 'accent'}>{row.pct}%</Badge>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </Card>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}

@@ -10,8 +10,10 @@ import {
   FileText,
   GraduationCap,
   Printer,
+  Send,
   Shuffle,
 } from 'lucide-react';
+import { AssignQuizModal } from '@/components/courses/AssignQuizModal';
 import { LocalOnlyGitHubButton } from '@/components/LocalOnlyGitHubButton';
 import { OverflowBlurScrollArea } from '@/components/ui/OverflowBlurScrollArea';
 import { Button, Card } from '@/components/ui/primitives';
@@ -66,7 +68,18 @@ export function QuizSidebarExportPanel({
   onNotice,
 }: QuizSidebarExportPanelProps): React.ReactElement {
   const [copiedMode, setCopiedMode] = useState<'educator' | 'practice' | null>(null);
+  const [assignModalOpen, setAssignModalOpen] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
+
+  const remixedOverrides = useMemo(() => {
+    const out: Record<string, QuestionRecord> = {};
+    for (const q of questions) {
+      if (q.id.startsWith('rmx_')) {
+        out[q.id] = q;
+      }
+    }
+    return out;
+  }, [questions]);
 
   const unsyncedCount =
     (backupStatus?.unsyncedQuizCount ?? 0) + (backupStatus?.unsyncedBookmarkCount ?? 0);
@@ -491,6 +504,18 @@ export function QuizSidebarExportPanel({
               type="button"
               variant="outline"
               size="sm"
+              disabled={!quiz || quiz.questionIds.length === 0}
+              onClick={() => setAssignModalOpen(true)}
+              className="w-full justify-start gap-1.5 px-2.5 text-xs h-8 font-medium"
+            >
+              <Send className="h-3.5 w-3.5 shrink-0 text-indigo-600" />
+              <span className="truncate">Assign to Linked Course</span>
+            </Button>
+
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
               disabled={!sharePayload}
               onClick={() => void handleCopyShareUrl('practice')}
               className="w-full justify-start gap-1.5 px-2.5 text-xs h-8 font-medium"
@@ -554,6 +579,20 @@ export function QuizSidebarExportPanel({
           )}
         </div>
       </OverflowBlurScrollArea>
+      {quiz && (
+        <AssignQuizModal
+          open={assignModalOpen}
+          onClose={() => setAssignModalOpen(false)}
+          githubToken={githubSession?.accessToken ?? null}
+          quizTitle={quiz.name}
+          quizDescription={quiz.description}
+          questionIds={quiz.questionIds}
+          customPoints={quiz.customPoints}
+          structure={quiz.structure}
+          questionOverrides={remixedOverrides}
+          onAssigned={onNotice}
+        />
+      )}
     </Card>
   );
 }

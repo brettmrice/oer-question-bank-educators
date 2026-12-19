@@ -1,3 +1,4 @@
+import { getAppMode } from '@/config/appMode';
 import { getGitHubConfig } from '@/config/github';
 import {
   clearUserWorkspaceDb,
@@ -284,10 +285,11 @@ export function buildGitHubAuthorizeUrl(): { url: string; state: string; redirec
     // ignore storage restriction errors
   }
 
+  const scope = getAppMode() === 'learner' ? 'read:user user:email' : 'gist public_repo user:email';
   const params = new URLSearchParams({
     client_id: cfg.clientId,
     redirect_uri: redirectUri,
-    scope: 'gist public_repo user:email',
+    scope,
     state,
   });
   return {
@@ -410,6 +412,7 @@ export async function completeGitHubOAuthCallback(
         body: JSON.stringify({
           code,
           redirect_uri: redirectUri,
+          app: getAppMode(),
         }),
       });
 

@@ -140,6 +140,88 @@ export interface AdaptiveAttemptRecord {
   importBatchId?: string;
 }
 
+export interface LearnerAttemptShareRef {
+  shareId: string;
+  courseId: string;
+  courseTitle: string;
+  assignmentId?: string | null;
+  sharedAt: string;
+  shareSource: 'assignment' | 'manual';
+}
+
+export interface LearnerAttemptItemRecord {
+  index: number;
+  questionId: string;
+  disciplineCode: string;
+  topicCode: string;
+  guidelineCode?: string;
+  bloomLevel: string;
+  difficulty: number;
+  selectedOption: string | null;
+  correctOption: string;
+  isCorrect: boolean | null;
+  flagged: boolean;
+  eliminatedOptions: string[];
+  timeSpentMs: number;
+  answeredAt?: string;
+}
+
+export interface LearnerAttemptRecord {
+  id: string;
+  kind: 'fixed' | 'adaptive';
+  sourceType: 'assigned' | 'prebuilt' | 'custom' | 'adaptive';
+  sourceId?: string | null;
+  assignmentId?: string | null;
+  courseId?: string | null;
+  courseTitle?: string | null;
+  feedbackPolicy?: 'immediate' | 'after_due_date' | 'score_only';
+  dueAt?: string | null;
+  title: string;
+  mode: 'tutor' | 'exam';
+  status: 'in_progress' | 'completed';
+  totalQuestions: number;
+  correctCount: number;
+  scorePct: number | null;
+  adaptiveScore?: number | null;
+  adaptiveTheta?: number | null;
+  timeLimitSeconds: number | null;
+  remainingSeconds: number | null;
+  elapsedSeconds: number;
+  currentIndex: number;
+  items: LearnerAttemptItemRecord[];
+  startedAt: string;
+  completedAt?: string | null;
+  updatedAt: string;
+  syncedAt?: string | null;
+  shares?: LearnerAttemptShareRef[];
+  builderMeta?: Record<string, unknown>;
+  localSessionId?: string;
+  importedFromLocalAt?: string;
+  importBatchId?: string;
+}
+
+export interface QuestionMasteryRecord {
+  questionId: string;
+  disciplineCode: string;
+  topicCode: string;
+  guidelineCode?: string;
+  timesSeen: number;
+  timesCorrect: number;
+  consecutiveCorrect: number;
+  lastSeenAt: string;
+  lastMissedAt?: string | null;
+  nextReviewAt: string;
+  bookmarked: boolean;
+}
+
+export interface LearnerSyncQueueRecord {
+  id: string;
+  endpoint: string;
+  method: 'PUT' | 'POST' | 'PATCH' | 'DELETE';
+  bodyJson: string;
+  createdAt: string;
+}
+
 export class MlsOerDb extends Dexie {
   downloadedShards!: Table<DownloadedShardRecord, string>;
   quizzes!: Table<QuizWorkspaceRecord, string>;
@@ -148,6 +230,9 @@ export class MlsOerDb extends Dexie {
   remixedQuestions!: Table<RemixedQuestionRecord, string>;
   semanticSearchHistory!: Table<SemanticSearchHistoryRecord, string>;
   adaptiveAttempts!: Table<AdaptiveAttemptRecord, string>;
+  learnerAttempts!: Table<LearnerAttemptRecord, string>;
+  questionMastery!: Table<QuestionMasteryRecord, string>;
+  learnerSyncQueue!: Table<LearnerSyncQueueRecord, string>;
 
   constructor(dbName = 'MlsOerQuestionBankDB') {
     super(dbName);
@@ -190,6 +275,20 @@ export class MlsOerDb extends Dexie {
       semanticSearchHistory: 'id, timestamp, *linkedQuizIds, importBatchId',
       adaptiveAttempts:
         'id, catalogId, [catalogId+updatedAt], status, updatedAt, completedAt, importBatchId',
+    });
+    this.version(6).stores({
+      downloadedShards: 'shardId, topicCode, vecSha256, cachedAt',
+      quizzes: 'id, name, updatedAt, importBatchId',
+      savedQuestions: 'questionId, bookmarkedAt, importBatchId',
+      appState: 'key',
+      remixedQuestions: 'id, parentQuestionId, updatedAt, importBatchId',
+      semanticSearchHistory: 'id, timestamp, *linkedQuizIds, importBatchId',
+      adaptiveAttempts:
+        'id, catalogId, [catalogId+updatedAt], status, updatedAt, completedAt, importBatchId',
+      learnerAttempts:
+        'id, kind, sourceType, sourceId, assignmentId, status, completedAt, updatedAt, importBatchId',
+      questionMastery: 'questionId, nextReviewAt, bookmarked, lastMissedAt, lastSeenAt',
+      learnerSyncQueue: 'id, createdAt',
     });
   }
 }
@@ -279,6 +378,9 @@ export async function clearUserWorkspaceDb(scopeKey: string): Promise<void> {
     targetDb.remixedQuestions.clear(),
     targetDb.semanticSearchHistory.clear(),
     targetDb.adaptiveAttempts.clear(),
+    targetDb.learnerAttempts.clear(),
+    targetDb.questionMastery.clear(),
+    targetDb.learnerSyncQueue.clear(),
     targetDb.appState.clear(),
   ]);
 }
@@ -290,6 +392,9 @@ export async function clearLocalGuestWorkspace(): Promise<void> {
     localDb.remixedQuestions.clear(),
     localDb.semanticSearchHistory.clear(),
     localDb.adaptiveAttempts.clear(),
+    localDb.learnerAttempts.clear(),
+    localDb.questionMastery.clear(),
+    localDb.learnerSyncQueue.clear(),
     localDb.appState.bulkDelete([
       'activeQuizId',
       'lastBackupAt',

@@ -1,0 +1,71 @@
+name: Deploy Learners SPA to GitHub Pages
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - "pipeline/**"
+      - "workers/**"
+      - "local.py"
+      - ".github/workflows/publish-data.yml"
+      - ".github/workflows/validate-prebuilt.yml"
+      - "README.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "pages-learners-spa"
+  cancel-in-progress: true
+
+jobs:
+  test-build-and-publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run unit & component tests
+        run: npm run test
+
+      - name: Build learner production bundle
+        env:
+          VITE_APP_MODE: learner
+          VITE_DATA_BASE_URL: ${{ vars.VITE_DATA_BASE_URL || 'https://data-educators.mlsascp.prof' }}
+          VITE_GITHUB_REPO: ${{ vars.VITE_GITHUB_REPO || github.repository }}
+          VITE_GITHUB_CLIENT_ID: ${{ vars.VITE_LEARNER_GITHUB_CLIENT_ID || '' }}
+          VITE_OAUTH_RELAY_URL: ${{ vars.VITE_OAUTH_RELAY_URL || '' }}
+          VITE_LEARNER_API_URL: ${{ vars.VITE_LEARNER_API_URL || '' }}
+        run: npm run build:learner
+
+      - name: Write custom domain CNAME
+        run: echo "learners.mlsascp.prof" > dist/CNAME
+
+      - name: Publish dist/ to learners deploy repo
+        env:
+          LEARNERS_DEPLOY_REPO: ${{ vars.LEARNERS_DEPLOY_REPO || '' }}
+          LEARNERS_DEPLOY_TOKEN: ${{ secrets.LEARNERS_DEPLOY_TOKEN || '' }}
+        run: |
+          if [ -z "$LEARNERS_DEPLOY_REPO" ] || [ -z "$LEARNERS_DEPLOY_TOKEN" ]; then
+            echo "::notice::Skipping publish: set LEARNERS_DEPLOY_REPO variable and LEARNERS_DEPLOY_TOKEN secret to enable automatic deployment to learners.mlsascp.prof."
+            exit 0
+          fi
+          cd dist
+          git init
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b gh-pages
+          git add -A
+          git commit -m "Deploy learners.mlsascp.prof from ${{ github.sha }}"
+          git push --force "https://x-access-token:${LEARNERS_DEPLOY_TOKEN}@github.com/${LEARNERS_DEPLOY_REPO}.git" gh-pages

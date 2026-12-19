@@ -1,0 +1,424 @@
+import { getLearnerApiBaseUrl } from '@/config/appMode';
+import { db, type LearnerAttemptRecord, type LearnerAttemptShareRef } from './db';
+
+export interface LearnerProfileResponse {
+  githubId: number;
+  githubLogin: string;
+  displayName: string | null;
+  contributeBenchmarks: boolean;
+  dailyGoal: { questionsPerDay: number };
+  isVerifiedEducator: boolean;
+  educatorEmail: string | null;
+}
+
+export interface RemoteAssignment {
+  id: string;
+  courseId: string;
+  title: string;
+  description: string | null;
+  mode: 'tutor' | 'exam';
+  timeLimitSeconds: number | null;
+  maxAttempts: number | null;
+  dueAt: string | null;
+  feedbackPolicy: 'immediate' | 'after_due_date' | 'score_only';
+  payload: {
+    questionIds?: string[];
+    customPoints?: Record<string, number>;
+    structure?: unknown;
+    questionOverrides?: Record<string, unknown>;
+  };
+  createdAt: string;
+}
+
+export interface RemoteSharedAttemptSummary {
+  shareId: string;
+  attemptId: string;
+  assignmentId: string | null;
+  sharedAt: string;
+  shareSource: 'assignment' | 'manual';
+  title: string;
+  scorePct: number | null;
+  correctCount: number;
+  totalQuestions: number;
+  completedAt: string | null;
+  status: string;
+}
+
+export interface LearnerEnrollment {
+  enrollmentId: string;
+  courseId: string;
+  courseTitle: string;
+  term: string | null;
+  educatorLogin: string;
+  courseDisplayName: string | null;
+  studentIdentifier: string | null;
+  joinedAt: string;
+  assignments: RemoteAssignment[];
+  sharedAttempts: RemoteSharedAttemptSummary[];
+}
+
+export interface QuestionBenchmark {
+  insufficientSample: boolean;
+  attemptCount: number;
+  correctPct?: number;
+  avgTimeMs?: number;
+  optionPcts?: Record<string, number>;
+}
+
+export interface BucketBenchmark {
+  attemptCount: number;
+  meanPct: number;
+  histogram: Record<string, number>;
+}
+
+export interface GlobalBenchmarkSummary {
+  minSample: number;
+  disciplines: Record<string, BucketBenchmark>;
+  prebuilts: Record<string, BucketBenchmark>;
+  adaptives: Record<string, BucketBenchmark>;
+}
+
+export interface EducatorCourseSummary {
+  id: string;
+  title: string;
+  term: string | null;
+  inviteCode: string;
+  archived: boolean;
+  createdAt: string;
+  learnerCount: number;
+  assignmentCount: number;
+  sharedAttemptCount: number;
+}
+
+export interface EducatorRosterLearner {
+  enrollmentId: string;
+  githubId: number;
+  githubLogin: string;
+  courseDisplayName: string;
+  studentIdentifier: string;
+  joinedAt: string;
+}
+
+export interface EducatorSharedAttempt {
+  shareId: string;
+  shareSource: 'assignment' | 'manual';
+  sharedAt: string;
+  assignmentId: string | null;
+  attemptId: string;
+  learnerGithubId: number;
+  githubLogin: string;
+  courseDisplayName: string;
+  studentIdentifier: string;
+  kind: 'fixed' | 'adaptive';
+  sourceType: string;
+  title: string;
+  mode: 'tutor' | 'exam';
+  status: 'in_progress' | 'completed';
+  totalQuestions: number;
+  correctCount: number;
+  scorePct: number | null;
+  adaptiveScore: number | null;
+  elapsedSeconds: number;
+  completedAt: string | null;
+  payload: Record<string, unknown>;
+}
+
+export function isLearnerApiConfigured(): boolean {
+  return Boolean(getLearnerApiBaseUrl());
+}
+
+async function apiFetch<T>(
+  endpoint: string,
+  options: {
+    method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+    token?: string | null;
+    body?: unknown;
+  } = {},
+): Promise<T> {
+  const base = getLearnerApiBaseUrl();
+  if (!base) {
+    throw new Error('Learner API URL (VITE_LEARNER_API_URL) is not configured.');
+  }
+  const headers: Record<string, string> = {};
+  if (options.token) {
+    headers.Authorization = `Bearer ${options.token}`;
+  }
+  if (options.body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+  }
+  const res = await fetch(`${base}${endpoint}`, {
+    method: options.method ?? 'GET',
+    headers,
+    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+  });
+  if (!res.ok) {
+    let message = `API error (${res.status})`;
+    try {
+      const err = (await res.json()) as { error?: string; message?: string };
+      if (err.message) message = err.message;
+      else if (err.error) message = err.error;
+    } catch {
+      // ignore non-json error
+    }
+    throw new Error(message);
+  }
+  return (await res.json()) as T;
+}
+
+export async function enqueueSyncMutation(
+  endpoint: string,
+  method: 'PUT' | 'POST' | 'PATCH' | 'DELETE',
+  body: unknown,
+): Promise<void> {
+  const id = `sq_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  await db.learnerSyncQueue.put({
+    id,
+    endpoint,
+    method,
+    bodyJson: JSON.stringify(body ?? {}),
+    createdAt: new Date().toISOString(),
+  });
+}
+
+export async function flushSyncQueue(token: string): Promise<{ flushed: number; remaining: number }> {
+  if (!isLearnerApiConfigured()) return { flushed: 0, remaining: 0 };
+  const items = await db.learnerSyncQueue.orderBy('createdAt').toArray();
+  let flushed = 0;
+  for (const item of items) {
+    try {
+      await apiFetch(item.endpoint, {
+        method: item.method,
+        token,
+        body: item.method === 'DELETE' ? undefined : JSON.parse(item.bodyJson),
+      });
+      await db.learnerSyncQueue.delete(item.id);
+      flushed += 1;
+    } catch {
+      // Stop on first network/auth error to preserve ordering
+      break;
+    }
+  }
+  const remaining = await db.learnerSyncQueue.count();
+  return { flushed, remaining };
+}
+
+export function serializeAttemptForApi(attempt: LearnerAttemptRecord) {
+  return {
+    id: attempt.id,
+    kind: attempt.kind,
+    sourceType: attempt.sourceType,
+    sourceId: attempt.sourceId ?? null,
+    assignmentId: attempt.assignmentId ?? null,
+    title: attempt.title,
+    mode: attempt.mode,
+    status: attempt.status,
+    totalQuestions: attempt.totalQuestions,
+    correctCount: attempt.correctCount,
+    scorePct: attempt.scorePct,
+    adaptiveScore: attempt.adaptiveScore ?? null,
+    adaptiveTheta: attempt.adaptiveTheta ?? null,
+    elapsedSeconds: attempt.elapsedSeconds,
+    startedAt: attempt.startedAt,
+    completedAt: attempt.completedAt ?? null,
+    updatedAt: attempt.updatedAt,
+    payload: {
+      items: attempt.items,
+      timeLimitSeconds: attempt.timeLimitSeconds,
+      remainingSeconds: attempt.remainingSeconds,
+      currentIndex: attempt.currentIndex,
+      courseId: attempt.courseId ?? null,
+      courseTitle: attempt.courseTitle ?? null,
+      feedbackPolicy: attempt.feedbackPolicy ?? null,
+      dueAt: attempt.dueAt ?? null,
+      builderMeta: attempt.builderMeta ?? null,
+    },
+    items: attempt.items.map((i) => ({
+      questionId: i.questionId,
+      disciplineCode: i.disciplineCode,
+      topicCode: i.topicCode,
+      guidelineCode: i.guidelineCode,
+      selectedOption: i.selectedOption,
+      correctOption: i.correctOption,
+      isCorrect: i.isCorrect,
+      timeSpentMs: i.timeSpentMs,
+    })),
+  };
+}
+
+export async function fetchLearnerProfile(token: string): Promise<LearnerProfileResponse> {
+  return apiFetch<LearnerProfileResponse>('/api/me', { token });
+}
+
+export async function updateLearnerSettings(
+  token: string,
+  settings: {
+    contributeBenchmarks?: boolean;
+    displayName?: string | null;
+    dailyGoal?: { questionsPerDay: number };
+  },
+): Promise<{ contributeBenchmarks: boolean; displayName: string | null; dailyGoal: { questionsPerDay: number } }> {
+  return apiFetch('/api/me/settings', { method: 'PATCH', token, body: settings });
+}
+
+export async function fetchRemoteAttempts(
+  token: string,
+): Promise<{ attempts: Array<Record<string, unknown> & { shares?: LearnerAttemptShareRef[] }> }> {
+  return apiFetch('/api/attempts', { token });
+}
+
+export async function upsertRemoteAttempt(
+  token: string,
+  attempt: LearnerAttemptRecord,
+): Promise<{ ok: boolean; id: string; autoSharedCourseIds: string[] }> {
+  return apiFetch(`/api/attempts/${encodeURIComponent(attempt.id)}`, {
+    method: 'PUT',
+    token,
+    body: serializeAttemptForApi(attempt),
+  });
+}
+
+export async function bulkImportRemoteAttempts(
+  token: string,
+  attempts: LearnerAttemptRecord[],
+): Promise<{ ok: boolean; imported: number }> {
+  return apiFetch('/api/attempts/bulk-import', {
+    method: 'POST',
+    token,
+    body: { attempts: attempts.map(serializeAttemptForApi) },
+  });
+}
+
+export async function joinCourseByInviteCode(
+  token: string,
+  input: { inviteCode: string; courseDisplayName?: string; studentIdentifier?: string },
+): Promise<{ ok: boolean; course: { id: string; title: string; term: string | null; educatorLogin: string } }> {
+  return apiFetch('/api/enrollments/join', { method: 'POST', token, body: input });
+}
+
+export async function fetchEnrollments(token: string): Promise<{ enrollments: LearnerEnrollment[] }> {
+  return apiFetch('/api/enrollments', { token });
+}
+
+export async function updateEnrollmentIdentity(
+  token: string,
+  enrollmentId: string,
+  input: { courseDisplayName?: string | null; studentIdentifier?: string | null },
+): Promise<{ ok: boolean }> {
+  return apiFetch(`/api/enrollments/${encodeURIComponent(enrollmentId)}`, {
+    method: 'PATCH',
+    token,
+    body: input,
+  });
+}
+
+export async function unlinkEnrollment(
+  token: string,
+  enrollmentId: string,
+  revokeShares = false,
+): Promise<{ ok: boolean }> {
+  const qs = revokeShares ? '?revokeShares=1' : '';
+  return apiFetch(`/api/enrollments/${encodeURIComponent(enrollmentId)}${qs}`, {
+    method: 'DELETE',
+    token,
+  });
+}
+
+export async function shareAttemptsWithCourses(
+  token: string,
+  attemptIds: string[],
+  courseIds: string[],
+): Promise<{ ok: boolean; created: number }> {
+  return apiFetch('/api/shares', { method: 'POST', token, body: { attemptIds, courseIds } });
+}
+
+export async function revokeSharedAttempt(token: string, shareId: string): Promise<{ ok: boolean }> {
+  return apiFetch(`/api/shares/${encodeURIComponent(shareId)}`, { method: 'DELETE', token });
+}
+
+export async function fetchQuestionBenchmarks(
+  questionIds: string[],
+): Promise<{ minSample: number; questions: Record<string, QuestionBenchmark> }> {
+  if (!isLearnerApiConfigured() || questionIds.length === 0) {
+    return { minSample: 10, questions: {} };
+  }
+  return apiFetch('/api/benchmarks/questions', {
+    method: 'POST',
+    body: { questionIds: Array.from(new Set(questionIds)).slice(0, 250) },
+  });
+}
+
+export async function fetchBenchmarkSummary(): Promise<GlobalBenchmarkSummary> {
+  if (!isLearnerApiConfigured()) {
+    return { minSample: 10, disciplines: {}, prebuilts: {}, adaptives: {} };
+  }
+  return apiFetch('/api/benchmarks/summary');
+}
+
+// --- Educator API helpers ---
+export async function fetchEducatorCourses(token: string): Promise<{ courses: EducatorCourseSummary[] }> {
+  return apiFetch('/api/educator/courses', { token });
+}
+
+export async function createEducatorCourse(
+  token: string,
+  input: { title: string; term?: string },
+): Promise<{ course: EducatorCourseSummary }> {
+  return apiFetch('/api/educator/courses', { method: 'POST', token, body: input });
+}
+
+export async function updateEducatorCourse(
+  token: string,
+  courseId: string,
+  input: { title?: string; term?: string | null; archived?: boolean; rotateInviteCode?: boolean },
+): Promise<{ id: string; title: string; term: string | null; inviteCode: string; archived: boolean }> {
+  return apiFetch(`/api/educator/courses/${encodeURIComponent(courseId)}`, {
+    method: 'PATCH',
+    token,
+    body: input,
+  });
+}
+
+export async function fetchCourseRoster(
+  token: string,
+  courseId: string,
+): Promise<{ learners: EducatorRosterLearner[]; assignments: RemoteAssignment[] }> {
+  return apiFetch(`/api/educator/courses/${encodeURIComponent(courseId)}/roster`, { token });
+}
+
+export async function createCourseAssignment(
+  token: string,
+  courseId: string,
+  input: {
+    title: string;
+    description?: string;
+    mode: 'tutor' | 'exam';
+    timeLimitSeconds?: number | null;
+    maxAttempts?: number | null;
+    dueAt?: string | null;
+    feedbackPolicy: 'immediate' | 'after_due_date' | 'score_only';
+    payload: Record<string, unknown>;
+  },
+): Promise<{ assignment: RemoteAssignment }> {
+  return apiFetch(`/api/educator/courses/${encodeURIComponent(courseId)}/assignments`, {
+    method: 'POST',
+    token,
+    body: input,
+  });
+}
+
+export async function deleteCourseAssignment(
+  token: string,
+  assignmentId: string,
+): Promise<{ ok: boolean }> {
+  return apiFetch(`/api/educator/assignments/${encodeURIComponent(assignmentId)}`, {
+    method: 'DELETE',
+    token,
+  });
+}
+
+export async function fetchCourseSharedAttempts(
+  token: string,
+  courseId: string,
+): Promise<{ attempts: EducatorSharedAttempt[] }> {
+  return apiFetch(`/api/educator/courses/${encodeURIComponent(courseId)}/attempts`, { token });
+}

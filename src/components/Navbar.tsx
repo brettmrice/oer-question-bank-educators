@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ClipboardList,
   ExternalLink,
+  GraduationCap,
   HelpCircle,
   LogOut,
   MessageCircle,
@@ -22,7 +23,7 @@ import type { ManifestData } from '@/types/question';
 
 export interface NavbarProps {
   manifest: ManifestData | null;
-  activeView: 'explore' | 'practice' | 'adaptive';
+  activeView: 'explore' | 'practice' | 'adaptive' | 'courses';
   activeSemanticShardCount: number;
   quizCount: number;
   activeQuizQuestionCount: number;
@@ -35,6 +36,7 @@ export interface NavbarProps {
   onSelectView: (view: 'explore') => void;
   onOpenSemanticModal: () => void;
   onOpenQuizManager: () => void;
+  onOpenCourses?: () => void;
   onOpenFeedback: () => void;
   onGitHubLogin?: (options?: { sharedDevice?: boolean }) => void;
   onGitHubLogout?: () => void;
@@ -54,6 +56,7 @@ export function Navbar({
   theme = 'light',
   onToggleTheme,
   onOpenQuizManager,
+  onOpenCourses,
   onOpenFeedback,
   onGitHubLogin,
   onGitHubLogout,
@@ -314,6 +317,22 @@ export function Navbar({
                                 {unsyncedCount}
                               </span>
                             )}
+                          </button>
+                        )}
+                        {onOpenCourses && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setProfileOpen(false);
+                              onOpenCourses();
+                            }}
+                            className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--cream-surface-soft)] transition-colors cursor-pointer"
+                          >
+                            <span className="flex items-center gap-2">
+                              <GraduationCap className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                              Courses &amp; Learners
+                            </span>
                           </button>
                         )}
                         <button

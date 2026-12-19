@@ -1,12 +1,15 @@
 export interface Env {
   GITHUB_CLIENT_ID: string;
   GITHUB_CLIENT_SECRET: string;
+  LEARNER_GITHUB_CLIENT_ID?: string;
+  LEARNER_GITHUB_CLIENT_SECRET?: string;
   ALLOWED_ORIGINS?: string;
 }
 
 interface ExchangeRequestBody {
   code?: unknown;
   redirect_uri?: unknown;
+  app?: unknown;
 }
 
 const MAX_OAUTH_CODE_LENGTH = 256;
@@ -111,6 +114,12 @@ export default {
 
     const code = typeof body.code === 'string' ? body.code.trim() : '';
     const redirectUri = typeof body.redirect_uri === 'string' ? body.redirect_uri.trim() : undefined;
+    const originHeader = request.headers.get('Origin')?.toLowerCase() ?? '';
+    const requestedLearner =
+      body.app === 'learner' ||
+      (body.app === undefined &&
+        (originHeader.includes('learners.mlsascp.prof') || originHeader.includes(':5174')));
+
     if (!code) {
       return jsonResponse({ error: 'missing_code' }, 400, corsHeaders);
     }
@@ -118,13 +127,20 @@ export default {
       return jsonResponse({ error: 'invalid_code' }, 400, corsHeaders);
     }
 
-    if (!env.GITHUB_CLIENT_ID || !env.GITHUB_CLIENT_SECRET) {
+    const useLearnerCreds =
+      requestedLearner && Boolean(env.LEARNER_GITHUB_CLIENT_ID && env.LEARNER_GITHUB_CLIENT_SECRET);
+    const clientId = useLearnerCreds ? env.LEARNER_GITHUB_CLIENT_ID! : env.GITHUB_CLIENT_ID;
+    const clientSecret = useLearnerCreds
+      ? env.LEARNER_GITHUB_CLIENT_SECRET!
+      : env.GITHUB_CLIENT_SECRET;
+
+    if (!clientId || !clientSecret) {
       return jsonResponse({ error: 'relay_misconfigured' }, 500, corsHeaders);
     }
 
     const githubPayload: Record<string, string> = {
-      client_id: env.GITHUB_CLIENT_ID,
-      client_secret: env.GITHUB_CLIENT_SECRET,
+      client_id: clientId,
+      client_secret: clientSecret,
       code,
     };
     if (redirectUri) {

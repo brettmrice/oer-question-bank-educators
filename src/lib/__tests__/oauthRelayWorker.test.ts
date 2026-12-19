@@ -99,4 +99,39 @@ describe('github-oauth-relay worker', () => {
     expect(res.headers.get('Access-Control-Allow-Origin')).toBe('https://educators.mlsascp.prof');
     await expect(res.json()).resolves.toEqual({ access_token: 'gho_abc', token_type: 'bearer' });
   });
+
+  it('routes learner app exchanges to LEARNER_GITHUB_CLIENT_ID when configured', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ access_token: 'gho_learner', token_type: 'bearer' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const multiEnv: Env = {
+      ...BASE_ENV,
+      LEARNER_GITHUB_CLIENT_ID: 'learner-id-999',
+      LEARNER_GITHUB_CLIENT_SECRET: 'learner-secret-888',
+      ALLOWED_ORIGINS:
+        'https://educators.mlsascp.prof,https://learners.mlsascp.prof,http://localhost:5174',
+    };
+
+    const res = await worker.fetch(
+      new Request('https://relay.example.com/oauth/exchange', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ code: 'learner-code-123', app: 'learner' }),
+      }),
+      multiEnv,
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Access-Control-Allow-Origin')).toBe('https://learners.mlsascp.prof');
+    const sentBody = JSON.parse((fetchMock.mock.calls[0]?.[1] as RequestInit).body as string);
+    expect(sentBody.client_id).toBe('learner-id-999');
+    expect(sentBody.client_secret).toBe('learner-secret-888');
+  });
 });

@@ -1,0 +1,20 @@
+name = "oer-learner-api"
+main = "src/index.ts"
+compatibility_date = "2026-04-01"
+
+[vars]
+ALLOWED_ORIGINS = "https://educators.mlsascp.prof,https://learners.mlsascp.prof,http://localhost:5173,http://127.0.0.1:5173,http://localhost:5174,http://127.0.0.1:5174"
+# Additional exact emails and/or domains allowed to create educator courses.
+# Note: 466 NAACLS/MLS institutional domains from MLS_Programs are bundled in src/allowedEducatorDomains.ts,
+# and verified *.edu domains are also allowed automatically.
+EDUCATOR_EMAIL_ALLOWLIST = ""
+
+# Bind your Cloudflare D1 database after running:
+#   wrangler d1 create oer-learner-db
+[[d1_databases]]
+binding = "DB"
+database_name = "oer-learner-db"
+database_id = "eb5b90b1-67cc-4724-8a6e-5f2454164df2"
+
+[observability]
+enabled = true

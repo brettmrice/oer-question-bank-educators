@@ -47,6 +47,7 @@ jobs:
           VITE_GITHUB_REPO: ${{ vars.VITE_GITHUB_REPO || github.repository }}
           VITE_GITHUB_CLIENT_ID: ${{ vars.VITE_GITHUB_CLIENT_ID || '' }}
           VITE_OAUTH_RELAY_URL: ${{ vars.VITE_OAUTH_RELAY_URL || '' }}
+          VITE_LEARNER_API_URL: ${{ vars.VITE_LEARNER_API_URL || '' }}
           VITE_GISCUS_REPO_ID: ${{ vars.VITE_GISCUS_REPO_ID || '' }}
           VITE_GISCUS_CATEGORY: ${{ vars.VITE_GISCUS_CATEGORY || 'Question Discussions' }}
           VITE_GISCUS_CATEGORY_ID: ${{ vars.VITE_GISCUS_CATEGORY_ID || '' }}

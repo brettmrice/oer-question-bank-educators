@@ -1,0 +1,99 @@
+import { describe, expect, it } from 'vitest';
+import {
+  exportCanvasGradebookCsv,
+  exportD2LGradebookCsv,
+} from '@/lib/exporters/gradebookExporters';
+import type { EducatorRosterLearner, EducatorSharedAttempt, RemoteAssignment } from '@/lib/learnerApi';
+
+const roster: EducatorRosterLearner[] = [
+  {
+    enrollmentId: 'e1',
+    githubId: 200,
+    githubLogin: 'jdoe',
+    courseDisplayName: 'Jane Doe',
+    studentIdentifier: '900111222',
+    joinedAt: '2026-12-01T00:00:00Z',
+  },
+];
+
+const assignments: RemoteAssignment[] = [
+  {
+    id: 'asg_1',
+    courseId: 'c1',
+    title: 'Week 1 Quiz',
+    description: null,
+    mode: 'exam',
+    timeLimitSeconds: 600,
+    maxAttempts: 2,
+    dueAt: null,
+    feedbackPolicy: 'immediate',
+    payload: {},
+    createdAt: '2026-12-01T00:00:00Z',
+  },
+];
+
+const attempts: EducatorSharedAttempt[] = [
+  {
+    shareId: 's1',
+    shareSource: 'assignment',
+    sharedAt: '2026-12-02T00:00:00Z',
+    assignmentId: 'asg_1',
+    attemptId: 'a1',
+    learnerGithubId: 200,
+    githubLogin: 'jdoe',
+    courseDisplayName: 'Jane Doe',
+    studentIdentifier: '900111222',
+    kind: 'fixed',
+    sourceType: 'assigned',
+    title: 'Week 1 Quiz',
+    mode: 'exam',
+    status: 'completed',
+    totalQuestions: 10,
+    correctCount: 7,
+    scorePct: 70,
+    adaptiveScore: null,
+    elapsedSeconds: 300,
+    completedAt: '2026-12-02T00:00:00Z',
+    payload: {},
+  },
+  {
+    shareId: 's2',
+    shareSource: 'assignment',
+    sharedAt: '2026-12-03T00:00:00Z',
+    assignmentId: 'asg_1',
+    attemptId: 'a2',
+    learnerGithubId: 200,
+    githubLogin: 'jdoe',
+    courseDisplayName: 'Jane Doe',
+    studentIdentifier: '900111222',
+    kind: 'fixed',
+    sourceType: 'assigned',
+    title: 'Week 1 Quiz',
+    mode: 'exam',
+    status: 'completed',
+    totalQuestions: 10,
+    correctCount: 9,
+    scorePct: 90,
+    adaptiveScore: null,
+    elapsedSeconds: 280,
+    completedAt: '2026-12-03T00:00:00Z',
+    payload: {},
+  },
+];
+
+describe('gradebookExporters', () => {
+  it('exports D2L Brightspace CSV with best/latest/average aggregation', () => {
+    const best = exportD2LGradebookCsv(roster, assignments, attempts, 'best');
+    expect(best).toContain('OrgDefinedId,Username,Last Name,First Name,Week 1 Quiz Points Grade,End-of-Line Indicator');
+    expect(best).toContain('900111222,jdoe,Doe,Jane,90,#');
+
+    const avg = exportD2LGradebookCsv(roster, assignments, attempts, 'average');
+    expect(avg).toContain('900111222,jdoe,Doe,Jane,80,#');
+  });
+
+  it('exports Canvas CSV format', () => {
+    const csv = exportCanvasGradebookCsv(roster, assignments, attempts, 'latest');
+    expect(csv).toContain('Student,ID,SIS User ID,Week 1 Quiz (asg_1)');
+    expect(csv).toContain('Jane Doe,900111222,jdoe,90');
+  });
+});

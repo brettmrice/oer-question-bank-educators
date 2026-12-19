@@ -29,7 +29,7 @@ import type {
 export interface UseModeQueryDataOptions {
   mode: SidebarMode;
   manifest: ManifestData | null;
-  activeView: 'explore' | 'practice' | 'adaptive';
+  activeView: 'explore' | 'practice' | 'adaptive' | 'courses';
   filters: FilterState;
   setModeFilters: React.Dispatch<React.SetStateAction<FilterState>>;
   savedMarksById: Map<string, SavedQuestionRecord>;
