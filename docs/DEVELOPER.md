@@ -1,8 +1,8 @@
 # Developer & Architecture Guide
 
-Technical documentation for the **Laboratory Science OER Question Bank**—a zero-cost, 100% static Open Educational Resource web application, offline Python ETL pipeline, and optional GitHub-backed collaboration layer, licensed under **CC0 1.0 Universal**.
+Technical documentation for the **Laboratory Science OER Question Bank**—a zero-cost, 100% static Open Educational Resource web application, offline Python ETL pipeline, and optional GitHub-backed collaboration layer, licensed under **CC0 1.0 Universal**
 
-> Looking for the educator-friendly overview and quickstart? See the main [README.md](../README.md).
+> Looking for the educator-friendly overview and quickstart? See the main [README.md](../README.md)
 
 ## Architecture Overview
 
@@ -53,12 +53,12 @@ flowchart LR
 
 ### Key Architectural Principles
 
-- **Static & Zero-Backend:** All question querying, filtering, vector ranking, adaptive exam logic, quiz building, and file exports run directly in the browser.
-- **Content-Addressed Identity:** The ETL pipeline parses guideline mappings (`*_guideline_mapping.md`) and Markdown assessment pools, deduplicating strictly by normalized stem + sorted options into immutable UIDs (`q_<12-char sha256>`).
-- **Partial Content Sharding:** ZSTD-compressed Parquet shards (`topics/*.parquet`) are queried on demand via DuckDB-WASM over HTTP `206 Partial Content` byte-range requests with CORS.
-- **Consent-Gated Hybrid Search:** Semantic embeddings (`BAAI/bge-small-en-v1.5`) are precomputed offline, quantized to `int8` (`vectors/*.vec.bin`), accompanied by `topic_centroids.bin` and top-5 nearest neighbors (`similar_ids`). In the browser, semantic search runs in a dedicated Web Worker (`src/workers/semantic.worker.ts`) using `@huggingface/transformers`, fused with BM25 keyword scoring (`src/lib/hybridRanker.ts`).
-- **Workspace Isolation:** Dexie.js (`src/lib/db.ts`) isolates local guest work from signed-in GitHub workspaces in IndexedDB. `LocalImportModal` (`src/lib/localImport.ts`) lets users selectively import their local guest data (quizzes, bookmarks, remixes, search history, and adaptive attempts) after signing in.
-- **Client-Side Exports:** Generated entirely in the browser using `docx`, `jszip`, and dedicated formatters under `src/lib/exporters/` (D2L CSV and course package, QTI, Aiken, Word `.docx`, and printable exams/answer keys).
+- **Static & Zero-Backend:** All question querying, filtering, vector ranking, adaptive exam logic, quiz building, and file exports run directly in the browser
+- **Content-Addressed Identity:** The ETL pipeline parses guideline mappings (`*_guideline_mapping.md`) and Markdown assessment pools, deduplicating strictly by normalized stem + sorted options into immutable UIDs (`q_<12-char sha256>`)
+- **Partial Content Sharding:** ZSTD-compressed Parquet shards (`topics/*.parquet`) are queried on demand via DuckDB-WASM over HTTP `206 Partial Content` byte-range requests with CORS
+- **Consent-Gated Hybrid Search:** Semantic embeddings (`BAAI/bge-small-en-v1.5`) are precomputed offline, quantized to `int8` (`vectors/*.vec.bin`), accompanied by `topic_centroids.bin` and top-5 nearest neighbors (`similar_ids`). In the browser, semantic search runs in a dedicated Web Worker (`src/workers/semantic.worker.ts`) using `@huggingface/transformers`, fused with BM25 keyword scoring (`src/lib/hybridRanker.ts`)
+- **Workspace Isolation:** Dexie.js (`src/lib/db.ts`) isolates local guest work from signed-in GitHub workspaces in IndexedDB. `LocalImportModal` (`src/lib/localImport.ts`) lets users selectively import their local guest data (quizzes, bookmarks, remixes, search history, and adaptive attempts) after signing in
+- **Client-Side Exports:** Generated entirely in the browser using `docx`, `jszip`, and dedicated formatters under `src/lib/exporters/` (D2L CSV and course package, QTI, Aiken, Word `.docx`, and printable exams/answer keys)
 
 ## Tech Stack & Repository Layout
 
@@ -80,7 +80,7 @@ flowchart LR
 
 ### Frontend-Only Setup (Using Hosted Data)
 
-Prerequisites: Node.js 20+ (LTS) and npm.
+Prerequisites: Node.js 20+ (LTS) and npm
 
 ```bash
 npm ci
@@ -102,7 +102,7 @@ npm run preview  # Serve dist/ locally for verification
 
 ### Full ETL & Local Data Harness (`local.py`)
 
-The Python ETL pipeline lives in `pipeline/` and declares its dependencies in `pipeline/pyproject.toml` (`pyarrow`, `sentence-transformers`, `numpy`, `tqdm`, `pydantic`, plus `pytest` under the `dev` extra). Python `>=3.11` is required.
+The Python ETL pipeline lives in `pipeline/` and declares its dependencies in `pipeline/pyproject.toml` (`pyarrow`, `sentence-transformers`, `numpy`, `tqdm`, `pydantic`, plus `pytest` under the `dev` extra). Python `>=3.11` is required
 
 #### Setting up the Python environment
 
@@ -123,11 +123,11 @@ pipeline/.venv/Scripts/python.exe -m pip install -e "pipeline[dev]"   # Windows
 # pipeline/.venv/bin/python -m pip install -e "pipeline[dev]"         # macOS / Linux
 ```
 
-> **Note on source corpus:** The curated Markdown question pools and guideline mappings are stored outside this repository. Pass `--input-dir <path>` to `local.py` (or `pipeline.build_shards`) when building shards on a machine other than the default author workspace path in `local.py`.
+> **Note on source corpus:** The curated Markdown question pools and guideline mappings are stored outside this repository. Pass `--input-dir <path>` to `local.py` (or `pipeline.build_shards`) when building shards on a machine other than the default author workspace path in `local.py`
 
 #### Running `local.py`
 
-Replace `pipeline/.venv/Scripts/python.exe` with `pipeline/.venv/bin/python` on macOS/Linux.
+Replace `pipeline/.venv/Scripts/python.exe` with `pipeline/.venv/bin/python` on macOS/Linux
 
 ```bash
 # Fast 2-topic sample build (BB_01 and CH_01) + automated HTTP 206 Range / CORS / SHA-256 checks
@@ -181,18 +181,18 @@ All runtime configuration is supplied via `VITE_*` variables (see [.env.example]
 
 ### Optional GitHub OAuth Relay (Cloudflare Worker)
 
-Because a static SPA cannot safely store a GitHub OAuth App `client_secret`, sign-in uses a stateless Cloudflare Worker that only forwards `POST /oauth/exchange` to GitHub's token endpoint and stores zero user data.
+Because a static SPA cannot safely store a GitHub OAuth App `client_secret`, sign-in uses a stateless Cloudflare Worker that only forwards `POST /oauth/exchange` to GitHub's token endpoint and stores zero user data
 
-See [workers/github-oauth-relay/README.md](../workers/github-oauth-relay/README.md) for deployment instructions with `wrangler`, setting `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` secrets, and configuring `ALLOWED_ORIGINS` in `workers/github-oauth-relay/wrangler.toml`.
+See [workers/github-oauth-relay/README.md](../workers/github-oauth-relay/README.md) for deployment instructions with `wrangler`, setting `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` secrets, and configuring `ALLOWED_ORIGINS` in `workers/github-oauth-relay/wrangler.toml`
 
 ## CI/CD Workflows
 
 | Workflow | Trigger | Behavior |
 | --- | --- | --- |
-| [`.github/workflows/deploy-app.yml`](../.github/workflows/deploy-app.yml) | Push to `main` (ignoring `pipeline/`, `workers/`, `local.py`, unrelated workflows, and `README.md`) or manual `workflow_dispatch` | Installs Node 20 deps (`npm ci`), runs `npm run test`, builds `dist/` with repository `VITE_*` variables, and deploys to GitHub Pages. |
-| [`.github/workflows/publish-data.yml`](../.github/workflows/publish-data.yml) | Manual `workflow_dispatch` (optional `topics` filter and `source_dir` input) | Installs Python 3.12 ETL dependencies with `uv`, runs `pytest pipeline/tests/test_etl.py`, builds Parquet & vector shards if `source_dir` is present, validates via `local.py --skip-etl --check`, and publishes to an orphan `gh-pages` branch with zero history bloat. |
-| [`.github/workflows/validate-prebuilt.yml`](../.github/workflows/validate-prebuilt.yml) | GitHub Issues labeled `prebuilt-quiz` (`opened`, `edited`, `labeled`) | Fetches compact `question_index.json` (falling back to Parquet shards if unavailable) and runs `pipeline/validate_prebuilt.py` to validate community pre-built quiz submissions. |
+| [`.github/workflows/deploy-app.yml`](../.github/workflows/deploy-app.yml) | Push to `main` (ignoring `pipeline/`, `workers/`, `local.py`, unrelated workflows, and `README.md`) or manual `workflow_dispatch` | Installs Node 20 deps (`npm ci`), runs `npm run test`, builds `dist/` with repository `VITE_*` variables, and deploys to GitHub Pages |
+| [`.github/workflows/publish-data.yml`](../.github/workflows/publish-data.yml) | Manual `workflow_dispatch` (optional `topics` filter and `source_dir` input) | Installs Python 3.12 ETL dependencies with `uv`, runs `pytest pipeline/tests/test_etl.py`, builds Parquet & vector shards if `source_dir` is present, validates via `local.py --skip-etl --check`, and publishes to an orphan `gh-pages` branch with zero history bloat |
+| [`.github/workflows/validate-prebuilt.yml`](../.github/workflows/validate-prebuilt.yml) | GitHub Issues labeled `prebuilt-quiz` (`opened`, `edited`, `labeled`) | Fetches compact `question_index.json` (falling back to Parquet shards if unavailable) and runs `pipeline/validate_prebuilt.py` to validate community pre-built quiz submissions |
 
 ## License
 
-This project is dedicated to the public domain under **CC0 1.0 Universal**. See [LICENSE](../LICENSE).
+This project is dedicated to the public domain under **CC0 1.0 Universal**. See [LICENSE](../LICENSE)
