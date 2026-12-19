@@ -1,21 +1,27 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { getAutoUnlockCachedShardIds } from '@/lib/shardCache';
+import { downloadAndCacheShard, getAutoUnlockCachedShardIds } from '@/lib/shardCache';
 import type { DownloadedShardRecord } from '@/lib/db';
 import type { ManifestData } from '@/types/question';
 
 const mockGetAppState = vi.fn();
 const mockToArrayDownloadedShards = vi.fn<() => Promise<DownloadedShardRecord[]>>();
+const mockPutDownloadedShard = vi.fn(async (_record: DownloadedShardRecord) => undefined);
 
-vi.mock('@/lib/db', () => ({
-  db: {
+vi.mock('@/lib/db', () => {
+  const mockDb = {
     appState: {
       get: (...args: unknown[]) => mockGetAppState(...args),
     },
     downloadedShards: {
       toArray: () => mockToArrayDownloadedShards(),
+      put: (record: DownloadedShardRecord) => mockPutDownloadedShard(record),
     },
-  },
-}));
+  };
+  return {
+    db: mockDb,
+    localDb: mockDb,
+  };
+});
 
 const manifest: ManifestData = {
   version: '1.0.0',
@@ -99,10 +105,11 @@ describe('getAutoUnlockCachedShardIds', () => {
     mockToArrayDownloadedShards.mockResolvedValue([
       {
         shardId: 'CH_01',
+        topicCode: 'CH_01',
         vecSha256: 'vec-ch-v2',
         idsSha256: 'ids-ch-v2',
-        bytes: 150,
-        downloadedAt: '2026-11-21T00:00:00Z',
+        totalBytes: 150,
+        cachedAt: '2026-11-21T00:00:00Z',
       },
     ]);
 
@@ -121,20 +128,88 @@ describe('getAutoUnlockCachedShardIds', () => {
     mockToArrayDownloadedShards.mockResolvedValue([
       {
         shardId: 'CH_01',
+        topicCode: 'CH_01',
         vecSha256: 'vec-ch-v2',
         idsSha256: 'ids-ch-v2',
-        bytes: 150,
-        downloadedAt: '2026-11-21T00:00:00Z',
+        totalBytes: 150,
+        cachedAt: '2026-11-21T00:00:00Z',
       },
       {
         shardId: 'HE_01',
+        topicCode: 'HE_01',
         vecSha256: 'vec-he-v1-stale',
         idsSha256: 'ids-he-v2',
-        bytes: 150,
-        downloadedAt: '2026-11-20T00:00:00Z',
+        totalBytes: 150,
+        cachedAt: '2026-11-20T00:00:00Z',
       },
     ]);
 
     expect(await getAutoUnlockCachedShardIds(manifest)).toEqual(['CH_01']);
+  });
+});
+
+describe('downloadAndCacheShard', () => {
+  it('downloads and decompresses vectorsGzip in parallel with ids.json when supported', async () => {
+    if (
+      typeof CompressionStream !== 'function' ||
+      typeof DecompressionStream !== 'function'
+    ) {
+      return;
+    }
+
+    const rawVec = new Int8Array([12, -34, 56, -78, 90, 0, -1, 127]);
+    const cs = new CompressionStream('gzip');
+    const writer = cs.writable.getWriter();
+    void writer.write(new Uint8Array(rawVec.buffer)).then(() => writer.close());
+    const compressedBuf = await new Response(cs.readable).arrayBuffer();
+    const idsJsonBytes = new TextEncoder().encode('["q_1"]');
+
+    const shardWithGzip = {
+      ...manifest.shards[0],
+      vectors: { path: 'vectors/CH_01.vec.bin', bytes: rawVec.byteLength, sha256: 'vec-ch-v2' },
+      vectorsGzip: {
+        path: 'vectors/CH_01.vec.bin.gz',
+        bytes: compressedBuf.byteLength,
+        sha256: 'vec-gz-v2',
+      },
+      ids: { path: 'vectors/CH_01.ids.json', bytes: idsJsonBytes.byteLength, sha256: 'ids-ch-v2' },
+    };
+
+    const requestedUrls: string[] = [];
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        requestedUrls.push(url);
+        if (url.endsWith('vectors/CH_01.vec.bin.gz')) {
+          return new Response(compressedBuf, { status: 200 });
+        }
+        if (url.endsWith('vectors/CH_01.ids.json')) {
+          return new Response(idsJsonBytes, { status: 200 });
+        }
+        throw new Error(`Unexpected URL: ${url}`);
+      });
+
+    try {
+      const progressEvents: number[] = [];
+      const result = await downloadAndCacheShard(shardWithGzip, (loaded) => {
+        progressEvents.push(loaded);
+      });
+
+      expect(requestedUrls.some((u) => u.endsWith('vectors/CH_01.vec.bin.gz'))).toBe(true);
+      expect(requestedUrls.some((u) => u.endsWith('vectors/CH_01.vec.bin'))).toBe(false);
+      expect(Array.from(new Int8Array(result.vecBuffer))).toEqual(Array.from(rawVec));
+      expect(result.ids).toEqual(['q_1']);
+      expect(progressEvents.length).toBeGreaterThan(0);
+      expect(mockPutDownloadedShard).toHaveBeenCalledWith(
+        expect.objectContaining({
+          shardId: 'CH_01',
+          vecSha256: 'vec-ch-v2',
+          totalBytes: rawVec.byteLength + idsJsonBytes.byteLength,
+        }),
+      );
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

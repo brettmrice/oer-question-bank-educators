@@ -2,23 +2,26 @@ import React, { useMemo, useState } from 'react';
 import { Clock, Gauge, Target } from 'lucide-react';
 import { Badge } from '@/components/ui/primitives';
 import { computeQuizBlueprint, type BlueprintTrack } from '@/lib/quizAnalytics';
+import type { QuizStructure } from '@/lib/quizStructure';
 import { BLOOM_META, cn, DISCIPLINE_COLORS } from '@/lib/utils';
 import type { ManifestData, QuestionRecord } from '@/types/question';
 
 export interface BlueprintBalanceMeterProps {
   questions: QuestionRecord[];
   manifest: ManifestData;
+  structure?: QuizStructure;
 }
 
 export function BlueprintBalanceMeter({
   questions,
   manifest,
+  structure,
 }: BlueprintBalanceMeterProps): React.ReactElement {
   const [track, setTrack] = useState<BlueprintTrack>('MLS');
 
   const summary = useMemo(
-    () => computeQuizBlueprint(questions, manifest, track),
-    [questions, manifest, track],
+    () => computeQuizBlueprint(questions, manifest, track, structure),
+    [questions, manifest, track, structure],
   );
 
   const statusBadge = (status: 'in_range' | 'under' | 'over' | 'unweighted') => {
@@ -72,6 +75,11 @@ export function BlueprintBalanceMeter({
           <span className="text-sm font-bold text-[var(--text-primary)]">
             {summary.totalQuestions}
           </span>
+          {summary.hasGroups && summary.pooledQuestions !== summary.totalQuestions && (
+            <span className="ml-1 text-[10px] text-[var(--text-secondary)]">
+              ({summary.pooledQuestions} pool)
+            </span>
+          )}
         </div>
         <div className="rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-3 py-2">
           <span className="flex items-center gap-1 text-[10px] uppercase tracking-wider text-[var(--text-secondary)]">

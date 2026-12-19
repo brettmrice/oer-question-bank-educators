@@ -5,9 +5,14 @@ export function cn(...inputs: ClassValue[]): string {
   return twMerge(clsx(inputs));
 }
 
+/** Strip leading "Clinical " prefix from discipline/category names for display. */
+export function formatDisciplineName(name: string): string {
+  return name.replace(/^\s*Clinical\s+/i, '').trim();
+}
+
 /** Strip leading "Clinical " prefix from discipline names in ASCP breadcrumb paths. */
 export function formatAscpBreadcrumb(ascpPath: string): string {
-  return ascpPath.replace(/^Clinical\s+/i, '');
+  return ascpPath.replace(/^\s*Clinical\s+/i, '').trim();
 }
 
 export interface CompactHeaderStep {
@@ -82,6 +87,8 @@ export function buildCompactHeaderSteps(
 }
 
 let cachedMeasureCtx: CanvasRenderingContext2D | null | undefined;
+const measureTextCache = new Map<string, number>();
+const MEASURE_TEXT_CACHE_MAX = 4000;
 
 export function measureTextWidth(text: string, font: string): number {
   if (typeof document !== 'undefined') {
@@ -93,8 +100,18 @@ export function measureTextWidth(text: string, font: string): number {
       }
     }
     if (cachedMeasureCtx) {
+      const cacheKey = `${font}\0${text}`;
+      const cached = measureTextCache.get(cacheKey);
+      if (cached !== undefined) {
+        return cached;
+      }
       cachedMeasureCtx.font = font;
-      return cachedMeasureCtx.measureText(text).width;
+      const width = cachedMeasureCtx.measureText(text).width;
+      if (measureTextCache.size >= MEASURE_TEXT_CACHE_MAX) {
+        measureTextCache.clear();
+      }
+      measureTextCache.set(cacheKey, width);
+      return width;
     }
   }
   return text.length * 7;
@@ -167,4 +184,7 @@ export const DISCIPLINE_COLORS: Record<string, string> = {
   UA: 'bg-cyan-50 text-cyan-800 border-cyan-200',
   BF: 'bg-sky-50 text-sky-800 border-sky-200',
   UABF: 'bg-cyan-50 text-cyan-800 border-cyan-200',
+  CG: 'bg-fuchsia-50 text-fuchsia-800 border-fuchsia-200',
+  CYM: 'bg-indigo-50 text-indigo-800 border-indigo-200',
+  QLS: 'bg-orange-50 text-orange-800 border-orange-200',
 };

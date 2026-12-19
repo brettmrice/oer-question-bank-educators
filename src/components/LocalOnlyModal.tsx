@@ -1,0 +1,263 @@
+import React, { useEffect, useState } from 'react';
+import { Cloud, Download, HardDrive, LogIn, MessageCircle, Share2, Trash2, X } from 'lucide-react';
+import { GitHubIcon } from '@/components/ui/GitHubIcon';
+import { Badge, Button } from '@/components/ui/primitives';
+import type { BackupStatus } from '@/lib/quizStore';
+import { cn } from '@/lib/utils';
+
+export interface LocalOnlyModalProps {
+  open: boolean;
+  onClose: () => void;
+  backupStatus: BackupStatus | null;
+  canOpenBackupManager: boolean;
+  githubAuthBusy?: boolean;
+  onOpenBackupManager?: () => void;
+  onGitHubLogin: (options?: { sharedDevice?: boolean }) => void;
+  onClearLocalData?: () => Promise<void> | void;
+}
+
+export function LocalOnlyModal({
+  open,
+  onClose,
+  backupStatus,
+  canOpenBackupManager,
+  githubAuthBusy = false,
+  onOpenBackupManager,
+  onGitHubLogin,
+  onClearLocalData,
+}: LocalOnlyModalProps): React.ReactElement | null {
+  const [sharedDevice, setSharedDevice] = useState(false);
+  const [confirmClearLocal, setConfirmClearLocal] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    setSharedDevice(false);
+    setConfirmClearLocal(false);
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  const unsyncedQuizCount = backupStatus?.unsyncedQuizCount ?? 0;
+  const unsyncedBookmarkCount = backupStatus?.unsyncedBookmarkCount ?? 0;
+  const unsyncedCount = unsyncedQuizCount + unsyncedBookmarkCount;
+  const totalQuizzes = backupStatus?.totalQuizzes ?? 0;
+  const totalBookmarks = backupStatus?.totalBookmarks ?? 0;
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="local-only-modal-title"
+    >
+      <div
+        className="fixed inset-0 bg-slate-900/50 backdrop-blur-[1px]"
+        onClick={onClose}
+        aria-hidden="true"
+      />
+      <div className="relative z-10 flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] shadow-2xl">
+        <div className="flex items-center justify-between gap-4 border-b border-[var(--border-color)] px-6 py-4">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--cream-border)] bg-[var(--cream-icon-surface)] text-[var(--cream-text)]">
+              <HardDrive className="h-4 w-4" aria-hidden="true" />
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2
+                id="local-only-modal-title"
+                className="text-base font-bold text-[var(--text-primary)]"
+              >
+                Local Only Mode
+              </h2>
+              <Badge
+                variant="outline"
+                className="text-[11px] border-[var(--cream-border)] bg-[var(--cream-icon-surface)] text-[var(--cream-text)]"
+              >
+                Browser Storage
+              </Badge>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close modal"
+            className="rounded-md p-1 text-[var(--text-secondary)] hover:bg-[var(--cream-surface-soft)] hover:text-[var(--text-primary)] cursor-pointer"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="space-y-4 overflow-y-auto px-6 py-4 text-sm text-[var(--text-secondary)]">
+          <p className="leading-relaxed text-[var(--text-primary)]">
+            You are currently working in <strong>Local Only</strong> mode. Because this $0 static
+            OER has no central user database, your quizzes, bookmarks, question remixes, and notes
+            are stored strictly in this browser&apos;s IndexedDB. Clearing browser data, using
+            private browsing, or switching devices will not carry your work over unless you export
+            a JSON backup or sync with GitHub.
+          </p>
+
+          {backupStatus && (
+            <div
+              className={cn(
+                'rounded-xl border px-3.5 py-2.5 text-xs space-y-1',
+                unsyncedCount > 0
+                  ? 'border-amber-300 bg-amber-50/80 text-amber-950 dark:border-amber-800/80 dark:bg-amber-950/40 dark:text-amber-200'
+                  : 'border-[var(--border-color)] bg-[var(--bg-primary)] text-[var(--text-secondary)]',
+              )}
+            >
+              {unsyncedCount > 0 ? (
+                <>
+                  <p className="font-semibold">
+                    {unsyncedCount} unsaved change(s) since last backup ({unsyncedQuizCount}{' '}
+                    quiz(zes), {unsyncedBookmarkCount} bookmark(s))
+                  </p>
+                  <p className="opacity-90">
+                    Stored locally: {totalQuizzes} quiz(zes), {totalBookmarks} bookmark(s).
+                  </p>
+                </>
+              ) : totalQuizzes === 0 && totalBookmarks === 0 ? (
+                <p className="font-medium text-[var(--text-primary)]">
+                  No local quizzes or bookmarks saved yet.
+                </p>
+              ) : (
+                <p className="font-medium text-[var(--text-primary)]">
+                  Workspace backed up — {totalQuizzes} quiz(zes), {totalBookmarks} bookmark(s)
+                  stored locally.
+                </p>
+              )}
+              {backupStatus.lastBackupAt && (
+                <p className="text-[11px] opacity-80">
+                  Last JSON backup: {new Date(backupStatus.lastBackupAt).toLocaleString()}
+                </p>
+              )}
+            </div>
+          )}
+
+          <div className="space-y-2.5">
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
+              Signing in with GitHub unlocks:
+            </h3>
+            <ul className="space-y-2 text-xs">
+              <li className="flex items-start gap-2.5">
+                <Cloud
+                  className="mt-0.5 h-4 w-4 shrink-0 text-indigo-600 dark:text-indigo-400"
+                  aria-hidden="true"
+                />
+                <span>
+                  <strong className="text-[var(--text-primary)]">Private GitHub Gist Sync:</strong>{' '}
+                  Back up and restore your quizzes and bookmarks across browsers and devices using
+                  your own private Gist.
+                </span>
+              </li>
+              <li className="flex items-start gap-2.5">
+                <MessageCircle
+                  className="mt-0.5 h-4 w-4 shrink-0 text-indigo-600 dark:text-indigo-400"
+                  aria-hidden="true"
+                />
+                <span>
+                  <strong className="text-[var(--text-primary)]">
+                    Feedback, Errata &amp; Activity:
+                  </strong>{' '}
+                  Report question errata, submit suggestions, and track your GitHub issues directly
+                  in the app.
+                </span>
+              </li>
+              <li className="flex items-start gap-2.5">
+                <Share2
+                  className="mt-0.5 h-4 w-4 shrink-0 text-indigo-600 dark:text-indigo-400"
+                  aria-hidden="true"
+                />
+                <span>
+                  <strong className="text-[var(--text-primary)]">Share Pre-Built Quizzes:</strong>{' '}
+                  Publish curated quiz sets as shareable links via public Gists.
+                </span>
+              </li>
+            </ul>
+          </div>
+          <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)] px-3.5 py-2.5">
+            <label className="flex items-start gap-2.5 text-xs text-[var(--text-primary)] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={sharedDevice}
+                onChange={(e) => setSharedDevice(e.target.checked)}
+                className="mt-0.5 h-3.5 w-3.5 accent-indigo-600"
+              />
+              <span>
+                <strong>This is a shared / public computer</strong>
+                <span className="block text-[11px] text-[var(--text-secondary)]">
+                  Keep your GitHub session in this tab only and clear your cached account data on sign-out.
+                </span>
+              </span>
+            </label>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-color)] px-6 py-3.5">
+          <div className="flex flex-wrap items-center gap-2">
+            {canOpenBackupManager && onOpenBackupManager && (
+              <Button variant="outline" size="sm" onClick={onOpenBackupManager}>
+                <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                Backup / Export JSON
+              </Button>
+            )}
+            {onClearLocalData && (totalQuizzes > 0 || totalBookmarks > 0) && (
+              !confirmClearLocal ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setConfirmClearLocal(true)}
+                  className="text-rose-600 hover:text-rose-700 dark:text-rose-400"
+                >
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  Clear Local Data
+                </Button>
+              ) : (
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      setConfirmClearLocal(false);
+                      void onClearLocalData();
+                    }}
+                    className="border-rose-300 text-rose-700 hover:bg-rose-50 dark:border-rose-800 dark:text-rose-300"
+                  >
+                    Confirm Clear
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setConfirmClearLocal(false)}
+                  >
+                    Cancel
+                  </Button>
+                </div>
+              )
+            )}
+          </div>
+          <div className="ml-auto flex flex-wrap items-center gap-2">
+            <Button variant="ghost" size="sm" onClick={onClose}>
+              Continue Local Only
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => onGitHubLogin({ sharedDevice })}
+              disabled={githubAuthBusy}
+            >
+              <GitHubIcon className="h-3.5 w-3.5" />
+              <span>Sign in with GitHub</span>
+              <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
+            </Button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

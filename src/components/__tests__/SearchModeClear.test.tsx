@@ -18,6 +18,8 @@ const minimalManifest: ManifestData = {
   vectorQuantization: 'int8',
   centroids: { path: 'c.bin', bytes: 0, sha256: '', dtype: 'float32', dim: 384, shardOrder: [] },
   prebuiltCatalog: { path: 'p.json', bytes: 0, sha256: '', count: 0 },
+  subsetTags: [],
+  parseSummary: {},
   disciplines: {
     BB: {
       disciplineCode: 'BB',

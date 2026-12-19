@@ -8,6 +8,10 @@ permissions:
   issues: write
   contents: read
 
+concurrency:
+  group: "validate-prebuilt-${{ github.event.issue.number }}"
+  cancel-in-progress: true
+
 jobs:
   validate-prebuilt-submission:
     if: contains(github.event.issue.labels.*.name, 'prebuilt-quiz')
@@ -20,31 +24,34 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: "pip"
 
-      - name: Install PyArrow
-        run: pip install pyarrow
-
-      - name: Download Parquet Shard Index & Validate Submission
+      - name: Download Question Index & Validate Submission
         id: validate
         env:
-          DATA_BASE_URL: ${{ vars.VITE_DATA_BASE_URL || 'https://mls-oer-question-bank.github.io/mls-oer-data' }}
+          DATA_BASE_URL: ${{ vars.VITE_DATA_BASE_URL || 'https://data-educators.mlsascp.prof' }}
           ISSUE_BODY: ${{ github.event.issue.body }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}
         run: |
           mkdir -p /tmp/data/topics
           if [ -f "local_data/manifest.json" ]; then
             cp -r local_data/* /tmp/data/
+          elif curl -fsSL "$DATA_BASE_URL/question_index.json" -o /tmp/data/question_index.json; then
+            echo "Fetched compact question_index.json (skipping PyArrow install & 51 shard downloads)."
           else
+            pip install pyarrow
             curl -fsSL "$DATA_BASE_URL/manifest.json" -o /tmp/data/manifest.json
             python -c '
-          import json, pathlib, urllib.request, os
+          import concurrent.futures, json, os, pathlib, urllib.request
           base = os.environ["DATA_BASE_URL"].rstrip("/")
           manifest = json.loads(pathlib.Path("/tmp/data/manifest.json").read_text())
-          for shard in manifest["shards"]:
+          def fetch_shard(shard):
               rel = shard["parquet"]["path"]
               dest = pathlib.Path("/tmp/data") / rel
               dest.parent.mkdir(parents=True, exist_ok=True)
               urllib.request.urlretrieve(f"{base}/{rel}", dest)
+          with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+              list(pool.map(fetch_shard, manifest["shards"]))
           '
           fi
           set +e

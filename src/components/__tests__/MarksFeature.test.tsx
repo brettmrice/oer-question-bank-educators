@@ -134,7 +134,7 @@ describe('FilterSidebar Marks section', () => {
     render(
       <FilterSidebar
         manifest={minimalManifest}
-        filters={DEFAULT_FILTERS}
+        filters={{ ...DEFAULT_FILTERS, topicCodes: ['CH_01'] }}
         ascpPathFacets={[]}
         markCounts={{ good: 2, bad: 1, notes: 3 }}
         facetsLoading={false}

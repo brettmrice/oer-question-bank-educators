@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import json
 import math
+import os
 import re
 import shutil
 import subprocess
@@ -25,14 +27,46 @@ from pipeline.parse_mappings import GuidelineMappings, build_ascp_tree, load_gui
 from pipeline.parse_md import QuestionRecord, parse_all_markdown
 
 DEFAULT_INPUT_DIR = Path(
-    r"C:\Users\brett\OneDrive - Augusta University\_Teach\AYs\2026-27\CLSC_4903-7903\AI_REV\discussions\_D2L_Exit_Exam"
+    r"C:\Users\brett\OneDrive - Augusta University\_Teach\AYs\2026-27\AI_Teach_OER_QB\ASCP"
 )
+DEFAULT_EXTRA_INPUT_GLOBS: tuple[str, ...] = ()
 DEFAULT_PUBLISH_REPO = "https://github.com/brettmrice/mls-oer-data.git"
 DEFAULT_PUBLISH_BRANCH = "gh-pages"
 DEFAULT_CNAME = "data-educators.mlsascp.prof"
+DEFAULT_CACHE_DIR = Path(__file__).resolve().parent.parent / ".cache" / "mls_oer_etl"
 EMBEDDING_MODEL_ID = "BAAI/bge-small-en-v1.5"
 CLIENT_EMBEDDING_MODEL_ID = "Xenova/bge-small-en-v1.5"
 EMBEDDING_DIM = 384
+
+_PARQUET_DICT_COLUMNS = [
+    "discipline_code",
+    "discipline_name",
+    "topic_code",
+    "topic_name",
+    "taxonomic_code",
+    "ascp_subtopic",
+    "leaf_topic",
+    "ascp_path",
+    "guidelines_json",
+    "subset_tags_json",
+    "bloom_level",
+    "question_type",
+    "source_files_json",
+]
+
+_PARQUET_STATS_COLUMNS = [
+    "id",
+    "display_id",
+    "discipline_code",
+    "topic_code",
+    "taxonomic_code",
+    "ascp_subtopic",
+    "leaf_topic",
+    "ascp_path",
+    "bloom_level",
+    "difficulty",
+    "question_type",
+]
 
 _PARQUET_SCHEMA = pa.schema(
     [
@@ -46,6 +80,7 @@ _PARQUET_SCHEMA = pa.schema(
         ("ascp_subtopic", pa.string()),
         ("leaf_topic", pa.string()),
         ("ascp_path", pa.string()),
+        ("guidelines_json", pa.string()),
         ("subset_tags_json", pa.string()),
         ("bloom_level", pa.string()),
         ("difficulty", pa.int32()),
@@ -81,9 +116,9 @@ _PREBUILT_TITLES: dict[str, tuple[str, str]] = {
     "A0_EE-A0": ("Exit Exam 0 (Baseline Comprehensive)", "Comprehensive MLS baseline assessment pool across all 8 disciplines."),
     "A1_EE-A1": ("Exit Exam 1 (Comprehensive)", "Comprehensive MLS exit assessment pool calibrated across AN/AP/UN/RE Bloom's tiers."),
     "A2_RV-BB": ("Categorical Review: Blood Banking", "Focused Immunohematology / Blood Banking board review pool."),
-    "A3_RV-CH-IM": ("Categorical Review: Chemistry & Immunology", "Focused Clinical Chemistry and Immunology review pool."),
+    "A3_RV-CH-IM": ("Categorical Review: Chemistry & Immunology", "Focused Chemistry and Immunology review pool."),
     "A4_RV-HE": ("Categorical Review: Hematology", "Focused Hematology and Hemostasis review pool."),
-    "A5_RV-MI": ("Categorical Review: Microbiology", "Focused Clinical Microbiology review pool."),
+    "A5_RV-MI": ("Categorical Review: Microbiology", "Focused Microbiology review pool."),
     "A6_RV-MB-UA-BF-LO": ("Categorical Review: MB, UA/BF & Lab Ops", "Focused Molecular Biology, Urinalysis/Body Fluids, and Lab Operations review pool."),
     "A7_EE-A2": ("Exit Exam 2 (Comprehensive)", "Second comprehensive MLS exit assessment pool across all 8 disciplines."),
     "A8_EE-A3": ("Exit Exam 3 (Comprehensive)", "Third comprehensive MLS exit assessment pool across all 8 disciplines."),
@@ -91,42 +126,52 @@ _PREBUILT_TITLES: dict[str, tuple[str, str]] = {
 }
 
 _TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9\-]{2,}")
-_VOCAB_TOKEN_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+_VOCAB_TOKEN_RE = re.compile(r"\b[a-z][a-z0-9]*(?:-[a-z0-9]+)*\b")
 
 
 def _tokenize_for_vocab(text: str) -> set[str]:
-    """Extract normalized alphanumeric/hyphenated search tokens (>= 2 chars, with at least one letter)."""
+    """Extract normalized letter-leading alphanumeric/hyphenated search tokens (2..48 chars)."""
     tokens: set[str] = set()
     for tok in _VOCAB_TOKEN_RE.findall(text.lower()):
-        if 2 <= len(tok) <= 48 and any(c.isalpha() for c in tok):
+        if 2 <= len(tok) <= 48:
             tokens.add(tok)
             if "-" in tok:
                 for sub in tok.split("-"):
-                    if 2 <= len(sub) <= 48 and any(c.isalpha() for c in sub):
+                    if 2 <= len(sub) <= 48 and sub[0].isalpha():
                         tokens.add(sub)
     return tokens
 
 
 def build_search_vocabulary(
-    rows: list[tuple[str, str, str, str, str]],
+    rows: list[tuple[str, str, str, str, str | tuple[str, ...] | list[str]]],
+    min_doc_freq: int | None = None,
 ) -> list[list[Any]]:
-    """Build sorted [[word, doc_freq], ...] vocabulary from (question_text, objective, ascp_path, leaf_topic, options_json)."""
+    """Build sorted [[word, doc_freq], ...] vocabulary from (question_text, objective, ascp_path, leaf_topic, option_texts_or_json)."""
     doc_freq: Counter[str] = Counter()
-    for question_text, objective, ascp_path, leaf_topic, options_json in rows:
-        opt_texts: list[str] = []
-        if options_json:
-            try:
-                opts = json.loads(options_json)
-                if isinstance(opts, list):
-                    for opt in opts:
-                        if isinstance(opt, dict) and opt.get("text"):
-                            opt_texts.append(str(opt["text"]))
-            except json.JSONDecodeError:
-                pass
+    for question_text, objective, ascp_path, leaf_topic, options_or_json in rows:
+        opt_texts: list[str] | tuple[str, ...]
+        if isinstance(options_or_json, str):
+            opt_texts = []
+            if options_or_json:
+                try:
+                    opts = json.loads(options_or_json)
+                    if isinstance(opts, list):
+                        for opt in opts:
+                            if isinstance(opt, dict) and opt.get("text"):
+                                opt_texts.append(str(opt["text"]))
+                except json.JSONDecodeError:
+                    pass
+        else:
+            opt_texts = options_or_json
         blob = " ".join((question_text, objective, ascp_path, leaf_topic, *opt_texts))
         doc_freq.update(_tokenize_for_vocab(blob))
 
-    return [[word, freq] for word, freq in sorted(doc_freq.items(), key=lambda kv: (-kv[1], kv[0]))]
+    effective_min_freq = (2 if len(rows) >= 5000 else 1) if min_doc_freq is None else max(1, min_doc_freq)
+    return [
+        [word, freq]
+        for word, freq in sorted(doc_freq.items(), key=lambda kv: (-kv[1], kv[0]))
+        if freq >= effective_min_freq
+    ]
 
 
 def write_vocabulary_json(output_dir: Path, vocab_entries: list[list[Any]]) -> dict[str, Any]:
@@ -169,7 +214,7 @@ def rebuild_vocabulary_from_shards(output_dir: Path) -> dict[str, Any]:
     if manifest_path.is_file():
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         manifest["vocabulary"] = vocab_meta
-        manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        manifest_path.write_text(json.dumps(manifest, separators=(",", ":")), encoding="utf-8")
 
     print(f"[ETL] Built vocabulary.json ({vocab_meta['count']} terms, {vocab_meta['bytes']} bytes) in {output_dir}")
     return vocab_meta
@@ -197,7 +242,7 @@ def _extract_correct_answer_text(options_json: str) -> str:
 def _build_embedding_texts(records: list[QuestionRecord]) -> list[str]:
     texts: list[str] = []
     for rec in records:
-        ans = _extract_correct_answer_text(rec.options_json)
+        ans = rec.correct_answer_text or _extract_correct_answer_text(rec.options_json)
         texts.append(
             f"{rec.ascp_path} | Objective: {rec.objective} | Question: {rec.question_text} | Answer: {ans}"
         )
@@ -209,7 +254,7 @@ def _compute_similar_ids(
     embeddings: np.ndarray,
     threshold: float = 0.90,
     top_k: int = 5,
-    chunk_size: int = 2048,
+    chunk_size: int | None = None,
 ) -> int:
     """Compute up to top_k neighbor UIDs with cosine similarity > threshold (in-place on records)."""
     n = len(records)
@@ -218,11 +263,13 @@ def _compute_similar_ids(
 
     use_cuda = torch.cuda.is_available()
     device = torch.device("cuda" if use_cuda else "cpu")
-    mat = torch.from_numpy(embeddings).to(device=device, dtype=torch.float32)
+    mat_dtype = torch.float16 if use_cuda else torch.float32
+    effective_chunk = chunk_size if chunk_size is not None else (2048 if use_cuda else 1024)
+    mat = torch.from_numpy(embeddings).to(device=device, dtype=mat_dtype)
 
     with_siblings = 0
-    for start in range(0, n, chunk_size):
-        end = min(start + chunk_size, n)
+    for start in range(0, n, effective_chunk):
+        end = min(start + effective_chunk, n)
         sims = mat[start:end] @ mat.T  # (batch, N)
         row_indices = torch.arange(start, end, device=device)
         sims[torch.arange(end - start, device=device), row_indices] = -2.0
@@ -240,7 +287,9 @@ def _compute_similar_ids(
                     neighbors.append(records[int(idx_np[offset, j])].id)
             if neighbors:
                 with_siblings += 1
-            records[row_i].similar_ids_json = json.dumps(neighbors)
+                records[row_i].similar_ids_json = json.dumps(neighbors, separators=(",", ":"))
+            else:
+                records[row_i].similar_ids_json = "[]"
 
     return with_siblings
 
@@ -256,7 +305,7 @@ def _extract_shard_keywords(
     for shard_id, recs in shard_records.items():
         tf: Counter[str] = Counter()
         for rec in recs:
-            ans = _extract_correct_answer_text(rec.options_json)
+            ans = rec.correct_answer_text or _extract_correct_answer_text(rec.options_json)
             blob = f"{rec.leaf_topic} {rec.leaf_topic} {rec.ascp_subtopic} {rec.objective} {rec.question_text} {ans}".lower()
             for tok in _TOKEN_RE.findall(blob):
                 if tok in _STOPWORDS or tok.isdigit():
@@ -279,6 +328,19 @@ def _extract_shard_keywords(
     return result
 
 
+def _write_parquet_table(table: pa.Table, path: Path) -> None:
+    pq.write_table(
+        table,
+        path,
+        row_group_size=5000,
+        compression="zstd",
+        compression_level=19,
+        use_dictionary=_PARQUET_DICT_COLUMNS,
+        write_statistics=_PARQUET_STATS_COLUMNS,
+        write_page_index=True,
+    )
+
+
 def _write_parquet_shard(path: Path, recs: list[QuestionRecord]) -> None:
     columns: dict[str, list[Any]] = {field.name: [] for field in _PARQUET_SCHEMA}
     for r in recs:
@@ -292,6 +354,7 @@ def _write_parquet_shard(path: Path, recs: list[QuestionRecord]) -> None:
         columns["ascp_subtopic"].append(r.ascp_subtopic)
         columns["leaf_topic"].append(r.leaf_topic)
         columns["ascp_path"].append(r.ascp_path)
+        columns["guidelines_json"].append(r.guidelines_json)
         columns["subset_tags_json"].append(r.subset_tags_json)
         columns["bloom_level"].append(r.bloom_level)
         columns["difficulty"].append(int(r.difficulty))
@@ -305,7 +368,7 @@ def _write_parquet_shard(path: Path, recs: list[QuestionRecord]) -> None:
         columns["source_files_json"].append(r.source_files_json)
 
     table = pa.Table.from_pydict(columns, schema=_PARQUET_SCHEMA)
-    pq.write_table(table, path, row_group_size=5000, compression="zstd")
+    _write_parquet_table(table, path)
 
 
 def _build_prebuilt_quizzes(
@@ -350,6 +413,113 @@ def _build_prebuilt_quizzes(
     return prebuilt
 
 
+def _resolve_extra_input_files(
+    mappings_dir: Path,
+    extra_globs: tuple[str, ...] | list[str],
+) -> list[Path]:
+    """Resolve sorted extra Markdown question files matching glob patterns relative to mappings_dir."""
+    resolved: list[Path] = []
+    seen: set[Path] = set()
+    for pattern in extra_globs:
+        for match in sorted(mappings_dir.glob(pattern)):
+            if match.is_file() and match not in seen:
+                seen.add(match)
+                resolved.append(match)
+    return sorted(resolved)
+
+
+def _encode_texts_cached(
+    embed_texts: list[str],
+    model_id: str,
+    device: str,
+    batch_size: int,
+    cache_dir: Path | None = DEFAULT_CACHE_DIR,
+) -> np.ndarray:
+    """Encode passage texts with an incremental content-addressed disk cache."""
+    n = len(embed_texts)
+    if n == 0:
+        return np.empty((0, EMBEDDING_DIM), dtype=np.float32)
+
+    keys = [
+        hashlib.sha256(f"{model_id}\0{text}".encode("utf-8")).digest()[:16]
+        for text in embed_texts
+    ]
+
+    cached_lookup: dict[bytes, int] = {}
+    cached_vecs = np.empty((0, EMBEDDING_DIM), dtype=np.float32)
+    keys_path: Path | None = None
+    vecs_path: Path | None = None
+
+    if cache_dir is not None:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        keys_path = cache_dir / "embed_keys.bin"
+        vecs_path = cache_dir / "embed_vecs.f32.bin"
+        if keys_path.is_file() and vecs_path.is_file():
+            raw_keys = keys_path.read_bytes()
+            key_count = len(raw_keys) // 16
+            raw_vecs = np.fromfile(vecs_path, dtype=np.float32)
+            if (
+                len(raw_keys) % 16 == 0
+                and raw_vecs.size == key_count * EMBEDDING_DIM
+            ):
+                cached_vecs = raw_vecs.reshape(key_count, EMBEDDING_DIM)
+                for idx in range(key_count):
+                    cached_lookup[raw_keys[idx * 16 : (idx + 1) * 16]] = idx
+
+    out = np.empty((n, EMBEDDING_DIM), dtype=np.float32)
+    miss_indices_by_key: dict[bytes, list[int]] = {}
+    miss_texts: list[str] = []
+    miss_keys: list[bytes] = []
+
+    for i, k in enumerate(keys):
+        hit_idx = cached_lookup.get(k)
+        if hit_idx is not None:
+            out[i] = cached_vecs[hit_idx]
+        else:
+            if k not in miss_indices_by_key:
+                miss_indices_by_key[k] = []
+                miss_keys.append(k)
+                miss_texts.append(embed_texts[i])
+            miss_indices_by_key[k].append(i)
+
+    hits = n - sum(len(v) for v in miss_indices_by_key.values())
+    if miss_texts:
+        print(f"[ETL] Embedding cache: {hits} hits, {len(miss_texts)} misses. Encoding misses on {device}...")
+        model = SentenceTransformer(model_id, device=device)
+        new_vecs = model.encode(
+            miss_texts,
+            batch_size=batch_size,
+            normalize_embeddings=True,
+            convert_to_numpy=True,
+            show_progress_bar=True,
+        ).astype(np.float32)
+
+        for m_idx, k in enumerate(miss_keys):
+            vec = new_vecs[m_idx]
+            for row_i in miss_indices_by_key[k]:
+                out[row_i] = vec
+
+        if cache_dir is not None and keys_path is not None and vecs_path is not None:
+            merged_keys = b"".join(
+                [keys_path.read_bytes() if cached_vecs.shape[0] > 0 else b""] + miss_keys
+            )
+            merged_vecs = (
+                np.vstack([cached_vecs, new_vecs]).astype(np.float32)
+                if cached_vecs.shape[0] > 0
+                else new_vecs
+            )
+            tmp_keys = cache_dir / f"embed_keys.{os.getpid()}.tmp"
+            tmp_vecs = cache_dir / f"embed_vecs.{os.getpid()}.tmp"
+            tmp_keys.write_bytes(merged_keys)
+            merged_vecs.tofile(tmp_vecs)
+            os.replace(tmp_keys, keys_path)
+            os.replace(tmp_vecs, vecs_path)
+    else:
+        print(f"[ETL] Embedding cache: {hits}/{n} hits (0 misses; skipped neural inference).")
+
+    return out
+
+
 def run_etl(
     input_dir: Path,
     mappings_dir: Path,
@@ -358,6 +528,8 @@ def run_etl(
     batch_size: int = 256,
     similarity_threshold: float = 0.90,
     max_rows_per_shard: int = 50000,
+    extra_input_files: list[Path] | None = None,
+    cache_dir: Path | None = DEFAULT_CACHE_DIR,
 ) -> dict[str, Any]:
     """Execute the full ETL pipeline and return the generated manifest dictionary."""
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -373,8 +545,18 @@ def run_etl(
         if old_f.is_file():
             old_f.unlink()
 
+    resolved_extra = extra_input_files
+    if resolved_extra is None and input_dir.resolve() == DEFAULT_INPUT_DIR.resolve():
+        resolved_extra = _resolve_extra_input_files(mappings_dir, DEFAULT_EXTRA_INPUT_GLOBS)
+
     mappings: GuidelineMappings = load_guideline_mappings(mappings_dir)
-    parse_res = parse_all_markdown(input_dir=input_dir, mappings=mappings, topics_filter=topics_filter)
+    parse_res = parse_all_markdown(
+        input_dir=input_dir,
+        mappings=mappings,
+        topics_filter=topics_filter,
+        extra_input_files=resolved_extra,
+        extra_base_dir=mappings_dir,
+    )
     records = parse_res.records
     if not records:
         raise ValueError("No valid questions parsed; check input_dir and topics filter.")
@@ -382,18 +564,14 @@ def run_etl(
     device = "cuda" if torch.cuda.is_available() else "cpu"
     print(f"[ETL] Parsed {len(records)} unique questions ({parse_res.stats['duplicates_merged']} duplicates merged). Embedding on {device}...")
 
-    model = SentenceTransformer(EMBEDDING_MODEL_ID, device=device)
     embed_texts = _build_embedding_texts(records)
-    embeddings = model.encode(
-        embed_texts,
+    embeddings = _encode_texts_cached(
+        embed_texts=embed_texts,
+        model_id=EMBEDDING_MODEL_ID,
+        device=device,
         batch_size=batch_size,
-        normalize_embeddings=True,
-        convert_to_numpy=True,
-        show_progress_bar=True,
-    ).astype(np.float32)
-
-    norms = np.linalg.norm(embeddings, axis=1, keepdims=True)
-    embeddings = (embeddings / np.maximum(norms, 1e-12)).astype(np.float32)
+        cache_dir=cache_dir,
+    )
 
     print(f"[ETL] Computing top-5 nearest neighbors (cosine > {similarity_threshold})...")
     with_siblings = _compute_similar_ids(
@@ -427,6 +605,7 @@ def run_etl(
     centroid_rows: list[np.ndarray] = []
     manifest_shards: list[dict[str, Any]] = []
     all_subset_tags: set[str] = set()
+    all_guidelines: set[str] = set()
 
     for shard_id in shard_order:
         pairs = shard_items[shard_id]
@@ -435,16 +614,20 @@ def run_etl(
 
         parquet_rel = f"topics/{shard_id}.parquet"
         vec_rel = f"vectors/{shard_id}.vec.bin"
+        vec_gz_rel = f"vectors/{shard_id}.vec.bin.gz"
         ids_rel = f"vectors/{shard_id}.ids.json"
 
         parquet_path = output_dir / parquet_rel
         vec_path = output_dir / vec_rel
+        vec_gz_path = output_dir / vec_gz_rel
         ids_path = output_dir / ids_rel
 
         _write_parquet_shard(parquet_path, recs)
 
         quantized = np.clip(np.round(vecs * 127.0), -127, 127).astype(np.int8)
-        vec_path.write_bytes(quantized.tobytes())
+        raw_vec_bytes = quantized.tobytes()
+        vec_path.write_bytes(raw_vec_bytes)
+        vec_gz_path.write_bytes(gzip.compress(raw_vec_bytes, compresslevel=9, mtime=0))
         ids_path.write_text(json.dumps([r.id for r in recs], separators=(",", ":")), encoding="utf-8")
 
         mean_vec = vecs.mean(axis=0).astype(np.float32)
@@ -455,17 +638,37 @@ def run_etl(
 
         p_bytes, p_sha = sha256_file(parquet_path)
         v_bytes, v_sha = sha256_file(vec_path)
+        vg_bytes, vg_sha = sha256_file(vec_gz_path)
         i_bytes, i_sha = sha256_file(ids_path)
 
         bloom_hist: Counter[str] = Counter()
         diff_hist: Counter[str] = Counter()
         qtype_hist: Counter[str] = Counter()
+        guideline_hist: Counter[str] = Counter()
+        guideline_bloom: dict[str, Counter[str]] = defaultdict(Counter)
+        guideline_diff: dict[str, Counter[str]] = defaultdict(Counter)
         for r in recs:
             bloom_hist[r.bloom_level] += 1
             diff_hist[str(r.difficulty)] += 1
             qtype_hist[r.question_type] += 1
-            for tag in json.loads(r.subset_tags_json):
+            tags = r.subset_tags if r.subset_tags else json.loads(r.subset_tags_json)
+            for tag in tags:
                 all_subset_tags.add(tag)
+            gs = r.guidelines if r.guidelines else (json.loads(r.guidelines_json) if r.guidelines_json != "[]" else ())
+            for g in gs:
+                all_guidelines.add(g)
+                guideline_hist[g] += 1
+                guideline_bloom[g][r.bloom_level] += 1
+                guideline_diff[g][str(r.difficulty)] += 1
+
+        guideline_stats = {
+            g: {
+                "questionCount": cnt,
+                "bloomHistogram": dict(sorted(guideline_bloom[g].items())),
+                "difficultyHistogram": dict(sorted(guideline_diff[g].items(), key=lambda kv: int(kv[0]))),
+            }
+            for g, cnt in sorted(guideline_hist.items())
+        }
 
         first = recs[0]
         manifest_shards.append(
@@ -478,10 +681,13 @@ def run_etl(
                 "questionCount": len(recs),
                 "parquet": {"path": parquet_rel, "bytes": p_bytes, "sha256": p_sha},
                 "vectors": {"path": vec_rel, "bytes": v_bytes, "sha256": v_sha},
+                "vectorsGzip": {"path": vec_gz_rel, "bytes": vg_bytes, "sha256": vg_sha},
                 "ids": {"path": ids_rel, "bytes": i_bytes, "sha256": i_sha},
                 "bloomHistogram": dict(sorted(bloom_hist.items())),
                 "difficultyHistogram": dict(sorted(diff_hist.items(), key=lambda kv: int(kv[0]))),
                 "questionTypeHistogram": dict(sorted(qtype_hist.items())),
+                "guidelineHistogram": dict(sorted(guideline_hist.items())),
+                "guidelineStats": guideline_stats,
                 "topKeywords": shard_keywords.get(shard_id, []),
             }
         )
@@ -503,16 +709,28 @@ def run_etl(
         encoding="utf-8",
     )
 
-    vocab_rows = [
-        (r.question_text, r.objective, r.ascp_path, r.leaf_topic, r.options_json)
+    vocab_rows: list[tuple[str, str, str, str, str | tuple[str, ...] | list[str]]] = [
+        (r.question_text, r.objective, r.ascp_path, r.leaf_topic, r.option_texts or r.options_json)
         for r in records
     ]
     vocab_meta = write_vocabulary_json(output_dir, build_search_vocabulary(vocab_rows))
+
+    q_index_path = output_dir / "question_index.json"
+    q_index_payload = {
+        r.id: [r.discipline_code, r.bloom_level, int(r.difficulty)]
+        for r in records
+    }
+    q_index_path.write_text(
+        json.dumps(q_index_payload, separators=(",", ":")),
+        encoding="utf-8",
+    )
+    qi_bytes, qi_sha = sha256_file(q_index_path)
 
     manifest: dict[str, Any] = {
         "version": "1.0.0",
         "generatedAt": datetime.now(timezone.utc).isoformat(),
         "license": "CC0-1.0",
+        "partialTopicsFilter": sorted(topics_filter) if topics_filter else None,
         "totalQuestions": len(records),
         "questionsWithSiblings": with_siblings,
         "similarityThreshold": similarity_threshold,
@@ -535,19 +753,97 @@ def run_etl(
             "count": len(prebuilt_quizzes),
         },
         "vocabulary": vocab_meta,
+        "questionIndex": {
+            "path": "question_index.json",
+            "bytes": qi_bytes,
+            "sha256": qi_sha,
+            "count": len(records),
+        },
         "disciplines": build_ascp_tree(mappings),
         "shards": manifest_shards,
+        "guidelines": sorted(all_guidelines),
         "subsetTags": sorted(all_subset_tags),
         "parseSummary": parse_res.stats,
     }
 
     manifest_path = output_dir / "manifest.json"
-    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    manifest_path.write_text(json.dumps(manifest, separators=(",", ":")), encoding="utf-8")
     print(f"[ETL] Wrote {len(manifest_shards)} shards, manifest.json, and {len(prebuilt_quizzes)} Pre-Built quizzes to {output_dir}")
     return manifest
 
 
-def is_etl_stale(input_dir: Path, mappings_dir: Path, output_dir: Path) -> bool:
+def refresh_guidelines_in_output_dir(output_dir: Path, mappings_dir: Path) -> dict[str, Any]:
+    """Backfill/refresh guidelines_json in existing Parquet shards and guideline stats in manifest.json."""
+    mappings = load_guideline_mappings(mappings_dir)
+    manifest_path = output_dir / "manifest.json"
+    if not manifest_path.is_file():
+        raise FileNotFoundError(f"manifest.json not found in {output_dir}")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+    all_guidelines: set[str] = set()
+    for shard_meta in manifest.get("shards", []):
+        parquet_rel = shard_meta.get("parquet", {}).get("path")
+        if not parquet_rel:
+            continue
+        pq_path = output_dir / parquet_rel
+        table = pq.read_table(pq_path)
+        tax_codes = table.column("taxonomic_code").to_pylist()
+        blooms = table.column("bloom_level").to_pylist()
+        diffs = table.column("difficulty").to_pylist()
+
+        new_guidelines_col: list[str] = []
+        guideline_hist: Counter[str] = Counter()
+        guideline_bloom: dict[str, Counter[str]] = defaultdict(Counter)
+        guideline_diff: dict[str, Counter[str]] = defaultdict(Counter)
+
+        for tc, bloom, diff in zip(tax_codes, blooms, diffs, strict=True):
+            entry = mappings.by_code.get(tc or "")
+            gs = list(entry.guidelines) if entry else []
+            new_guidelines_col.append(json.dumps(gs, ensure_ascii=False, separators=(",", ":")))
+            for g in gs:
+                all_guidelines.add(g)
+                guideline_hist[g] += 1
+                guideline_bloom[g][str(bloom)] += 1
+                guideline_diff[g][str(diff)] += 1
+
+        # Replace or insert guidelines_json column in _PARQUET_SCHEMA order via PyArrow
+        guidelines_field = _PARQUET_SCHEMA.field("guidelines_json")
+        guidelines_arr = pa.array(new_guidelines_col, type=pa.string())
+        if "guidelines_json" in table.column_names:
+            col_idx = table.schema.get_field_index("guidelines_json")
+            new_table = table.set_column(col_idx, guidelines_field, guidelines_arr)
+        else:
+            insert_idx = _PARQUET_SCHEMA.get_field_index("guidelines_json")
+            new_table = table.add_column(insert_idx, guidelines_field, guidelines_arr)
+        new_table = new_table.select([f.name for f in _PARQUET_SCHEMA]).cast(_PARQUET_SCHEMA)
+        _write_parquet_table(new_table, pq_path)
+
+        p_bytes, p_sha = sha256_file(pq_path)
+        shard_meta["parquet"] = {"path": parquet_rel, "bytes": p_bytes, "sha256": p_sha}
+        shard_meta["guidelineHistogram"] = dict(sorted(guideline_hist.items()))
+        shard_meta["guidelineStats"] = {
+            g: {
+                "questionCount": cnt,
+                "bloomHistogram": dict(sorted(guideline_bloom[g].items())),
+                "difficultyHistogram": dict(sorted(guideline_diff[g].items(), key=lambda kv: int(kv[0]))),
+            }
+            for g, cnt in sorted(guideline_hist.items())
+        }
+
+    manifest["guidelines"] = sorted(all_guidelines)
+    manifest["disciplines"] = build_ascp_tree(mappings)
+    manifest["generatedAt"] = datetime.now(timezone.utc).isoformat()
+    manifest_path.write_text(json.dumps(manifest, separators=(",", ":")), encoding="utf-8")
+    print(f"[ETL] Refreshed guidelines_json across {len(manifest.get('shards', []))} shards ({sorted(all_guidelines)})")
+    return manifest
+
+
+def is_etl_stale(
+    input_dir: Path,
+    mappings_dir: Path,
+    output_dir: Path,
+    extra_input_files: list[Path] | None = None,
+) -> bool:
     """Return True if output_dir/manifest.json is missing, empty, or older than any source/mapping file."""
     manifest_path = output_dir / "manifest.json"
     if not manifest_path.is_file():
@@ -556,10 +852,20 @@ def is_etl_stale(input_dir: Path, mappings_dir: Path, output_dir: Path) -> bool:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         if not manifest.get("shards") or int(manifest.get("totalQuestions", 0)) <= 0:
             return True
+        if manifest.get("partialTopicsFilter"):
+            return True
     except (OSError, ValueError, TypeError):
         return True
 
     manifest_mtime = manifest_path.stat().st_mtime
+    etl_dir = Path(__file__).resolve().parent
+    for code_file in (
+        etl_dir / "build_shards.py",
+        etl_dir / "parse_md.py",
+        etl_dir / "parse_mappings.py",
+    ):
+        if code_file.is_file() and code_file.stat().st_mtime > manifest_mtime:
+            return True
     for mapping_file in mappings_dir.glob("*_guideline_mapping.md"):
         if mapping_file.stat().st_mtime > manifest_mtime:
             return True
@@ -567,6 +873,12 @@ def is_etl_stale(input_dir: Path, mappings_dir: Path, output_dir: Path) -> bool:
         for md_file in input_dir.rglob("*.md"):
             if md_file.stat().st_mtime > manifest_mtime:
                 return True
+    resolved_extra = extra_input_files
+    if resolved_extra is None and input_dir.resolve() == DEFAULT_INPUT_DIR.resolve():
+        resolved_extra = _resolve_extra_input_files(mappings_dir, DEFAULT_EXTRA_INPUT_GLOBS)
+    for extra_file in resolved_extra or []:
+        if extra_file.is_file() and extra_file.stat().st_mtime > manifest_mtime:
+            return True
     return False
 
 
@@ -577,7 +889,7 @@ def publish_to_gh_pages(
     cname: str = DEFAULT_CNAME,
 ) -> None:
     """Stage runtime data assets + CNAME in a temp directory and force-push an orphan commit."""
-    runtime_files = ("manifest.json", "prebuilt_quizzes.json", "vocabulary.json")
+    runtime_files = ("manifest.json", "prebuilt_quizzes.json", "vocabulary.json", "question_index.json")
     runtime_dirs = ("topics", "vectors")
 
     manifest_path = output_dir / "manifest.json"
@@ -615,7 +927,7 @@ def publish_to_gh_pages(
 def main() -> None:
     """CLI entrypoint for building Parquet and vector shards."""
     parser = argparse.ArgumentParser(description="Build MLS OER Parquet and int8 vector shards.")
-    parser.add_argument("--input-dir", type=Path, default=DEFAULT_INPUT_DIR, help="Path to _D2L_Exit_Exam directory.")
+    parser.add_argument("--input-dir", type=Path, default=DEFAULT_INPUT_DIR, help="Path to ASCP question bank directory.")
     parser.add_argument("--mappings-dir", type=Path, default=None, help="Directory with *_guideline_mapping.md files.")
     parser.add_argument("--output-dir", type=Path, default=Path("./local_data"), help="Output directory for shards.")
     parser.add_argument("--topics", nargs="*", default=None, help="Optional topic codes to filter (e.g. BB_01 CH_01).")
@@ -627,20 +939,49 @@ def main() -> None:
     parser.add_argument("--publish-branch", default=DEFAULT_PUBLISH_BRANCH, help="Target branch name for --publish.")
     parser.add_argument("--cname", default=DEFAULT_CNAME, help="Custom domain for CNAME file (pass '' to omit).")
     parser.add_argument("--force-etl", action="store_true", help="Force ETL rebuild even if output_dir is up-to-date.")
+    parser.add_argument("--cache-dir", type=Path, default=DEFAULT_CACHE_DIR, help="Directory for incremental embedding cache.")
+    parser.add_argument("--no-embedding-cache", action="store_true", help="Disable the incremental disk embedding cache.")
     parser.add_argument("--vocab-only", action="store_true", help="Rebuild vocabulary.json from existing Parquet shards without re-embedding.")
+    parser.add_argument("--refresh-guidelines", action="store_true", help="Refresh guidelines_json and manifest guideline stats on existing Parquet shards without re-embedding.")
+    parser.add_argument(
+        "--extra-glob",
+        nargs="*",
+        default=None,
+        help="Optional glob pattern(s) relative to mappings_dir for extra *__ALL.md question pools.",
+    )
     args = parser.parse_args()
 
     if args.vocab_only:
         rebuild_vocabulary_from_shards(args.output_dir)
         return
 
+    mappings_dir = args.mappings_dir or (
+        args.input_dir if any(args.input_dir.glob("*_guideline_mapping.md")) else args.input_dir.parent
+    )
+    if args.refresh_guidelines:
+        refresh_guidelines_in_output_dir(args.output_dir, mappings_dir)
+        if args.publish:
+            publish_to_gh_pages(
+                output_dir=args.output_dir,
+                repo_url=args.publish_repo,
+                branch=args.publish_branch,
+                cname=args.cname,
+            )
+        return
+
     if args.publish and args.topics:
         parser.error("--publish cannot be used with --topics (would overwrite production manifest with a partial subset).")
 
-    mappings_dir = args.mappings_dir or args.input_dir.parent
     topics_filter = set(args.topics) if args.topics else None
+    extra_input_files = (
+        _resolve_extra_input_files(mappings_dir, args.extra_glob)
+        if args.extra_glob is not None
+        else None
+    )
 
-    if args.publish and not args.force_etl and not is_etl_stale(args.input_dir, mappings_dir, args.output_dir):
+    effective_cache_dir = None if args.no_embedding_cache else args.cache_dir
+
+    if not topics_filter and not args.force_etl and not is_etl_stale(args.input_dir, mappings_dir, args.output_dir, extra_input_files=extra_input_files):
         print(f"[ETL] Existing shards in {args.output_dir} are up-to-date; skipping rebuild.")
     else:
         run_etl(
@@ -651,6 +992,8 @@ def main() -> None:
             batch_size=args.batch_size,
             similarity_threshold=args.similarity_threshold,
             max_rows_per_shard=args.max_rows_per_shard,
+            extra_input_files=extra_input_files,
+            cache_dir=effective_cache_dir,
         )
 
     if args.publish:

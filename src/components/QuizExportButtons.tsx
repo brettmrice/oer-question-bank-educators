@@ -1,16 +1,17 @@
-import React, { useState } from 'react';
-import { Download, FileCode, FileSpreadsheet, FileText, Printer } from 'lucide-react';
-import { Button, Checkbox } from '@/components/ui/primitives';
+import React from 'react';
 import {
-  sanitizeFilename,
-  triggerBlobDownload,
-  triggerTextDownload,
-} from '@/lib/exporters/download';
-import { buildAikenText } from '@/lib/exporters/exportAiken';
-import { buildD2LCsv } from '@/lib/exporters/exportD2L';
-import { buildDocxBlob } from '@/lib/exporters/exportDocx';
-import { buildPrintableHtml, buildPrintableMarkdown } from '@/lib/exporters/exportPrintable';
-import { buildQti12Zip, buildQti21Zip } from '@/lib/exporters/exportQTI';
+  Download,
+  FileArchive,
+  FileCode,
+  FileSpreadsheet,
+  FileText,
+  Printer,
+  Shuffle,
+} from 'lucide-react';
+import { Button, Checkbox } from '@/components/ui/primitives';
+import { useQuizFileExporters } from '@/hooks/useQuizFileExporters';
+import type { QuizStructure } from '@/lib/quizStructure';
+import { cn } from '@/lib/utils';
 import type { QuestionRecord } from '@/types/question';
 
 export interface QuizExportButtonsProps {
@@ -18,6 +19,7 @@ export interface QuizExportButtonsProps {
   description?: string;
   questions: QuestionRecord[];
   customPoints?: Record<string, number>;
+  structure?: QuizStructure;
   disabled?: boolean;
 }
 
@@ -26,67 +28,90 @@ export function QuizExportButtons({
   description = '',
   questions,
   customPoints = {},
+  structure,
   disabled = false,
 }: QuizExportButtonsProps): React.ReactElement {
-  const [includeAnswerKey, setIncludeAnswerKey] = useState(true);
-  const [busyFormat, setBusyFormat] = useState<string | null>(null);
-
-  const baseName = sanitizeFilename(title);
-  const isDisabled = disabled || questions.length === 0 || busyFormat !== null;
-
-  const handleD2L = () => {
-    const csv = buildD2LCsv(questions, customPoints);
-    triggerTextDownload(csv, `${baseName}_D2L.csv`, 'text/csv;charset=utf-8');
-  };
-
-  const handleAiken = () => {
-    const txt = buildAikenText(questions);
-    triggerTextDownload(txt, `${baseName}_Aiken.txt`, 'text/plain;charset=utf-8');
-  };
-
-  const handleQti12 = async () => {
-    setBusyFormat('qti12');
-    try {
-      const blob = await buildQti12Zip(title, questions, customPoints);
-      triggerBlobDownload(blob, `${baseName}_QTI_1.2.zip`);
-    } finally {
-      setBusyFormat(null);
-    }
-  };
-
-  const handleQti21 = async () => {
-    setBusyFormat('qti21');
-    try {
-      const blob = await buildQti21Zip(title, questions, customPoints);
-      triggerBlobDownload(blob, `${baseName}_QTI_2.1.zip`);
-    } finally {
-      setBusyFormat(null);
-    }
-  };
-
-  const handleDocx = async () => {
-    setBusyFormat('docx');
-    try {
-      const blob = await buildDocxBlob(title, description, questions, customPoints);
-      triggerBlobDownload(blob, `${baseName}.docx`);
-    } finally {
-      setBusyFormat(null);
-    }
-  };
-
-  const handleMarkdown = () => {
-    const md = buildPrintableMarkdown(title, questions, customPoints, includeAnswerKey);
-    triggerTextDownload(md, `${baseName}.md`, 'text/markdown;charset=utf-8');
-  };
-
-  const handleHtml = () => {
-    const html = buildPrintableHtml(title, questions, customPoints, includeAnswerKey);
-    triggerTextDownload(html, `${baseName}_printable.html`, 'text/html;charset=utf-8');
-  };
+  const {
+    includeAnswerKey,
+    setIncludeAnswerKey,
+    exportMode,
+    setExportMode,
+    busyFormat,
+    hasGroups,
+    isDisabled,
+    handleD2LPackage,
+    handleD2L,
+    handleAiken,
+    handleQti12,
+    handleQti21,
+    handleDocx,
+    handleMarkdown,
+    handleHtml,
+  } = useQuizFileExporters({
+    title,
+    description,
+    questions,
+    customPoints,
+    structure,
+    disabled,
+  });
 
   return (
     <div className="space-y-3">
+      {hasGroups && (
+        <div className="rounded-lg border border-indigo-200 dark:border-indigo-800/70 bg-indigo-50/50 dark:bg-indigo-950/30 p-2.5 space-y-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[var(--text-primary)]">
+              <Shuffle className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
+              Group Pool Mode (Word / HTML / MD / CSV / Aiken)
+            </span>
+            <div
+              role="group"
+              aria-label="Group export mode"
+              className="inline-flex rounded-md border border-[var(--border-color)] bg-[var(--bg-surface)] p-0.5"
+            >
+              <button
+                type="button"
+                aria-pressed={exportMode === 'full_pool'}
+                onClick={() => setExportMode('full_pool')}
+                className={cn(
+                  'rounded px-2 py-0.5 text-[11px] font-medium transition cursor-pointer',
+                  exportMode === 'full_pool'
+                    ? 'bg-indigo-600 text-white'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
+                )}
+              >
+                Full Pool (All Variants)
+              </button>
+              <button
+                type="button"
+                aria-pressed={exportMode === 'drawn_form'}
+                onClick={() => setExportMode('drawn_form')}
+                className={cn(
+                  'rounded px-2 py-0.5 text-[11px] font-medium transition cursor-pointer',
+                  exportMode === 'drawn_form'
+                    ? 'bg-indigo-600 text-white'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
+                )}
+              >
+                Drawn Form (Random Sample)
+              </button>
+            </div>
+          </div>
+          <p className="text-[11px] text-[var(--text-secondary)]">
+            QTI 1.2, QTI 2.1, and D2L Brightspace Package (.zip) always preserve native Sections and
+            random Question Pools.
+          </p>
+        </div>
+      )}
+
       <div className="grid gap-2 sm:grid-cols-2">
+        <Button variant="outline" size="sm" disabled={isDisabled} onClick={handleD2LPackage}>
+          <FileArchive className="h-3.5 w-3.5 text-emerald-700" />
+          {busyFormat === 'd2lpkg'
+            ? 'Zipping D2L Package...'
+            : 'D2L Brightspace Package (.zip)'}
+        </Button>
         <Button variant="outline" size="sm" disabled={isDisabled} onClick={handleD2L}>
           <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600" />
           D2L Brightspace (.csv)

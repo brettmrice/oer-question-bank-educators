@@ -7,11 +7,13 @@ export class VocabularyIndex {
   readonly entries: VocabEntry[];
   readonly wordSet: Set<string>;
   readonly byLength: Map<number, VocabEntry[]>;
+  readonly byPrefix2: Map<string, VocabEntry[]>;
 
   constructor(raw: Array<[string, number]>) {
     this.entries = [];
     this.wordSet = new Set<string>();
     this.byLength = new Map<number, VocabEntry[]>();
+    this.byPrefix2 = new Map<string, VocabEntry[]>();
 
     for (const [rawWord, rawFreq] of raw) {
       if (typeof rawWord !== 'string') continue;
@@ -29,25 +31,54 @@ export class VocabularyIndex {
         this.byLength.set(len, bucket);
       }
       bucket.push(entry);
+
+      if (len >= 2) {
+        const p2 = word.slice(0, 2);
+        let pBucket = this.byPrefix2.get(p2);
+        if (!pBucket) {
+          pBucket = [];
+          this.byPrefix2.set(p2, pBucket);
+        }
+        pBucket.push(entry);
+      }
     }
   }
+}
+
+let scratchPrevPrev = new Int32Array(128);
+let scratchPrev = new Int32Array(128);
+let scratchCurr = new Int32Array(128);
+
+function ensureScratchCapacity(required: number): void {
+  if (required <= scratchPrev.length) return;
+  let nextCap = scratchPrev.length;
+  while (nextCap < required) nextCap *= 2;
+  scratchPrevPrev = new Int32Array(nextCap);
+  scratchPrev = new Int32Array(nextCap);
+  scratchCurr = new Int32Array(nextCap);
 }
 
 /**
  * Restricted Damerau-Levenshtein (optimal string alignment) distance with early exit.
  * Returns `maxDist + 1` if the distance exceeds `maxDist`.
  */
-export function damerauLevenshteinWithin(a: string, b: string, maxDist: number): number {
+export function damerauLevenshteinWithin(
+  a: string,
+  b: string,
+  maxDist: number,
+  bMaxLen?: number,
+): number {
   const lenA = a.length;
-  const lenB = b.length;
+  const lenB = bMaxLen !== undefined ? Math.min(b.length, bMaxLen) : b.length;
   if (Math.abs(lenA - lenB) > maxDist) return maxDist + 1;
-  if (a === b) return 0;
+  if ((bMaxLen === undefined || b.length === lenB) && a === b) return 0;
   if (lenA === 0) return lenB <= maxDist ? lenB : maxDist + 1;
   if (lenB === 0) return lenA <= maxDist ? lenA : maxDist + 1;
 
-  let prevPrev = new Int32Array(lenB + 1);
-  let prev = new Int32Array(lenB + 1);
-  let curr = new Int32Array(lenB + 1);
+  ensureScratchCapacity(lenB + 1);
+  let prevPrev = scratchPrevPrev;
+  let prev = scratchPrev;
+  let curr = scratchCurr;
 
   for (let j = 0; j <= lenB; j++) {
     prev[j] = j;
@@ -131,6 +162,9 @@ export function findFuzzyMatches(
   return matches.slice(0, limit);
 }
 
+const MAX_EXPAND_CACHE_ENTRIES = 512;
+const expandCache = new WeakMap<VocabularyIndex, Map<string, string[]>>();
+
 /**
  * Expand a single search token into `[originalToken, ...fuzzyMatches]` using:
  * - 1-3 chars: exact only (protects clinical acronyms like IgG, RBC, HIV)
@@ -148,6 +182,17 @@ export function expandSearchToken(
 
   if (!vocab || lower.length < 4) {
     return [trimmed];
+  }
+
+  let vocabCache = expandCache.get(vocab);
+  if (!vocabCache) {
+    vocabCache = new Map<string, string[]>();
+    expandCache.set(vocab, vocabCache);
+  }
+  const cacheKey = `${trimmed}\0${maxVariants}`;
+  const cached = vocabCache.get(cacheKey);
+  if (cached) {
+    return [...cached];
   }
 
   const baseMaxDist = lower.length >= 7 ? 2 : 1;
@@ -169,7 +214,12 @@ export function expandSearchToken(
     if (out.length >= maxVariants) break;
   }
 
-  return out;
+  if (vocabCache.size >= MAX_EXPAND_CACHE_ENTRIES) {
+    const oldest = vocabCache.keys().next().value;
+    if (oldest !== undefined) vocabCache.delete(oldest);
+  }
+  vocabCache.set(cacheKey, out);
+  return [...out];
 }
 
 export interface ActiveWordRange {
@@ -218,8 +268,9 @@ export function getAutocompleteSuggestions(
   const suggestions: string[] = [];
   const seen = new Set<string>();
 
-  // Tier 1: Prefix matches (entries are already sorted by frequency DESC)
-  for (const entry of vocab.entries) {
+  // Tier 1: Prefix matches via 2-char prefix bucket (entries are already sorted by frequency DESC)
+  const prefixBucket = vocab.byPrefix2.get(lower.slice(0, 2)) ?? [];
+  for (const entry of prefixBucket) {
     if (entry.word.startsWith(lower)) {
       seen.add(entry.word);
       suggestions.push(entry.word);
@@ -244,16 +295,22 @@ export function getAutocompleteSuggestions(
   // Tier 2b: Fuzzy prefix matches for mid-word typos (e.g. "baccil" -> "bacillus")
   if (lower.length >= 4 && suggestions.length < limit) {
     const prefixMaxDist = 1;
+    const l0 = lower.charCodeAt(0);
+    const l1 = lower.charCodeAt(1);
+    const targetLen = lower.length;
+    const shortTargetLen = targetLen - 1;
     for (const entry of vocab.entries) {
-      if (seen.has(entry.word) || entry.word.length < lower.length - 1) continue;
-      const pSame = entry.word.slice(0, lower.length);
-      const pShort = entry.word.slice(0, lower.length - 1);
+      const w = entry.word;
+      if (w.length < shortTargetLen || seen.has(w)) continue;
+      const w0 = w.charCodeAt(0);
+      const w1 = w.charCodeAt(1);
+      if (w0 !== l0 && w0 !== l1 && w1 !== l0 && w1 !== l1) continue;
       if (
-        damerauLevenshteinWithin(lower, pSame, prefixMaxDist) <= prefixMaxDist ||
-        damerauLevenshteinWithin(lower, pShort, prefixMaxDist) <= prefixMaxDist
+        damerauLevenshteinWithin(lower, w, prefixMaxDist, targetLen) <= prefixMaxDist ||
+        damerauLevenshteinWithin(lower, w, prefixMaxDist, shortTargetLen) <= prefixMaxDist
       ) {
-        seen.add(entry.word);
-        suggestions.push(entry.word);
+        seen.add(w);
+        suggestions.push(w);
         if (suggestions.length >= limit) break;
       }
     }

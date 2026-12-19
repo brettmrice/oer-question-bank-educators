@@ -1,4 +1,17 @@
+import {
+  computeQuizNumbering,
+  hasQuizSectionsOrGroups,
+  normalizeQuizStructure,
+  sampleQuizForDelivery,
+  type QuizStructure,
+} from '@/lib/quizStructure';
 import type { QuestionRecord } from '@/types/question';
+
+export interface D2LCsvExportOptions {
+  structure?: QuizStructure;
+  mode?: 'full_pool' | 'drawn_form';
+  rng?: () => number;
+}
 
 function csvCell(value: string | number): string {
   const str = String(value ?? '').replace(/\r?\n/g, ' ').trim();
@@ -21,13 +34,95 @@ function csvRow5(
 export function buildD2LCsv(
   questions: QuestionRecord[],
   customPoints: Record<string, number> = {},
+  options?: D2LCsvExportOptions,
 ): string {
+  const { hasSections, hasGroups } = hasQuizSectionsOrGroups(options?.structure);
+  const isStructured = Boolean(options?.structure && (hasSections || hasGroups));
+
+  let rowsToExport: Array<{ question: QuestionRecord; points: number; prefix?: string }> =
+    questions.map((q) => ({ question: q, points: customPoints[q.id] ?? 1 }));
+
+  if (isStructured) {
+    const norm = normalizeQuizStructure(
+      questions.map((q) => q.id),
+      options!.structure,
+    );
+    const qById = new Map(questions.map((q) => [q.id, q]));
+    const sectionTitlesById = new Map<string, string>();
+    const groupTitlesById = new Map<string, string>();
+    for (const item of norm.items) {
+      if (item.type === 'section') {
+        sectionTitlesById.set(item.id, item.title);
+        for (const child of item.items) {
+          if (child.type === 'group') {
+            groupTitlesById.set(child.id, child.title || 'Pool');
+          }
+        }
+      } else if (item.type === 'group') {
+        groupTitlesById.set(item.id, item.title || 'Pool');
+      }
+    }
+    const numbering = computeQuizNumbering(norm);
+
+    if (options?.mode === 'drawn_form') {
+      const sampled = sampleQuizForDelivery(norm, qById, customPoints, options.rng);
+      rowsToExport = sampled.sections.flatMap((sec) =>
+        sec.items.map((item) => {
+          const tags: string[] = [];
+          if (sec.title) tags.push(sec.title);
+          if (item.poolMeta) {
+            tags.push(item.poolMeta.groupTitle || `Pool ${item.displayLabel}`);
+          }
+          return {
+            question: item.question,
+            points: item.points,
+            prefix: tags.length > 0 ? `[${tags.join(' | ')}] ` : undefined,
+          };
+        }),
+      );
+    } else {
+      rowsToExport = norm.items.flatMap((item) => {
+        if (item.type === 'question') {
+          const q = qById.get(item.questionId);
+          return q ? [{ question: q, points: customPoints[q.id] ?? 1 }] : [];
+        }
+        if (item.type === 'group') {
+          const gLabel =
+            item.title || `Pool ${numbering.byGroupId[item.id]?.slotLabel ?? ''}`.trim();
+          const pts = item.points ?? 1;
+          return item.questionIds
+            .map((qid) => qById.get(qid))
+            .filter((q): q is QuestionRecord => Boolean(q))
+            .map((q) => ({ question: q, points: pts, prefix: `[${gLabel}] ` }));
+        }
+        return item.items.flatMap((child) => {
+          if (child.type === 'question') {
+            const q = qById.get(child.questionId);
+            return q
+              ? [{ question: q, points: customPoints[q.id] ?? 1, prefix: `[${item.title}] ` }]
+              : [];
+          }
+          const gLabel =
+            child.title || `Pool ${numbering.byGroupId[child.id]?.slotLabel ?? ''}`.trim();
+          const pts = child.points ?? 1;
+          return child.questionIds
+            .map((qid) => qById.get(qid))
+            .filter((q): q is QuestionRecord => Boolean(q))
+            .map((q) => ({
+              question: q,
+              points: pts,
+              prefix: `[${item.title} | ${gLabel}] `,
+            }));
+        });
+      });
+    }
+  }
+
   const lines: string[] = [];
 
-  for (let i = 0; i < questions.length; i++) {
-    const q = questions[i];
-    const pts = customPoints[q.id] ?? 1;
-    const title = `${q.bloomLevel}-${q.leafTopic}-${String(i + 1).padStart(2, '0')}`;
+  for (let i = 0; i < rowsToExport.length; i++) {
+    const { question: q, points: pts, prefix } = rowsToExport[i];
+    const title = `${prefix ?? ''}${q.bloomLevel}-${q.leafTopic}-${String(i + 1).padStart(2, '0')}`;
 
     lines.push(csvRow5('NewQuestion', q.questionType || 'MC'));
     lines.push(csvRow5('ID', q.displayId || q.id));

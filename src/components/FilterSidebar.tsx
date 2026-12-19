@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   ChevronDown,
@@ -12,11 +12,14 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { AutocompleteSearchInput } from '@/components/AutocompleteSearchInput';
+import { ExploreBookIcon } from '@/components/ExploreBookIcon';
+import { SearchMagnifyContent } from '@/components/SearchMagnifyContent';
+import { Select } from '@/components/ui/Select';
 import { Badge, Button, Card, Checkbox as TreeCheckbox } from '@/components/ui/primitives';
 import type { SemanticSearchHistoryRecord } from '@/lib/db';
 import type { VocabularyIndex } from '@/lib/fuzzySearch';
 import { EMPTY_BANK_SELECTION, EMPTY_BLOOM_SELECTION } from '@/lib/queryBuilder';
-import { BLOOM_META, cn } from '@/lib/utils';
+import { BLOOM_META, cn, formatDisciplineName } from '@/lib/utils';
 import {
   DEFAULT_FILTERS,
   type AscpPathFacet,
@@ -97,8 +100,6 @@ interface PathTreeNode {
   children: PathTreeNode[];
 }
 
-const MLS_DISCIPLINE_ORDER = ['BB', 'UA', 'BF', 'CH', 'HE', 'IM', 'MI', 'LO', 'MB'];
-
 function getTreeToggleButtonClass(
   checked: boolean,
   partial = false,
@@ -111,7 +112,7 @@ function getTreeToggleButtonClass(
     checked
       ? 'border-[#e5d3ba] bg-[#EFE1CE] text-[#363945] hover:bg-[var(--cream-surface-hover)] dark:border-[var(--cream-border)] dark:bg-[#363945] dark:text-[#EFE1CE]'
       : isPartial
-        ? 'border-slate-400 bg-transparent text-[#363945] hover:bg-[var(--cream-surface-soft)] dark:border-slate-500 dark:bg-transparent dark:text-[#EFE1CE]'
+        ? 'border-[#e5d3ba] bg-transparent text-[#363945] hover:bg-[var(--cream-surface-soft)] dark:border-[var(--cream-border)] dark:bg-transparent dark:text-[#EFE1CE]'
         : 'border-slate-300 bg-transparent text-[var(--text-secondary)] hover:bg-[var(--cream-surface-soft)] dark:border-slate-600 dark:bg-transparent',
   );
 }
@@ -162,8 +163,34 @@ function toggleArrayItem(list: string[], value: string): string[] {
   return list.includes(value) ? list.filter((v) => v !== value) : [...list, value];
 }
 
+const GUIDELINE_GROUPS: ReadonlyArray<{ label: string; codes: readonly string[] }> = [
+  { label: 'Generalist', codes: ['MLS', 'MLT'] },
+  { label: 'Scientist', codes: ['BB', 'C', 'CG', 'H', 'M', 'MB'] },
+  { label: 'Specialist', codes: ['SBB', 'SC', 'SCYM', 'SH', 'SM', 'SMB'] },
+  { label: 'Qualification', codes: ['QLS'] },
+];
+
+const CERTIFICATION_TITLES: Record<string, string> = {
+  MLS: 'Medical Laboratory Scientist (MLS)',
+  MLT: 'Medical Laboratory Technician (MLT)',
+  BB: 'Scientist in Blood Banking (BB)',
+  C: 'Scientist in Chemistry (C)',
+  CG: 'Scientist in Cytogenetics (CG)',
+  H: 'Scientist in Hematology (H)',
+  M: 'Scientist in Microbiology (M)',
+  MB: 'Scientist in Molecular Biology (MB)',
+  SBB: 'Specialist in Blood Banking (SBB)',
+  SC: 'Specialist in Chemistry (SC)',
+  SCYM: 'Specialist in Cytometry (SCYM)',
+  SH: 'Specialist in Hematology (SH)',
+  SM: 'Specialist in Microbiology (SM)',
+  SMB: 'Specialist in Molecular Biology (SMB)',
+  QLS: 'Qualification in Laboratory Safety (QLS)',
+};
+
 type SidebarSectionId =
   | 'topics'
+  | 'guidelines'
   | 'bloom'
   | 'difficulty'
   | 'questionType'
@@ -196,16 +223,30 @@ function CollapsibleFilterCard({
 }: CollapsibleFilterCardProps): React.ReactElement {
   const isCollapsed = collapsed || disabled;
 
+  const handleHeaderClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (disabled) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('button, a, input, select, textarea')) return;
+    onToggle();
+  };
+
   return (
-    <Card className={cn('p-4 transition-opacity duration-300 ease-in-out', disabled && 'opacity-60')}>
-      <div className="flex items-center justify-between gap-2">
+    <Card className={cn('transition-opacity duration-300 ease-in-out', disabled && 'opacity-60')}>
+      <div
+        onClick={handleHeaderClick}
+        className={cn(
+          'group flex min-h-14 items-center justify-between gap-2 px-4 py-4 transition-colors',
+          isCollapsed ? 'rounded-[11px]' : 'rounded-t-[11px]',
+          disabled ? 'cursor-not-allowed' : 'cursor-pointer hover:bg-[var(--cream-surface-soft)]',
+        )}
+      >
         <button
           type="button"
           disabled={disabled}
           onClick={disabled ? undefined : onToggle}
           aria-expanded={!isCollapsed}
           className={cn(
-            'group flex min-w-0 flex-1 items-center gap-1.5 text-left',
+            'flex min-w-0 flex-1 items-center gap-1.5 text-left',
             disabled ? 'cursor-not-allowed' : 'cursor-pointer',
           )}
         >
@@ -228,17 +269,19 @@ function CollapsibleFilterCard({
         {headerAction}
       </div>
       <div
-        aria-hidden={isCollapsed}
+        inert={isCollapsed}
         className={cn(
           'grid transition-all duration-300 ease-in-out',
           isCollapsed
-            ? 'mt-0 grid-rows-[0fr] opacity-0 pointer-events-none invisible'
-            : 'mt-3 grid-rows-[1fr] opacity-100 visible',
+            ? 'grid-rows-[0fr] opacity-0 pointer-events-none invisible'
+            : 'grid-rows-[1fr] opacity-100 visible',
         )}
       >
-        <div className="min-h-0 overflow-hidden">{children}</div>
+        <div className="min-h-0 overflow-hidden">
+          <div className="px-4 pb-4">{children}</div>
+        </div>
       </div>
-      {footer}
+      {footer && <div className="px-4 pb-4">{footer}</div>}
     </Card>
   );
 }
@@ -247,7 +290,6 @@ export interface TopicsFilterSummaryCardProps {
   totalQuestions: number;
   loadedCount: number;
   selectedCount: number;
-  loadTimeMs: number;
   onCollapse?: () => void;
   className?: string;
 }
@@ -259,28 +301,11 @@ export function TopicsFilterSummaryCard({
   totalQuestions,
   loadedCount,
   selectedCount,
-  loadTimeMs,
   onCollapse,
   className,
 }: TopicsFilterSummaryCardProps): React.ReactElement {
   const selectedPct =
     loadedCount > 0 ? Math.round((selectedCount / loadedCount) * 100) : 0;
-  const [loadTimeVisible, setLoadTimeVisible] = useState(true);
-
-  useEffect(() => {
-    if (loadTimeMs > 0) {
-      setLoadTimeVisible(true);
-      return;
-    }
-
-    const timer = window.setTimeout(() => {
-      setLoadTimeVisible(false);
-    }, 3000);
-
-    return () => {
-      window.clearTimeout(timer);
-    };
-  }, [loadTimeMs]);
 
   return (
     <Card
@@ -302,7 +327,7 @@ export function TopicsFilterSummaryCard({
       className={cn(
         'relative shrink-0 p-4 flex items-center justify-center',
         onCollapse
-          ? 'group gap-2.5 cursor-pointer transition-colors hover:bg-[var(--bg-secondary)]'
+          ? 'group gap-2.5 cursor-pointer transition-colors hover:bg-[var(--cream-surface-soft)]'
           : 'gap-4',
         className,
       )}
@@ -328,25 +353,14 @@ export function TopicsFilterSummaryCard({
       <div className="shrink-0">
         <div
           className="grid grid-cols-[auto_auto_auto_auto] items-baseline gap-x-1.5 gap-y-1 text-xs text-[var(--text-secondary)] tabular-nums"
-          title="Loaded questions with running median load time (last 2000 ms), and selected questions"
+          title="Loaded questions and selected questions"
         >
           <span>Loaded</span>
           <span className="text-right">
             {loadedCount.toLocaleString()}
           </span>
-          <span aria-hidden="true">|</span>
-          <span
-            className={cn(
-              'whitespace-nowrap',
-              loadTimeVisible
-                ? 'opacity-100 transition-none'
-                : 'opacity-0 transition-opacity duration-500',
-            )}
-          >
-            {loadTimeMs} ms
-          </span>
 
-          <span>Selected</span>
+          <span className="col-start-1">Selected</span>
           <span className="text-right font-semibold text-[var(--text-primary)]">
             {selectedCount.toLocaleString()}
           </span>
@@ -373,6 +387,7 @@ const DEFAULT_PANEL_UI_STATE: SidebarPanelUiState = {
   expandedPaths: {},
   collapsedSections: {
     topics: false,
+    guidelines: false,
     bloom: false,
     difficulty: false,
     questionType: false,
@@ -383,13 +398,31 @@ const DEFAULT_PANEL_UI_STATE: SidebarPanelUiState = {
   },
 };
 
-const SEARCH_AUTO_COLLAPSE_SECTIONS: SidebarSectionId[] = [
-  'topics',
+const EXPLORE_AUTO_COLLAPSE_SECTIONS: SidebarSectionId[] = [
   'bloom',
   'difficulty',
   'questionType',
   'marks',
 ];
+
+const SEARCH_AUTO_COLLAPSE_SECTIONS: SidebarSectionId[] = [
+  'topics',
+  ...EXPLORE_AUTO_COLLAPSE_SECTIONS,
+];
+
+function buildExploreCollapsedSections(
+  collapsed: boolean,
+): Record<SidebarSectionId, boolean> {
+  return {
+    ...DEFAULT_PANEL_UI_STATE.collapsedSections,
+    topics: false,
+    guidelines: false,
+    bloom: collapsed,
+    difficulty: collapsed,
+    questionType: collapsed,
+    marks: collapsed,
+  };
+}
 
 function buildSearchCollapsedSections(
   collapsed: boolean,
@@ -402,6 +435,7 @@ function buildSearchCollapsedSections(
     keyword: keywordCollapsed,
     semantic: !keywordCollapsed,
     topics: collapsed,
+    guidelines: false,
     bloom: collapsed,
     difficulty: collapsed,
     questionType: collapsed,
@@ -449,6 +483,7 @@ function FilterSidebarPanel({
   const [keywordDraft, setKeywordDraft] = useState(filters.keyword);
   const lastDispatchedKeywordRef = useRef(filters.keyword);
   const [semanticDraft, setSemanticDraft] = useState(semanticPrompt);
+  const certButtonsContainerRef = useRef<HTMLDivElement | null>(null);
   const { expandedDiscs, expandedTopics, expandedPaths, collapsedSections } = uiState;
   const setExpandedDiscs = (
     updater:
@@ -486,10 +521,17 @@ function FilterSidebarPanel({
   const [pendingExpandAllTopics, setPendingExpandAllTopics] = useState<Record<string, boolean>>({});
   const hasActiveSearch =
     filters.keyword.trim().length > 0 || semanticPrompt.trim().length > 0;
-  const filtersDisabled = mode === 'search' && !hasActiveSearch;
+  const hasExplicitBankFilter =
+    filters.disciplines.length > 0 ||
+    filters.topicCodes.length > 0 ||
+    filters.ascpPaths.length > 0;
+  const bankFiltersDisabled = mode === 'search' && !hasActiveSearch;
+  const facetFiltersDisabled =
+    bankFiltersDisabled || (mode === 'explore' && !hasExplicitBankFilter);
 
   const toggleSection = (id: SidebarSectionId) => {
-    if (filtersDisabled && SEARCH_AUTO_COLLAPSE_SECTIONS.includes(id)) return;
+    if (bankFiltersDisabled && id === 'topics') return;
+    if (facetFiltersDisabled && EXPLORE_AUTO_COLLAPSE_SECTIONS.includes(id)) return;
     onUpdateUiState((prev) => {
       if (id === 'keyword' || id === 'semantic') {
         const nextCollapsed = !prev.collapsedSections[id];
@@ -514,10 +556,6 @@ function FilterSidebarPanel({
   };
 
   useEffect(() => {
-    setKeywordDraft(filters.keyword);
-  }, [filters.keyword]);
-
-  useEffect(() => {
     setSemanticDraft(semanticPrompt);
   }, [semanticPrompt]);
 
@@ -528,13 +566,55 @@ function FilterSidebarPanel({
     }
   }, [filters.keyword]);
 
+  useLayoutEffect(() => {
+    let cancelled = false;
+    const measure = () => {
+      const container = certButtonsContainerRef.current;
+      if (!container) return;
+      const buttons = container.querySelectorAll<HTMLButtonElement>('button[data-cert-button="true"]');
+      if (buttons.length === 0) return;
+
+      container.style.setProperty('--cert-btn-width', '0px');
+      const maxWidth = Math.ceil(
+        Math.max(0, ...Array.from(buttons, (btn) => btn.getBoundingClientRect().width)),
+      );
+      if (maxWidth > 0) {
+        container.style.setProperty('--cert-btn-width', `${maxWidth}px`);
+      } else {
+        container.style.removeProperty('--cert-btn-width');
+      }
+    };
+
+    measure();
+    if (typeof document !== 'undefined' && document.fonts?.ready) {
+      void document.fonts.ready.then(() => {
+        if (!cancelled) measure();
+      });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [manifest.guidelines, collapsedSections.guidelines]);
+
+  const activeCertification = filters.guidelines[0] ?? null;
+  const certDot = (
+    <span
+      aria-hidden="true"
+      className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[#d7be9b] dark:bg-[#EFE1CE]"
+    />
+  );
+
   const applyKeywordFilter = (keyword: string) => {
     lastDispatchedKeywordRef.current = keyword;
     if (keyword.trim().length === 0) {
       if (onClearKeywordSearch) {
         onClearKeywordSearch();
       } else {
-        onUpdateFilters(DEFAULT_FILTERS);
+        onUpdateFilters({
+          ...DEFAULT_FILTERS,
+          guidelines: filters.guidelines,
+        });
       }
       return;
     }
@@ -579,12 +659,12 @@ function FilterSidebarPanel({
       }
     }
     return Array.from(map.values()).sort((a, b) => {
-      const idxA = MLS_DISCIPLINE_ORDER.indexOf(a.code);
-      const idxB = MLS_DISCIPLINE_ORDER.indexOf(b.code);
-      if (idxA !== -1 && idxB !== -1) return idxA - idxB;
-      if (idxA !== -1) return -1;
-      if (idxB !== -1) return 1;
-      return a.code.localeCompare(b.code);
+      const nameCmp = formatDisciplineName(a.name).localeCompare(
+        formatDisciplineName(b.name),
+        undefined,
+        { sensitivity: 'base' },
+      );
+      return nameCmp !== 0 ? nameCmp : a.code.localeCompare(b.code);
     });
   }, [manifest]);
 
@@ -623,10 +703,6 @@ function FilterSidebarPanel({
   }, [ascpPathFacets, disciplineGroups]);
 
   const activeSemanticBankCounts = mode === 'search' ? semanticBankCounts : null;
-  const hasExplicitBankFilter =
-    filters.disciplines.length > 0 ||
-    filters.topicCodes.length > 0 ||
-    filters.ascpPaths.length > 0;
 
   const isNodeFullySelectedForSearch = (
     node: PathTreeNode,
@@ -653,6 +729,10 @@ function FilterSidebarPanel({
     const cleanDiscs = nextDisciplines.filter((d) => d !== EMPTY_BANK_SELECTION);
     const cleanTopics = nextTopicCodes.filter((t) => t !== EMPTY_BANK_SELECTION);
     const cleanPaths = nextAscpPaths.filter((p) => p !== EMPTY_BANK_SELECTION);
+    const clearGuidelinesPatch =
+      mode === 'explore' && filters.guidelines.length > 0
+        ? { guidelines: DEFAULT_FILTERS.guidelines }
+        : {};
     if (
       activeSemanticBankCounts &&
       cleanDiscs.length === 0 &&
@@ -660,6 +740,7 @@ function FilterSidebarPanel({
       cleanPaths.length === 0
     ) {
       onUpdateFilters({
+        ...clearGuidelinesPatch,
         disciplines: [],
         topicCodes: [EMPTY_BANK_SELECTION],
         ascpPaths: [],
@@ -670,9 +751,79 @@ function FilterSidebarPanel({
       return;
     }
     onUpdateFilters({
+      ...clearGuidelinesPatch,
       disciplines: cleanDiscs,
       topicCodes: cleanTopics,
       ascpPaths: cleanPaths,
+      subtopics: [],
+      leafTopics: [],
+      page: 1,
+    });
+  };
+
+  const handleClearCertification = () => {
+    if (mode === 'search') {
+      setKeywordDraft('');
+      lastDispatchedKeywordRef.current = '';
+      setSemanticDraft('');
+      if (semanticPrompt.trim().length > 0) {
+        onClearSemanticPrompt();
+      }
+      if (filters.keyword.trim().length > 0 && onClearKeywordSearch) {
+        onClearKeywordSearch();
+      }
+      onUpdateFilters({
+        ...DEFAULT_FILTERS,
+      });
+      return;
+    }
+    onUpdateFilters({
+      guidelines: DEFAULT_FILTERS.guidelines,
+      disciplines: [],
+      topicCodes: [],
+      ascpPaths: [],
+      subtopics: [],
+      leafTopics: [],
+      page: 1,
+    });
+  };
+
+  const handleSelectCertification = (code: string) => {
+    if (filters.guidelines.includes(code)) {
+      handleClearCertification();
+      return;
+    }
+    onUpdateUiState((prev) => ({
+      ...prev,
+      collapsedSections: {
+        ...prev.collapsedSections,
+        guidelines: true,
+      },
+    }));
+    if (mode === 'search') {
+      onUpdateFilters({
+        guidelines: [code],
+        disciplines: [],
+        topicCodes: [],
+        ascpPaths: [],
+        subtopics: [],
+        leafTopics: [],
+        page: 1,
+      });
+      return;
+    }
+    const matchingTopicCodes = Array.from(
+      new Set(
+        manifest.shards
+          .filter((s) => (s.guidelineHistogram?.[code] ?? 0) > 0)
+          .map((s) => s.topicCode),
+      ),
+    );
+    onUpdateFilters({
+      guidelines: [code],
+      disciplines: [],
+      topicCodes: matchingTopicCodes,
+      ascpPaths: [],
       subtopics: [],
       leafTopics: [],
       page: 1,
@@ -1160,7 +1311,15 @@ function FilterSidebarPanel({
       title={
         <span className="inline-flex items-center gap-1.5">
           <Search className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
-          Keyword Search
+          {activeCertification ? (
+            <>
+              <span className="text-[var(--text-primary)]">{activeCertification}</span>{' '}
+              {certDot}{' '}
+              <span>Keyword Search</span>
+            </>
+          ) : (
+            'Keyword Search'
+          )}
         </span>
       }
       collapsed={collapsedSections.keyword}
@@ -1180,7 +1339,12 @@ function FilterSidebarPanel({
           id="keyword-search"
           ariaLabel="Keyword Search"
           value={keywordDraft}
-          onChange={setKeywordDraft}
+          onChange={(nextValue) => {
+            setKeywordDraft(nextValue);
+            if (nextValue.trim().length === 0 && filters.keyword.trim().length > 0) {
+              applyKeywordFilter('');
+            }
+          }}
           vocabulary={searchVocabulary}
           placeholder="Search stem, objective, option, ID..."
           leftIcon={
@@ -1226,7 +1390,15 @@ function FilterSidebarPanel({
                 : 'text-indigo-600 dark:text-indigo-400',
             )}
           />
-          Semantic Search
+          {activeCertification ? (
+            <>
+              <span className="text-[var(--text-primary)]">{activeCertification}</span>{' '}
+              {certDot}{' '}
+              <span>Semantic Search</span>
+            </>
+          ) : (
+            'Semantic Search'
+          )}
         </span>
       }
       collapsed={collapsedSections.semantic}
@@ -1338,8 +1510,119 @@ function FilterSidebarPanel({
     </CollapsibleFilterCard>
   );
 
+  const hasQuestionBankReset =
+    filters.disciplines.length > 0 ||
+    filters.topicCodes.length > 0 ||
+    filters.ascpPaths.length > 0 ||
+    filters.subtopics.length > 0 ||
+    filters.leafTopics.length > 0 ||
+    Object.values(expandedDiscs).some(Boolean) ||
+    Object.values(expandedTopics).some(Boolean) ||
+    Object.values(expandedPaths).some(Boolean);
+
+  const hasBloomReset =
+    availableBloomLevels != null
+      ? filters.bloomLevels.length > 0 &&
+        (filters.bloomLevels.length !== availableBloomLevels.length ||
+          availableBloomLevels.some((code) => !filters.bloomLevels.includes(code)))
+      : filters.bloomLevels.length > 0;
+
+  const hasDifficultyReset =
+    filters.difficultyMin !== DEFAULT_FILTERS.difficultyMin ||
+    filters.difficultyMax !== DEFAULT_FILTERS.difficultyMax;
+
+  const hasMarksReset = filters.marks.length > 0;
+  const hasGuidelinesReset = filters.guidelines.length > 0;
+
+  const renderResetHeaderAction = (
+    visible: boolean,
+    onReset: () => void,
+    disabled = facetFiltersDisabled,
+  ) =>
+    visible && !disabled ? (
+      <Button
+        variant="ghost"
+        size="sm"
+        onClick={onReset}
+        className="h-6 px-2 text-xs shrink-0"
+      >
+        <RotateCcw className="h-3 w-3" />
+        Reset
+      </Button>
+    ) : undefined;
+
   return (
     <div className="flex flex-col gap-4">
+      <CollapsibleFilterCard
+        title={
+          <span className="inline-flex items-center gap-1.5">
+            {mode === 'search' ? (
+              <Search
+                className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]"
+                aria-hidden="true"
+              />
+            ) : (
+              <BookOpen
+                className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]"
+                aria-hidden="true"
+              />
+            )}
+            {activeCertification ? (
+              <>
+                <span>Certification</span>{' '}
+                {certDot}{' '}
+                <span className="text-[var(--text-primary)]">{activeCertification}</span>
+              </>
+            ) : (
+              'Certification'
+            )}
+          </span>
+        }
+        collapsed={collapsedSections.guidelines}
+        onToggle={() => toggleSection('guidelines')}
+        disabled={false}
+        headerAction={renderResetHeaderAction(hasGuidelinesReset, handleClearCertification, false)}
+      >
+        <div ref={certButtonsContainerRef} className="space-y-2.5">
+          {GUIDELINE_GROUPS.map((group) => {
+            const availableSet = manifest.guidelines ? new Set(manifest.guidelines) : null;
+            const visibleCodes = availableSet
+              ? group.codes.filter((c) => availableSet.has(c))
+              : group.codes;
+            if (visibleCodes.length === 0) return null;
+            return (
+              <div key={group.label}>
+                <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                  {group.label}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {visibleCodes.map((code) => {
+                    const active = filters.guidelines.includes(code);
+                    return (
+                      <button
+                        key={code}
+                        type="button"
+                        data-cert-button="true"
+                        aria-pressed={active}
+                        title={CERTIFICATION_TITLES[code] ?? code}
+                        onClick={() => handleSelectCertification(code)}
+                        className={cn(
+                          'inline-flex items-center justify-center whitespace-nowrap rounded-md border px-2.5 py-1.5 text-[13px] leading-4 font-medium cursor-pointer transition-colors min-w-[var(--cert-btn-width,4rem)]',
+                          active
+                            ? 'border-indigo-600 bg-indigo-600 text-white dark:border-indigo-500 dark:bg-indigo-500'
+                            : 'border-[var(--border-color)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--cream-surface-soft)]',
+                        )}
+                      >
+                        {code}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </CollapsibleFilterCard>
       {mode === 'search' && (
         <>
           {keywordSearchCard}
@@ -1347,10 +1630,43 @@ function FilterSidebarPanel({
         </>
       )}
       <CollapsibleFilterCard
-        title="Question Bank"
+        title={
+          activeCertification ? (
+            <span className="inline-flex items-center gap-1.5">
+              <span className="text-[var(--text-primary)]">{activeCertification}</span>{' '}
+              {certDot}{' '}
+              <span>Question Bank</span>
+            </span>
+          ) : (
+            'Question Bank'
+          )
+        }
         collapsed={collapsedSections.topics}
         onToggle={() => toggleSection('topics')}
-        disabled={filtersDisabled}
+        disabled={bankFiltersDisabled}
+        headerAction={renderResetHeaderAction(
+          hasQuestionBankReset,
+          () => {
+            onUpdateFilters({
+              ...(mode === 'explore' && filters.guidelines.length > 0
+                ? { guidelines: DEFAULT_FILTERS.guidelines }
+                : {}),
+              disciplines: [],
+              topicCodes: [],
+              ascpPaths: [],
+              subtopics: [],
+              leafTopics: [],
+              page: 1,
+            });
+            onUpdateUiState((prev) => ({
+              ...prev,
+              expandedDiscs: {},
+              expandedTopics: {},
+              expandedPaths: {},
+            }));
+          },
+          bankFiltersDisabled,
+        )}
       >
         <div className="space-y-2">
           {disciplineGroups.map((disc) => {
@@ -1415,7 +1731,7 @@ function FilterSidebarPanel({
                       partial={isDiscPartial}
                       sizeClass="h-4 w-4"
                       onChange={() => handleToggleDiscipline(disc, filterDiscChecked)}
-                      ariaLabel={`Select ${disc.name.replace(/^Clinical\s+/, '')}`}
+                      ariaLabel={`Select ${formatDisciplineName(disc.name)}`}
                     />
                     <button
                       type="button"
@@ -1423,7 +1739,7 @@ function FilterSidebarPanel({
                       onDoubleClick={() => handleDoubleClickDiscipline(disc, isExpanded)}
                       className="min-w-0 flex-1 truncate text-left text-xs font-medium text-[var(--text-primary)] cursor-pointer"
                     >
-                      {disc.name.replace(/^Clinical\s+/, '')}
+                      {formatDisciplineName(disc.name)}
                     </button>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
@@ -1574,27 +1890,16 @@ function FilterSidebarPanel({
         title="Bloom's Taxonomy Level"
         collapsed={collapsedSections.bloom}
         onToggle={() => toggleSection('bloom')}
-        disabled={filtersDisabled}
-        headerAction={
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={filtersDisabled}
-            onClick={() =>
-              onUpdateFilters({
-                bloomLevels:
-                  availableBloomLevels != null
-                    ? [...availableBloomLevels]
-                    : DEFAULT_FILTERS.bloomLevels,
-                page: 1,
-              })
-            }
-            className="h-6 px-2 text-xs shrink-0"
-          >
-            <RotateCcw className="h-3 w-3" />
-            Reset
-          </Button>
-        }
+        disabled={facetFiltersDisabled}
+        headerAction={renderResetHeaderAction(hasBloomReset, () =>
+          onUpdateFilters({
+            bloomLevels:
+              availableBloomLevels != null
+                ? [...availableBloomLevels]
+                : DEFAULT_FILTERS.bloomLevels,
+            page: 1,
+          }),
+        )}
       >
         <div className="grid grid-cols-2 gap-1.5">
           {(() => {
@@ -1670,92 +1975,60 @@ function FilterSidebarPanel({
         title="Difficulty"
         collapsed={collapsedSections.difficulty}
         onToggle={() => toggleSection('difficulty')}
-        disabled={filtersDisabled}
-        headerAction={
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={filtersDisabled}
-            onClick={() =>
-              onUpdateFilters({
-                difficultyMin: DEFAULT_FILTERS.difficultyMin,
-                difficultyMax: DEFAULT_FILTERS.difficultyMax,
-                page: 1,
-              })
-            }
-            className="h-6 px-2 text-xs shrink-0"
-          >
-            <RotateCcw className="h-3 w-3" />
-            Reset
-          </Button>
-        }
+        disabled={facetFiltersDisabled}
+        headerAction={renderResetHeaderAction(hasDifficultyReset, () =>
+          onUpdateFilters({
+            difficultyMin: DEFAULT_FILTERS.difficultyMin,
+            difficultyMax: DEFAULT_FILTERS.difficultyMax,
+            page: 1,
+          }),
+        )}
       >
         <div className="flex items-center gap-2">
           {(() => {
             const hasLoadedQuestions = loadedCount > 0;
-            const selectClassName = cn(
-              'h-8 w-full appearance-none rounded-lg border border-[var(--border-color)] bg-[var(--bg-primary)] pl-2.5 pr-8 text-xs font-medium text-[var(--text-primary)] transition cursor-pointer',
-              hasLoadedQuestions
-                ? 'hover:bg-[var(--cream-surface-soft)]'
-                : 'hover:bg-[var(--bg-surface)]',
-            );
-            const chevronClassName = cn(
-              'pointer-events-none absolute inset-y-[1px] right-[1px] flex w-6 items-center justify-center rounded-r-[7px] border-l border-[var(--border-color)] transition-colors',
-              hasLoadedQuestions
-                ? 'bg-[#EFE1CE] text-[#363945] dark:bg-[#363945] dark:text-[#EFE1CE]'
-                : 'bg-[var(--bg-surface)] text-[var(--text-secondary)]',
-            );
+            const difficultyOptions = Array.from({ length: 10 }, (_, i) => i + 1);
             return (
               <>
-                <div className="relative flex-1">
-                  <select
-                    aria-label="Minimum difficulty"
-                    value={filters.difficultyMin}
-                    onChange={(e) => {
-                      const nextMin = Number(e.target.value);
-                      onUpdateFilters({
-                        difficultyMin: nextMin,
-                        difficultyMax: Math.max(nextMin, filters.difficultyMax),
-                        page: 1,
-                      });
-                    }}
-                    className={selectClassName}
-                  >
-                    {Array.from({ length: 10 }, (_, i) => i + 1).map((n) => (
-                      <option key={n} value={n}>
-                        Min {n}
-                      </option>
-                    ))}
-                  </select>
-                  <span aria-hidden="true" className={chevronClassName}>
-                    <ChevronDown className="h-3.5 w-3.5" />
-                  </span>
-                </div>
+                <Select
+                  variant="splitCap"
+                  accented={hasLoadedQuestions}
+                  aria-label="Minimum difficulty"
+                  value={String(filters.difficultyMin)}
+                  onChange={(val) => {
+                    const nextMin = Number(val);
+                    onUpdateFilters({
+                      difficultyMin: nextMin,
+                      difficultyMax: Math.max(nextMin, filters.difficultyMax),
+                      page: 1,
+                    });
+                  }}
+                  options={difficultyOptions.map((n) => ({
+                    value: String(n),
+                    label: `Min ${n}`,
+                  }))}
+                  className="flex-1 min-w-0"
+                />
                 <span className="text-xs text-[var(--text-secondary)]">to</span>
-                <div className="relative flex-1">
-                  <select
-                    aria-label="Maximum difficulty"
-                    value={filters.difficultyMax}
-                    onChange={(e) => {
-                      const nextMax = Number(e.target.value);
-                      onUpdateFilters({
-                        difficultyMax: nextMax,
-                        difficultyMin: Math.min(filters.difficultyMin, nextMax),
-                        page: 1,
-                      });
-                    }}
-                    className={selectClassName}
-                  >
-                    {Array.from({ length: 10 }, (_, i) => i + 1).map((n) => (
-                      <option key={n} value={n}>
-                        Max {n}
-                      </option>
-                    ))}
-                  </select>
-                  <span aria-hidden="true" className={chevronClassName}>
-                    <ChevronDown className="h-3.5 w-3.5" />
-                  </span>
-                </div>
+                <Select
+                  variant="splitCap"
+                  accented={hasLoadedQuestions}
+                  aria-label="Maximum difficulty"
+                  value={String(filters.difficultyMax)}
+                  onChange={(val) => {
+                    const nextMax = Number(val);
+                    onUpdateFilters({
+                      difficultyMax: nextMax,
+                      difficultyMin: Math.min(filters.difficultyMin, nextMax),
+                      page: 1,
+                    });
+                  }}
+                  options={difficultyOptions.map((n) => ({
+                    value: String(n),
+                    label: `Max ${n}`,
+                  }))}
+                  className="flex-1 min-w-0"
+                />
                 {difficultyCount > 0 && (
                   <Badge
                     variant="outline"
@@ -1779,7 +2052,7 @@ function FilterSidebarPanel({
           title="Question Type"
           collapsed={collapsedSections.questionType}
           onToggle={() => toggleSection('questionType')}
-          disabled={filtersDisabled}
+          disabled={facetFiltersDisabled}
         >
           <div className="flex flex-wrap gap-1.5">
             {availableQuestionTypes.map((qt) => {
@@ -1813,24 +2086,13 @@ function FilterSidebarPanel({
         title="Marks"
         collapsed={collapsedSections.marks}
         onToggle={() => toggleSection('marks')}
-        disabled={filtersDisabled}
-        headerAction={
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={filtersDisabled}
-            onClick={() =>
-              onUpdateFilters({
-                marks: DEFAULT_FILTERS.marks,
-                page: 1,
-              })
-            }
-            className="h-6 px-2 text-xs shrink-0"
-          >
-            <RotateCcw className="h-3 w-3" />
-            Reset
-          </Button>
-        }
+        disabled={facetFiltersDisabled}
+        headerAction={renderResetHeaderAction(hasMarksReset, () =>
+          onUpdateFilters({
+            marks: DEFAULT_FILTERS.marks,
+            page: 1,
+          }),
+        )}
       >
         <div className="grid grid-cols-2 gap-1.5">
           {(
@@ -1972,14 +2234,21 @@ export function FilterSidebar(props: FilterSidebarProps): React.ReactElement {
   const resolvedSearchFilters = searchFilters ?? filters;
   const resolvedUpdateExploreFilters = onUpdateExploreFilters ?? onUpdateFilters;
   const resolvedUpdateSearchFilters = onUpdateSearchFilters ?? onUpdateFilters;
+  const hasExploreBankSelection =
+    resolvedExploreFilters.disciplines.length > 0 ||
+    resolvedExploreFilters.topicCodes.length > 0 ||
+    resolvedExploreFilters.ascpPaths.length > 0;
   const hasActiveKeyword = resolvedSearchFilters.keyword.trim().length > 0;
   const hasActiveSemantic = props.semanticPrompt.trim().length > 0;
   const hasActiveSearch = hasActiveKeyword || hasActiveSemantic;
+  const prevExploreSelectionRef = useRef(hasExploreBankSelection);
   const prevSearchActiveRef = useRef(hasActiveSearch);
   const prevKeywordActiveRef = useRef(hasActiveKeyword);
   const prevSemanticActiveRef = useRef(hasActiveSemantic);
 
   const [internalMode, setInternalMode] = useState<SidebarMode>('explore');
+  const [exploreHovered, setExploreHovered] = useState(false);
+  const [searchHovered, setSearchHovered] = useState(false);
   const activeMode = sidebarMode ?? internalMode;
   const [transitionState, setTransitionState] = useState<{
     from: SidebarMode;
@@ -1993,7 +2262,10 @@ export function FilterSidebar(props: FilterSidebarProps): React.ReactElement {
     explore: SidebarPanelUiState;
     search: SidebarPanelUiState;
   }>(() => ({
-    explore: DEFAULT_PANEL_UI_STATE,
+    explore: {
+      ...DEFAULT_PANEL_UI_STATE,
+      collapsedSections: buildExploreCollapsedSections(!hasExploreBankSelection),
+    },
     search: {
       ...DEFAULT_PANEL_UI_STATE,
       collapsedSections: buildSearchCollapsedSections(
@@ -2003,6 +2275,25 @@ export function FilterSidebar(props: FilterSidebarProps): React.ReactElement {
       ),
     },
   }));
+
+  useEffect(() => {
+    if (prevExploreSelectionRef.current === hasExploreBankSelection) return;
+    prevExploreSelectionRef.current = hasExploreBankSelection;
+    const nextCollapsed = !hasExploreBankSelection;
+    setUiStateByMode((prev) => {
+      const nextSections = { ...prev.explore.collapsedSections };
+      for (const id of EXPLORE_AUTO_COLLAPSE_SECTIONS) {
+        nextSections[id] = nextCollapsed;
+      }
+      return {
+        ...prev,
+        explore: {
+          ...prev.explore,
+          collapsedSections: nextSections,
+        },
+      };
+    });
+  }, [hasExploreBankSelection]);
 
   useEffect(() => {
     if (prevSearchActiveRef.current === hasActiveSearch) return;
@@ -2131,42 +2422,46 @@ export function FilterSidebar(props: FilterSidebarProps): React.ReactElement {
 
   return (
     <aside className="flex flex-col gap-4">
-      <Card className="p-3">
-        <div className="grid grid-cols-2 gap-2" role="tablist" aria-label="Sidebar mode">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            role="tab"
-            aria-selected={activeMode === 'explore'}
-            onClick={() => handleModeChange('explore')}
-            className={cn(
-              'w-full',
-              activeMode === 'explore' &&
-                'bg-[var(--cream-surface)] text-[var(--cream-text)] border-[var(--cream-border)] hover:bg-[var(--cream-surface-hover)] font-semibold',
-            )}
-          >
-            <BookOpen className="h-3.5 w-3.5" />
-            Explore
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            role="tab"
-            aria-selected={activeMode === 'search'}
-            onClick={() => handleModeChange('search')}
-            className={cn(
-              'w-full',
-              activeMode === 'search' &&
-                'bg-[var(--cream-surface)] text-[var(--cream-text)] border-[var(--cream-border)] hover:bg-[var(--cream-surface-hover)] font-semibold',
-            )}
-          >
-            <Search className="h-3.5 w-3.5" />
-            Search
-          </Button>
-        </div>
-      </Card>
+      <div className="grid w-full grid-cols-2 gap-3" role="tablist" aria-label="Sidebar mode">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeMode === 'explore'}
+          onMouseEnter={() => setExploreHovered(true)}
+          onMouseLeave={() => setExploreHovered(false)}
+          onClick={() => handleModeChange('explore')}
+          className={cn(
+            'inline-flex min-h-[58px] w-full items-center justify-center gap-1.5 overflow-hidden rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-3 text-sm font-medium text-[var(--text-primary)] shadow-2xs transition-colors cursor-pointer hover:bg-[var(--cream-surface-soft)] hover:border-[var(--cream-border)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600',
+            activeMode === 'explore' &&
+              'bg-[var(--cream-surface)] text-[var(--cream-text)] border-[var(--cream-border)] hover:bg-[var(--cream-surface-hover)] font-semibold',
+          )}
+        >
+          <ExploreBookIcon
+            hovered={exploreHovered}
+            isSelected={activeMode === 'explore'}
+            className="h-4 w-4 shrink-0"
+          />
+          Explore
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeMode === 'search'}
+          onMouseEnter={() => setSearchHovered(true)}
+          onMouseLeave={() => setSearchHovered(false)}
+          onClick={() => handleModeChange('search')}
+          className={cn(
+            'inline-flex min-h-[58px] w-full items-center justify-center gap-1.5 overflow-hidden rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-3 text-sm font-medium text-[var(--text-primary)] shadow-2xs transition-colors cursor-pointer hover:bg-[var(--cream-surface-soft)] hover:border-[var(--cream-border)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600',
+            activeMode === 'search' &&
+              'bg-[var(--cream-surface)] text-[var(--cream-text)] border-[var(--cream-border)] hover:bg-[var(--cream-surface-hover)] font-semibold',
+          )}
+        >
+          <SearchMagnifyContent
+            hovered={searchHovered}
+            isSelected={activeMode === 'search'}
+          />
+        </button>
+      </div>
 
       <div className={cn(isTransitioning && '-mx-1 px-1 overflow-x-hidden')}>
         <div
@@ -2187,7 +2482,7 @@ export function FilterSidebar(props: FilterSidebarProps): React.ReactElement {
         >
           {showExplorePanel && (
             <div
-              aria-hidden={activeMode !== 'explore'}
+              inert={activeMode !== 'explore'}
               className={cn(
                 isTransitioning ? 'w-1/2 shrink-0' : 'w-full',
                 activeMode !== 'explore' && 'pointer-events-none',
@@ -2211,7 +2506,7 @@ export function FilterSidebar(props: FilterSidebarProps): React.ReactElement {
           )}
           {showSearchPanel && (
             <div
-              aria-hidden={activeMode !== 'search'}
+              inert={activeMode !== 'search'}
               className={cn(
                 isTransitioning ? 'w-1/2 shrink-0' : 'w-full',
                 activeMode !== 'search' && 'pointer-events-none',

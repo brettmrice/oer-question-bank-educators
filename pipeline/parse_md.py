@@ -5,16 +5,15 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
-
-from pydantic import BaseModel
 
 from pipeline.parse_mappings import (
     DISCIPLINE_ALIASES,
     DISCIPLINE_NAMES,
     GuidelineMappings,
-    resolve_ascp_metadata,
+    resolve_ascp_metadata_with_guidelines,
 )
 
 BLOOM_MAP: dict[str, str] = {
@@ -40,6 +39,7 @@ CANONICAL_TOPIC_NAMES: dict[str, str] = {
     "CH_02": "Proteins & Enzymes",
     "CH_03": "Acid-Base, Blood Gases & Electrolytes",
     "CH_04": "Special Chemistry",
+    "CH_05": "Laboratory Operations",
     "HE_01": "Physiology",
     "HE_02": "Disease States",
     "HE_03": "Laboratory Testing",
@@ -47,6 +47,10 @@ CANONICAL_TOPIC_NAMES: dict[str, str] = {
     "HE_05": "Laboratory Operations",
     "IM_01": "Principles of Immunology",
     "IM_02": "Diseases of the Immune System",
+    "IM_03": "Transplantation",
+    "IM_04": "Infectious Disease Serology",
+    "IM_05": "Serologic Procedures",
+    "IM_06": "Test Results",
     "LO_01": "Laboratory Operations",
     "MB_01": "Molecular Science",
     "MB_02": "Molecular Techniques",
@@ -59,8 +63,23 @@ CANONICAL_TOPIC_NAMES: dict[str, str] = {
     "MI_05": "Parasitology",
     "MI_06": "Mycology",
     "MI_07": "Serology",
+    "MI_08": "Laboratory Operations",
     "UA_01": "Urinalysis",
     "BF_02": "Body Fluids",
+    "CG_01": "Specimen Preparation, Culture, and Harvest",
+    "CG_02": "Molecular Cytogenetic Testing",
+    "CG_03": "Chromosome Analysis and Imaging",
+    "CG_04": "Laboratory Operations",
+    "CYM_01": "Instrumentation",
+    "CYM_02": "Panel/Experiment Design",
+    "CYM_03": "Applications",
+    "CYM_04": "Data",
+    "CYM_05": "Laboratory Operations",
+    "QLS_01": "Management",
+    "QLS_02": "General Safety",
+    "QLS_03": "Chemical Safety",
+    "QLS_04": "Biohazard Control",
+    "QLS_05": "Physical Environment",
 }
 
 TOPIC_ALIASES: dict[str, str] = {
@@ -71,8 +90,8 @@ TOPIC_ALIASES: dict[str, str] = {
 _BLOCK_SPLIT_RE = re.compile(r"(?=^\*\*(?:Question|Variant)\s+\d+)", re.M)
 _HEADER_TOPIC_RE = re.compile(r">\s*\*\*Topic\*\*:\s*`([^`]+)`\s*(.+)")
 _HEADER_BLOOM_RE = re.compile(r">\s*\*\*(?:Cognitive Level|Cognitive Tier)\*\*:\s*.*?\b(Remember|Understand|Apply|Analyze)\b", re.I)
-_FILE_TOPIC_RE = re.compile(r"\b((?:BB|CH|HE|IM|LO|MB|MI|UABF|UA|BF)_\d{2})\b")
-_FILE_BLOOM_RE = re.compile(r"_(RE|UN|AP|AN)(?:_Set)?\.md$", re.I)
+_FILE_TOPIC_RE = re.compile(r"\b((?:BB|CH|HE|IM|LO|MB|MI|UABF|UA|BF|CG|CYM|QLS)_\d{2})\b")
+_FILE_BLOOM_RE = re.compile(r"_(RE|UN|AP|AN)(?:_Set)?(?:_v\d+)?\.md$", re.I)
 _OPTION_LINE_RE = re.compile(r"^([A-F])\)\s*(.+)$")
 _QTYPE_CODE_RE = re.compile(r"`([A-Z]+)`")
 _INT_RE = re.compile(r"\d+")
@@ -98,7 +117,16 @@ _FIELD_MARKER_RE = re.compile(
 )
 
 
-class QuestionOption(BaseModel):
+_LEADING_FB_PUNCT_RE = re.compile(r"^[*_`\[\(]+")
+_CORRECT_CHOICE_IS_RE = re.compile(r"^correct\s+(?:choice|option|answer)\s+is\b", re.I)
+_CORRECT_PREFIX_RE = re.compile(r"^correct(?:\s*[\]\):.\-!]|\s|$)", re.I)
+_NON_ALPHA_RE = re.compile(r"[^a-zA-Z]")
+_SUBSET_TOP_RE = re.compile(r"^A\d+_")
+_SUBSET_SLOT_RE = re.compile(r"^(Q\d+)_")
+
+
+@dataclass(slots=True)
+class QuestionOption:
     """Single answer option within a question."""
 
     label: str
@@ -106,8 +134,12 @@ class QuestionOption(BaseModel):
     weight: int
     feedback: str
 
+    def model_dump(self) -> dict[str, Any]:
+        return asdict(self)
 
-class QuestionRecord(BaseModel):
+
+@dataclass(slots=True)
+class QuestionRecord:
     """Canonical deduplicated question schema for Parquet export."""
 
     id: str
@@ -129,19 +161,32 @@ class QuestionRecord(BaseModel):
     question_text: str
     options_json: str
     hint: str
-    similar_ids_json: str = "[]"
     source_files_json: str
+    guidelines_json: str = "[]"
+    similar_ids_json: str = "[]"
+    correct_answer_text: str = ""
+    option_texts: tuple[str, ...] = ()
+    guidelines: tuple[str, ...] = ()
+    subset_tags: tuple[str, ...] = ()
+
+    def model_dump(self) -> dict[str, Any]:
+        return asdict(self)
 
 
-class ParseWarning(BaseModel):
+@dataclass(slots=True)
+class ParseWarning:
     """Diagnostic entry for malformed or ambiguous source blocks."""
 
     file: str
     block_label: str
     reason: str
 
+    def model_dump(self) -> dict[str, Any]:
+        return asdict(self)
 
-class ParseResult(BaseModel):
+
+@dataclass(slots=True)
+class ParseResult:
     """Aggregated result from parsing a corpus."""
 
     records: list[QuestionRecord]
@@ -152,7 +197,7 @@ class ParseResult(BaseModel):
 
 def normalize_for_hash(text: str) -> str:
     """Normalize text for deterministic content-hash deduplication."""
-    return re.sub(r"\s+", " ", text.strip().lower())
+    return " ".join(text.lower().split())
 
 
 def compute_content_hash(question_text: str, option_texts: list[str]) -> str:
@@ -205,10 +250,10 @@ def _parse_lettered_lines(section_text: str) -> dict[str, str]:
 
 
 def _is_correct_feedback(fb_text: str) -> bool:
-    cleaned = re.sub(r"^[*_`\[\(]+", "", fb_text.strip())
-    if re.match(r"^correct\s+(?:choice|option|answer)\s+is\b", cleaned, re.I):
+    cleaned = _LEADING_FB_PUNCT_RE.sub("", fb_text.strip())
+    if _CORRECT_CHOICE_IS_RE.match(cleaned):
         return False
-    return bool(re.match(r"^correct(?:\s*[\]\):.\-!]|\s|$)", cleaned, re.I))
+    return bool(_CORRECT_PREFIX_RE.match(cleaned))
 
 
 def _normalize_qtype(raw_qtype: str) -> str:
@@ -226,7 +271,7 @@ def _normalize_qtype(raw_qtype: str) -> str:
 
 
 def _normalize_bloom(raw_bloom: str, fallback: str) -> str:
-    cleaned = re.sub(r"[^a-zA-Z]", " ", raw_bloom).strip().lower()
+    cleaned = _NON_ALPHA_RE.sub(" ", raw_bloom).strip().lower()
     for token in cleaned.split():
         if token in BLOOM_MAP:
             return BLOOM_MAP[token]
@@ -238,7 +283,7 @@ def _classify_file(rel_parts: tuple[str, ...]) -> tuple[int, list[str], str | No
     is_old = rel_parts[0].lower() == "old"
     inner = rel_parts[1:] if is_old else rel_parts
     top = inner[0] if inner else ""
-    is_subset = bool(re.match(r"^A\d+_", top))
+    is_subset = bool(_SUBSET_TOP_RE.match(top))
 
     if not is_old and not is_subset:
         return 0, ["Core_Pool"], None
@@ -282,8 +327,8 @@ def _build_display_id(rel_parts: tuple[str, ...], topic_code: str, bloom: str, i
     inner = rel_parts[1:] if is_old else rel_parts
     prefix = "OLD-" if is_old else ""
     top = inner[0] if inner else ""
-    if re.match(r"^A\d+_", top):
-        slot_m = re.match(r"^(Q\d+)_", rel_parts[-1])
+    if _SUBSET_TOP_RE.match(top):
+        slot_m = _SUBSET_SLOT_RE.match(rel_parts[-1])
         slot = slot_m.group(1) if slot_m else f"Q{idx:03d}"
         return f"{prefix}{top}-{slot}-V{idx:02d}"
     return f"{prefix}{topic_code}-{bloom}-{idx:04d}"
@@ -293,6 +338,8 @@ def parse_all_markdown(
     input_dir: Path,
     mappings: GuidelineMappings,
     topics_filter: set[str] | None = None,
+    extra_input_files: list[Path] | None = None,
+    extra_base_dir: Path | None = None,
 ) -> ParseResult:
     """Recursively parse all .md question pools and deduplicate by normalized stem+options."""
     if not input_dir.exists():
@@ -300,14 +347,23 @@ def parse_all_markdown(
 
     norm_filter = {TOPIC_ALIASES.get(t.upper(), t.upper()) for t in topics_filter} if topics_filter else None
 
-    discovered: list[tuple[int, str, Path, tuple[str, ...], list[str], str | None]] = []
+    discovered: list[tuple[int, str, Path, tuple[str, ...], list[str], str | None, bool]] = []
     for path in input_dir.rglob("*.md"):
         rel = path.relative_to(input_dir)
         # Skip top-level manifest/audit summaries with no questions
         if len(rel.parts) == 1:
             continue
         priority, file_tags, active_subset = _classify_file(rel.parts)
-        discovered.append((priority, rel.as_posix(), path, rel.parts, file_tags, active_subset))
+        discovered.append((priority, rel.as_posix(), path, rel.parts, file_tags, active_subset, False))
+
+    for extra_path in sorted(extra_input_files or []):
+        if not extra_path.is_file():
+            continue
+        if extra_base_dir is not None and extra_path.is_relative_to(extra_base_dir):
+            rel_posix = extra_path.relative_to(extra_base_dir).as_posix()
+        else:
+            rel_posix = extra_path.name
+        discovered.append((0, rel_posix, extra_path, (extra_path.name,), ["Core_Pool"], None, True))
 
     # Deterministic priority order: current core pools -> current subsets -> old pools -> old subsets
     discovered.sort(key=lambda item: (item[0], item[1]))
@@ -316,13 +372,14 @@ def parse_all_markdown(
     warnings: list[ParseWarning] = []
     subset_memberships: dict[str, list[str]] = {}
     subset_seen: dict[str, set[str]] = {}
+    extra_display_counters: dict[tuple[str, str], int] = {}
 
     files_scanned = 0
     files_skipped_filter = 0
     raw_blocks_seen = 0
     duplicates_merged = 0
 
-    for _priority, rel_posix, path, rel_parts, file_tags, active_subset in discovered:
+    for _priority, rel_posix, path, rel_parts, file_tags, active_subset, is_extra in discovered:
         text = path.read_text(encoding="utf-8", errors="replace")
         if "**Question Text:**" not in text:
             continue
@@ -342,7 +399,7 @@ def parse_all_markdown(
             first_line = block.splitlines()[0].strip().strip("*")
             fields = _extract_last_fields(block)
 
-            q_text = re.sub(r"\s+", " ", fields.get("Question Text", "")).strip()
+            q_text = " ".join(fields.get("Question Text", "").split())
             if not q_text:
                 warnings.append(ParseWarning(file=rel_posix, block_label=first_line, reason="Missing Question Text"))
                 continue
@@ -398,7 +455,7 @@ def parse_all_markdown(
             t_name = CANONICAL_TOPIC_NAMES.get(t_code, file_topic_name or t_code)
 
             fallback_leaf = fields.get("Topic", "").strip() or t_name
-            tax_code, ascp_subtopic, leaf_topic, ascp_path = resolve_ascp_metadata(
+            tax_code, ascp_subtopic, leaf_topic, ascp_path, guidelines = resolve_ascp_metadata_with_guidelines(
                 mappings=mappings,
                 source_line=source_line,
                 discipline_code=disc_code,
@@ -408,11 +465,12 @@ def parse_all_markdown(
 
             diff_match = _INT_RE.search(fields.get("Difficulty Level", "5"))
             difficulty = max(1, min(10, int(diff_match.group(0)))) if diff_match else 5
-            diff_rationale = re.sub(r"\s+", " ", fields.get("Difficulty Rationale", "")).strip()
-            objective = re.sub(r"\s+", " ", fields.get("Assessment Objective", "")).strip()
-            hint = re.sub(r"\s+", " ", fields.get("Hint", "")).strip()
+            diff_rationale = " ".join(fields.get("Difficulty Rationale", "").split())
+            objective = " ".join(fields.get("Assessment Objective", "").split())
+            hint = " ".join(fields.get("Hint", "").split())
 
-            content_hash = compute_content_hash(q_text, [o.text for o in options])
+            option_texts = tuple(o.text for o in options)
+            content_hash = compute_content_hash(q_text, list(option_texts))
             uid = f"q_{content_hash[:12]}"
 
             if uid in dedup_map:
@@ -424,7 +482,16 @@ def parse_all_markdown(
                 if rel_posix not in existing["source_files"]:
                     existing["source_files"].append(rel_posix)
             else:
-                display_id = _build_display_id(rel_parts, t_code, bloom, idx)
+                if is_extra:
+                    key = (t_code, bloom)
+                    extra_display_counters[key] = extra_display_counters.get(key, 0) + 1
+                    display_id = f"{t_code}-{bloom}-{extra_display_counters[key]:04d}"
+                else:
+                    display_id = _build_display_id(rel_parts, t_code, bloom, idx)
+                correct_ans_text = next(
+                    (o.text for o in options if o.weight == 100),
+                    options[0].text if options else "",
+                )
                 dedup_map[uid] = {
                     "id": uid,
                     "display_id": display_id,
@@ -436,6 +503,7 @@ def parse_all_markdown(
                     "ascp_subtopic": ascp_subtopic,
                     "leaf_topic": leaf_topic,
                     "ascp_path": ascp_path,
+                    "guidelines": tuple(guidelines),
                     "subset_tags": list(file_tags),
                     "bloom_level": bloom,
                     "difficulty": difficulty,
@@ -444,6 +512,8 @@ def parse_all_markdown(
                     "objective": objective,
                     "question_text": q_text,
                     "options": [o.model_dump() for o in options],
+                    "option_texts": option_texts,
+                    "correct_answer_text": correct_ans_text,
                     "hint": hint,
                     "source_files": [rel_posix],
                 }
@@ -456,6 +526,8 @@ def parse_all_markdown(
 
     records: list[QuestionRecord] = []
     for entry in dedup_map.values():
+        entry_guidelines: tuple[str, ...] = entry.get("guidelines", ())
+        entry_subset_tags: tuple[str, ...] = tuple(entry["subset_tags"])
         records.append(
             QuestionRecord(
                 id=entry["id"],
@@ -468,17 +540,22 @@ def parse_all_markdown(
                 ascp_subtopic=entry["ascp_subtopic"],
                 leaf_topic=entry["leaf_topic"],
                 ascp_path=entry["ascp_path"],
-                subset_tags_json=json.dumps(entry["subset_tags"], ensure_ascii=False),
+                guidelines_json=json.dumps(entry_guidelines, ensure_ascii=False, separators=(",", ":")),
+                subset_tags_json=json.dumps(entry_subset_tags, ensure_ascii=False, separators=(",", ":")),
                 bloom_level=entry["bloom_level"],
                 difficulty=entry["difficulty"],
                 difficulty_rationale=entry["difficulty_rationale"],
                 question_type=entry["question_type"],
                 objective=entry["objective"],
                 question_text=entry["question_text"],
-                options_json=json.dumps(entry["options"], ensure_ascii=False),
+                options_json=json.dumps(entry["options"], ensure_ascii=False, separators=(",", ":")),
                 hint=entry["hint"],
                 similar_ids_json="[]",
-                source_files_json=json.dumps(entry["source_files"], ensure_ascii=False),
+                source_files_json=json.dumps(entry["source_files"], ensure_ascii=False, separators=(",", ":")),
+                correct_answer_text=entry["correct_answer_text"],
+                option_texts=entry["option_texts"],
+                guidelines=entry_guidelines,
+                subset_tags=entry_subset_tags,
             )
         )
 

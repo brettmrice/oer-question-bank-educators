@@ -223,4 +223,29 @@ describe('TruncatedTextTooltip', () => {
     fireEvent.pointerDown(document);
     expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
   });
+
+  it('skips textContent serialization on deep container ancestors when hovering non-truncated text', () => {
+    render(
+      <div data-testid="deep-root">
+        <TruncatedTextTooltip />
+        <span data-testid="leaf">Short label</span>
+        <span>1</span>
+        <span>2</span>
+        <span>3</span>
+        <span>4</span>
+        <span>5</span>
+        <span>6</span>
+      </div>,
+    );
+
+    const deepRoot = screen.getByTestId('deep-root');
+    const textContentSpy = vi.fn(() => 'should not be read');
+    Object.defineProperty(deepRoot, 'textContent', {
+      get: textContentSpy,
+      configurable: true,
+    });
+
+    fireEvent.mouseOver(screen.getByTestId('leaf'));
+    expect(textContentSpy).not.toHaveBeenCalled();
+  });
 });

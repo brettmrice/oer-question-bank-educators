@@ -91,7 +91,7 @@ export function AutocompleteSearchInput({
     if (!isOpen || highlightedIndex < 0) return;
     const listEl = listboxRef.current;
     const activeEl = listEl?.children[highlightedIndex] as HTMLElement | undefined;
-    activeEl?.scrollIntoView({ block: 'nearest' });
+    activeEl?.scrollIntoView?.({ block: 'nearest' });
   }, [isOpen, highlightedIndex]);
 
   const closeDropdown = () => {
@@ -142,9 +142,14 @@ export function AutocompleteSearchInput({
       handleSelect(suggestions[idx]);
       return;
     }
-    if (e.key === 'Enter' && highlightedIndex >= 0) {
-      e.preventDefault();
-      handleSelect(suggestions[highlightedIndex]);
+    if (e.key === 'Enter') {
+      if (e.nativeEvent.isComposing) return;
+      if (highlightedIndex >= 0) {
+        e.preventDefault();
+        handleSelect(suggestions[highlightedIndex]);
+      } else {
+        closeDropdown();
+      }
     }
   };
 
@@ -209,12 +214,13 @@ export function AutocompleteSearchInput({
               ref={listboxRef}
               id={listboxId}
               role="listbox"
+              onMouseLeave={() => setHighlightedIndex(-1)}
               style={{
                 top: dropdownRect.top,
                 left: dropdownRect.left,
                 width: dropdownRect.width,
               }}
-              className="fixed z-[71] max-h-[94px] overflow-y-auto rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] py-1 shadow-lg"
+              className="fixed z-[71] max-h-[94px] overflow-y-auto rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-1 shadow-xl animate-card-enter"
             >
               {suggestions.map((suggestion, idx) => {
                 const active = idx === highlightedIndex;
@@ -231,7 +237,7 @@ export function AutocompleteSearchInput({
                     }}
                     onMouseEnter={() => setHighlightedIndex(idx)}
                     className={cn(
-                      'cursor-pointer px-3 py-1.5 text-xs transition-colors',
+                      'cursor-pointer rounded-lg px-2.5 py-1.5 text-xs transition-colors',
                       active
                         ? 'bg-[#EFE1CE] font-medium text-[#363945] dark:bg-[#363945] dark:text-[#EFE1CE]'
                         : 'text-[var(--text-primary)] hover:bg-[var(--cream-surface-soft)]',

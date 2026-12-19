@@ -10,32 +10,89 @@ import {
   TextRun,
   WidthType,
 } from 'docx';
+import {
+  buildFullPoolDelivery,
+  hasQuizSectionsOrGroups,
+  normalizeQuizStructure,
+  sampleQuizForDelivery,
+  type QuizStructure,
+  type SampledQuestionItem,
+} from '@/lib/quizStructure';
+import { formatAscpBreadcrumb, formatDisciplineName } from '@/lib/utils';
 import type { QuestionRecord } from '@/types/question';
+
+export interface StructuredExportOptions {
+  structure?: QuizStructure;
+  mode?: 'full_pool' | 'drawn_form';
+  rng?: () => number;
+}
 
 export async function buildDocxBlob(
   title: string,
   description: string,
   questions: QuestionRecord[],
   customPoints: Record<string, number> = {},
+  options?: StructuredExportOptions,
 ): Promise<Blob> {
-  const totalPts = questions.reduce((sum, q) => sum + (customPoints[q.id] ?? 1), 0);
+  const { hasSections, hasGroups } = hasQuizSectionsOrGroups(options?.structure);
+  const isStructured = Boolean(options?.structure && (hasSections || hasGroups));
+  const mode = options?.mode ?? 'full_pool';
+
+  const qById = new Map(questions.map((q) => [q.id, q]));
+  const delivery = isStructured
+    ? (() => {
+        const norm = normalizeQuizStructure(
+          questions.map((q) => q.id),
+          options!.structure,
+        );
+        return mode === 'drawn_form'
+          ? sampleQuizForDelivery(norm, qById, customPoints, options?.rng)
+          : buildFullPoolDelivery(norm, qById, customPoints);
+      })()
+    : null;
+
+  const activeItems: SampledQuestionItem[] = delivery
+    ? delivery.questions
+    : questions.map((q, idx) => ({
+        question: q,
+        displayNumber: idx + 1,
+        displayLabel: String(idx + 1),
+        points: customPoints[q.id] ?? 1,
+      }));
+
+  const statsItems =
+    delivery && mode === 'full_pool'
+      ? sampleQuizForDelivery(
+          normalizeQuizStructure(
+            questions.map((q) => q.id),
+            options!.structure,
+          ),
+          qById,
+          customPoints,
+        ).questions
+      : activeItems;
+
+  const totalPts = statsItems.reduce((sum, item) => sum + item.points, 0);
   const estMinutes = Math.max(
-    questions.length > 0 ? 1 : 0,
+    statsItems.length > 0 ? 1 : 0,
     Math.round(
-      questions.reduce(
-        (sum, q) => sum + (q.bloomLevel === 'AP' || q.bloomLevel === 'AN' ? 1.5 : 1.0),
+      statsItems.reduce(
+        (sum, item) =>
+          sum +
+          (item.question.bloomLevel === 'AP' || item.question.bloomLevel === 'AN' ? 1.5 : 1.0),
         0,
       ),
     ),
   );
 
   const discCounts = new Map<string, { name: string; count: number }>();
-  for (const q of questions) {
+  for (const item of activeItems) {
+    const q = item.question;
     const existing = discCounts.get(q.disciplineCode);
     if (existing) {
       existing.count += 1;
     } else {
-      discCounts.set(q.disciplineCode, { name: q.disciplineName, count: 1 });
+      discCounts.set(q.disciplineCode, { name: formatDisciplineName(q.disciplineName), count: 1 });
     }
   }
 
@@ -59,7 +116,8 @@ export async function buildDocxBlob(
     ...Array.from(discCounts.entries())
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([code, info]) => {
-        const pct = questions.length > 0 ? ((info.count / questions.length) * 100).toFixed(1) : '0.0';
+        const pct =
+          activeItems.length > 0 ? ((info.count / activeItems.length) * 100).toFixed(1) : '0.0';
         return new TableRow({
           children: [
             new TableCell({
@@ -75,6 +133,11 @@ export async function buildDocxBlob(
         });
       }),
   ];
+
+  const countSummaryText =
+    delivery && hasGroups && mode === 'full_pool'
+      ? `${delivery.totalDelivered} Delivered (${delivery.totalPool} Pool)`
+      : `${activeItems.length} Questions`;
 
   const children: Array<Paragraph | Table> = [
     new Paragraph({
@@ -93,7 +156,7 @@ export async function buildDocxBlob(
       spacing: { after: 200 },
       children: [
         new TextRun({
-          text: `MLS OER Question Bank (CC0 1.0 Public Domain) • ${questions.length} Questions • ${totalPts} Total Points • Est. ${estMinutes} min`,
+          text: `MLS OER Question Bank (CC0 1.0 Public Domain) • ${countSummaryText} • ${totalPts} Total Points • Est. ${estMinutes} min`,
           size: 20,
           color: '475569',
         }),
@@ -110,14 +173,19 @@ export async function buildDocxBlob(
     }),
   ];
 
-  questions.forEach((q, idx) => {
-    const pts = customPoints[q.id] ?? 1;
+  const pushQuestionParagraphs = (item: SampledQuestionItem) => {
+    const q = item.question;
+    const pts = item.points;
     children.push(
       new Paragraph({
         spacing: { before: 180, after: 60 },
         children: [
-          new TextRun({ text: `${idx + 1}. `, bold: true }),
-          new TextRun({ text: `(${pts} pt${pts === 1 ? '' : 's'}) `, italics: true, color: '475569' }),
+          new TextRun({ text: `${item.displayLabel}. `, bold: true }),
+          new TextRun({
+            text: `(${pts} pt${pts === 1 ? '' : 's'}) `,
+            italics: true,
+            color: '475569',
+          }),
           new TextRun({ text: q.questionText }),
         ],
       }),
@@ -134,7 +202,58 @@ export async function buildDocxBlob(
         }),
       );
     }
-  });
+  };
+
+  if (delivery) {
+    for (const sec of delivery.sections) {
+      if (sec.title) {
+        children.push(
+          new Paragraph({
+            spacing: { before: 240, after: 60 },
+            heading: HeadingLevel.HEADING_3,
+            children: [new TextRun({ text: sec.title, bold: true })],
+          }),
+        );
+        if (sec.description) {
+          children.push(
+            new Paragraph({
+              spacing: { after: 100 },
+              children: [new TextRun({ text: sec.description, italics: true, color: '475569' })],
+            }),
+          );
+        }
+      }
+      if (mode === 'full_pool' && sec.entries) {
+        for (const entry of sec.entries) {
+          if (entry.kind === 'question') {
+            pushQuestionParagraphs(entry.item);
+          } else {
+            const g = entry.group;
+            const gLabel = g.groupTitle
+              ? `Question ${g.slotLabel} — ${g.groupTitle} (Random Pool: Pick ${g.pickCount} of ${g.poolSize}, ${g.points} pt${g.points === 1 ? '' : 's'} each)`
+              : `Question ${g.slotLabel} — Random Pool: Pick ${g.pickCount} of ${g.poolSize} (${g.points} pt${g.points === 1 ? '' : 's'} each)`;
+            children.push(
+              new Paragraph({
+                spacing: { before: 200, after: 40 },
+                children: [new TextRun({ text: gLabel, bold: true, color: '3730A3' })],
+              }),
+            );
+            for (const gItem of g.items) {
+              pushQuestionParagraphs(gItem);
+            }
+          }
+        }
+      } else {
+        for (const item of sec.items) {
+          pushQuestionParagraphs(item);
+        }
+      }
+    }
+  } else {
+    for (const item of activeItems) {
+      pushQuestionParagraphs(item);
+    }
+  }
 
   // Page break before Educator Answer Key & Rationales
   children.push(
@@ -148,13 +267,17 @@ export async function buildDocxBlob(
     }),
   );
 
-  questions.forEach((q, idx) => {
+  for (const item of activeItems) {
+    const q = item.question;
     const correct = q.options.find((o) => o.weight === 100) ?? q.options[0];
     children.push(
       new Paragraph({
         spacing: { before: 160, after: 40 },
         children: [
-          new TextRun({ text: `${idx + 1}. Answer: ${correct?.label ?? 'A'} `, bold: true }),
+          new TextRun({
+            text: `${item.displayLabel}. Answer: ${correct?.label ?? 'A'} `,
+            bold: true,
+          }),
           new TextRun({
             text: `(${q.displayId} • ${q.id} • ${q.bloomLevel} • Diff ${q.difficulty}/10)`,
             size: 18,
@@ -166,7 +289,7 @@ export async function buildDocxBlob(
         indent: { left: 240 },
         spacing: { after: 40 },
         children: [
-          new TextRun({ text: `Topic Path: ${q.ascpPath}`, size: 18, color: '475569' }),
+          new TextRun({ text: `Topic Path: ${formatAscpBreadcrumb(q.ascpPath)}`, size: 18, color: '475569' }),
         ],
       }),
     );
@@ -210,7 +333,7 @@ export async function buildDocxBlob(
         }),
       );
     }
-  });
+  }
 
   const doc = new Document({
     title,

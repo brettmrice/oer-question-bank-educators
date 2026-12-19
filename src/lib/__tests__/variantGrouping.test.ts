@@ -97,10 +97,10 @@ describe('groupVariantItemsWithCounts & buildQuestionRanges', () => {
       (item) => item.similarIds,
     );
 
-    expect(grouped.map((g) => ({ id: g.item.id, count: g.count }))).toEqual([
-      { id: 'q1', count: 4 },
-      { id: 'q4', count: 1 },
-      { id: 'q5', count: 2 },
+    expect(grouped.map((g) => ({ id: g.item.id, count: g.count, variantIds: g.variantIds }))).toEqual([
+      { id: 'q1', count: 3, variantIds: ['q2', 'q3'] },
+      { id: 'q4', count: 1, variantIds: [] },
+      { id: 'q5', count: 2, variantIds: ['q6'] },
     ]);
 
     const ranges = buildQuestionRanges(
@@ -108,15 +108,16 @@ describe('groupVariantItemsWithCounts & buildQuestionRanges', () => {
       grouped.map((g) => g.count),
     );
     expect(ranges).toEqual({
-      q1: { start: 1, end: 4 },
-      q4: { start: 5, end: 5 },
-      q5: { start: 6, end: 7 },
+      q1: { start: 1, end: 3 },
+      q4: { start: 4, end: 4 },
+      q5: { start: 5, end: 6 },
     });
   });
 
-  it('counts each card variants independently of earlier cards while deduplicating within a card', () => {
+  it('claims overlapping variants exclusively so total count equals unique in-selection items', () => {
     const items: StubItem[] = [
-      { id: 'q1', similarIds: ['q_shared', 'q_shared', 'q1'] },
+      { id: 'q1', similarIds: ['q_shared', 'q_shared', 'q1', 'q_outside'] },
+      { id: 'q_shared', similarIds: ['q1', 'q2'] },
       { id: 'q2', similarIds: ['q_shared', 'q1'] },
     ];
 
@@ -126,9 +127,9 @@ describe('groupVariantItemsWithCounts & buildQuestionRanges', () => {
       (item) => item.similarIds,
     );
 
-    expect(grouped.map((g) => ({ id: g.item.id, count: g.count }))).toEqual([
-      { id: 'q1', count: 2 },
-      { id: 'q2', count: 3 },
+    expect(grouped.map((g) => ({ id: g.item.id, count: g.count, variantIds: g.variantIds }))).toEqual([
+      { id: 'q1', count: 2, variantIds: ['q_shared'] },
+      { id: 'q2', count: 1, variantIds: [] },
     ]);
   });
 

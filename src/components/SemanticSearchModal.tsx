@@ -26,7 +26,7 @@ import {
   getShardCacheStatus,
   isSemanticModelPreviouslyCached,
 } from '@/lib/shardCache';
-import { cn, DISCIPLINE_COLORS, formatBytes } from '@/lib/utils';
+import { cn, DISCIPLINE_COLORS, formatBytes, formatDisciplineName } from '@/lib/utils';
 import type { ManifestData, ShardManifest } from '@/types/question';
 
 const APPROX_MODEL_BYTES = 33 * 1024 * 1024;
@@ -122,7 +122,7 @@ export function SemanticSearchModal({
       } else {
         map.set(s.disciplineCode, {
           code: s.disciplineCode,
-          name: s.disciplineName.replace(/\bClinical\b\s*/gi, '').trim(),
+          name: formatDisciplineName(s.disciplineName),
           shards: [s],
         });
       }

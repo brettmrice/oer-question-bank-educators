@@ -212,4 +212,46 @@ describe('hybridRanker & shardCache', () => {
       }),
     ).toBe('update_available');
   });
+
+  it('matches brute-force top-15 ranking across 500 vectors at dim=384 using the min-heap and 8x unrolled dot product', () => {
+    const dim = 384;
+    const query = new Float32Array(dim);
+    for (let d = 0; d < dim; d += 1) {
+      query[d] = Math.sin(d * 0.13);
+    }
+
+    const shards = [0, 1, 2].map((sIdx) => {
+      const count = sIdx === 2 ? 100 : 200;
+      const ids = Array.from({ length: count }, (_, i) => `q_${sIdx}_${i}`);
+      const vectors = new Int8Array(count * dim);
+      for (let i = 0; i < count; i += 1) {
+        const base = i * dim;
+        for (let d = 0; d < dim; d += 1) {
+          vectors[base + d] = Math.round(Math.sin(i * 1.73 + d * 0.37 + sIdx * 5.31) * 127);
+        }
+      }
+      return { shardId: `S_${sIdx}`, ids, vectors, dim };
+    });
+
+    const heapHits = scoreInt8MultiShard(query, shards, 15);
+    expect(heapHits).toHaveLength(15);
+
+    const bruteForce: Array<{ id: string; cosine: number }> = [];
+    for (const s of shards) {
+      for (let i = 0; i < s.ids.length; i += 1) {
+        let dot = 0;
+        const base = i * dim;
+        for (let d = 0; d < dim; d += 1) {
+          dot += query[d] * s.vectors[base + d];
+        }
+        bruteForce.push({ id: s.ids[i], cosine: dot / 127 });
+      }
+    }
+    bruteForce.sort((a, b) => b.cosine - a.cosine);
+
+    expect(heapHits.map((h) => h.id)).toEqual(bruteForce.slice(0, 15).map((h) => h.id));
+    for (let i = 0; i < 15; i += 1) {
+      expect(heapHits[i].cosine).toBeCloseTo(bruteForce[i].cosine, 10);
+    }
+  });
 });

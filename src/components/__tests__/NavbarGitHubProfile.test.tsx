@@ -1,5 +1,5 @@
 import 'fake-indexeddb/auto';
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Navbar } from '@/components/Navbar';
@@ -10,6 +10,7 @@ import {
   isEmailAllowed,
   type GitHubSession,
 } from '@/lib/githubAuth';
+import type { BackupStatus } from '@/lib/quizStore';
 import type { ManifestData } from '@/types/question';
 
 const SAMPLE_SESSION: GitHubSession = {
@@ -98,6 +99,328 @@ describe('Navbar GitHub profile UI', () => {
 
     const btn = screen.getByRole('button', { name: /Signing in.../i });
     expect(btn).toBeDisabled();
+  });
+
+  const makeBackupStatus = (
+    unsyncedQuizCount: number,
+    unsyncedBookmarkCount: number,
+  ): BackupStatus => ({
+    syncMode: 'local_only',
+    unsyncedQuizCount,
+    unsyncedBookmarkCount,
+    lastGistSyncAt: null,
+    lastBackupAt: null,
+    totalQuizzes: 2,
+    totalBookmarks: 1,
+  });
+
+  const sampleManifest = {
+    totalQuestions: 10,
+    shards: [],
+    license: 'CC0-1.0',
+  } as unknown as ManifestData;
+
+  it('shows unsync indicator on signed-in @username button and dropdown menuitem', async () => {
+    const user = userEvent.setup();
+
+    render(
+      <Navbar
+        manifest={sampleManifest}
+        activeView="explore"
+        activeSemanticShardCount={0}
+        quizCount={2}
+        activeQuizQuestionCount={3}
+        backupStatus={makeBackupStatus(2, 1)}
+        githubSession={SAMPLE_SESSION}
+        onSelectView={vi.fn()}
+        onOpenSemanticModal={vi.fn()}
+        onOpenQuizManager={vi.fn()}
+        onOpenFeedback={vi.fn()}
+        onGitHubLogin={vi.fn()}
+        onGitHubLogout={vi.fn()}
+      />,
+    );
+
+    const profileTrigger = screen.getByRole('button', { name: /@dr_mls/i });
+    expect(profileTrigger).toHaveAttribute(
+      'title',
+      'Signed in to GitHub as @dr_mls — 3 unsaved change(s) since last backup',
+    );
+    expect(profileTrigger.className).toContain('border-emerald-300/80');
+
+    const dot = within(profileTrigger).getByLabelText('3 unsaved changes');
+    expect(dot.className).toContain('bg-amber-500');
+    const usernameSpan = within(profileTrigger).getByText('@dr_mls');
+    expect(usernameSpan.nextElementSibling).toBe(dot);
+    expect(dot.nextElementSibling?.tagName.toLowerCase()).toBe('svg');
+
+    await user.click(profileTrigger);
+    const syncItem = screen.getByRole('menuitem', { name: /My Quizzes & Gist Sync/i });
+    const menuBadge = within(syncItem).getByLabelText('3 unsaved changes');
+    expect(menuBadge).toHaveTextContent('3');
+    expect(menuBadge.querySelector('.bg-amber-500')).not.toBeNull();
+  });
+
+  it('shows unsync indicator on signed-out Local Only | GitHub button', () => {
+    render(
+      <Navbar
+        manifest={sampleManifest}
+        activeView="explore"
+        activeSemanticShardCount={0}
+        quizCount={1}
+        activeQuizQuestionCount={2}
+        backupStatus={makeBackupStatus(1, 1)}
+        githubSession={null}
+        onSelectView={vi.fn()}
+        onOpenSemanticModal={vi.fn()}
+        onOpenQuizManager={vi.fn()}
+        onOpenFeedback={vi.fn()}
+        onGitHubLogin={vi.fn()}
+      />,
+    );
+
+    const loginBtn = screen.getByRole('button', { name: /Local Only — GitHub Login/i });
+    expect(loginBtn).toHaveAttribute(
+      'title',
+      'Local Only — 2 unsaved change(s) since last backup. Click for storage info or GitHub sign-in.',
+    );
+    expect(loginBtn).toHaveTextContent('Local Only');
+    expect(loginBtn).toHaveTextContent('GitHub');
+    const dot = within(loginBtn).getByLabelText('2 unsaved changes');
+    expect(dot.className).toContain('bg-amber-500');
+    const localOnlyText = within(loginBtn).getByText('Local Only');
+    expect(localOnlyText.parentElement).toContainElement(dot);
+  });
+
+  it('omits unsync indicators when there are no unsaved changes', async () => {
+    const user = userEvent.setup();
+
+    const { rerender } = render(
+      <Navbar
+        manifest={sampleManifest}
+        activeView="explore"
+        activeSemanticShardCount={0}
+        quizCount={1}
+        activeQuizQuestionCount={2}
+        backupStatus={makeBackupStatus(0, 0)}
+        githubSession={SAMPLE_SESSION}
+        onSelectView={vi.fn()}
+        onOpenSemanticModal={vi.fn()}
+        onOpenQuizManager={vi.fn()}
+        onOpenFeedback={vi.fn()}
+        onGitHubLogin={vi.fn()}
+      />,
+    );
+
+    const profileTrigger = screen.getByRole('button', { name: /@dr_mls/i });
+    expect(profileTrigger).toHaveAttribute('title', 'Signed in to GitHub as @dr_mls');
+    expect(within(profileTrigger).queryByLabelText(/unsaved changes/i)).toBeNull();
+
+    await user.click(profileTrigger);
+    const syncItem = screen.getByRole('menuitem', { name: /My Quizzes & Gist Sync/i });
+    expect(within(syncItem).queryByLabelText(/unsaved changes/i)).toBeNull();
+
+    rerender(
+      <Navbar
+        manifest={sampleManifest}
+        activeView="explore"
+        activeSemanticShardCount={0}
+        quizCount={1}
+        activeQuizQuestionCount={2}
+        backupStatus={null}
+        githubSession={null}
+        onSelectView={vi.fn()}
+        onOpenSemanticModal={vi.fn()}
+        onOpenQuizManager={vi.fn()}
+        onOpenFeedback={vi.fn()}
+        onGitHubLogin={vi.fn()}
+      />,
+    );
+
+    const loginBtn = screen.getByRole('button', { name: /Local Only — GitHub Login/i });
+    expect(loginBtn).toHaveTextContent('Local Only');
+    expect(loginBtn).toHaveTextContent('GitHub');
+    expect(loginBtn).not.toHaveTextContent(/Login/i);
+    expect(loginBtn.querySelectorAll('svg')).toHaveLength(3);
+    expect(loginBtn).toHaveAttribute(
+      'title',
+      'Local Only — click for storage info or GitHub sign-in',
+    );
+    expect(within(loginBtn).queryByLabelText(/unsaved changes/i)).toBeNull();
+  });
+
+  it('omits unsync indicator while GitHub OAuth sign-in is busy', () => {
+    render(
+      <Navbar
+        manifest={sampleManifest}
+        activeView="explore"
+        activeSemanticShardCount={0}
+        quizCount={1}
+        activeQuizQuestionCount={2}
+        backupStatus={makeBackupStatus(2, 0)}
+        githubSession={null}
+        githubAuthBusy={true}
+        onSelectView={vi.fn()}
+        onOpenSemanticModal={vi.fn()}
+        onOpenQuizManager={vi.fn()}
+        onOpenFeedback={vi.fn()}
+        onGitHubLogin={vi.fn()}
+      />,
+    );
+
+    const btn = screen.getByRole('button', { name: /Signing in.../i });
+    expect(btn).toBeDisabled();
+    expect(btn).not.toHaveAttribute('title');
+    expect(within(btn).queryByLabelText(/unsaved changes/i)).toBeNull();
+  });
+
+  it('opens Local Only modal instead of immediately logging in and triggers onGitHubLogin from modal CTA', async () => {
+    const user = userEvent.setup();
+    const onGitHubLogin = vi.fn();
+
+    render(
+      <Navbar
+        manifest={sampleManifest}
+        activeView="explore"
+        activeSemanticShardCount={0}
+        quizCount={1}
+        activeQuizQuestionCount={2}
+        backupStatus={makeBackupStatus(0, 0)}
+        githubSession={null}
+        onSelectView={vi.fn()}
+        onOpenSemanticModal={vi.fn()}
+        onOpenQuizManager={vi.fn()}
+        onOpenFeedback={vi.fn()}
+        onGitHubLogin={onGitHubLogin}
+      />,
+    );
+
+    const trigger = screen.getByRole('button', { name: /Local Only — GitHub Login/i });
+    expect(trigger).toHaveAttribute('aria-haspopup', 'dialog');
+
+    await user.click(trigger);
+
+    expect(onGitHubLogin).not.toHaveBeenCalled();
+    const dialog = screen.getByRole('dialog', { name: /Local Only Mode/i });
+    expect(dialog).toBeInTheDocument();
+    expect(within(dialog).getByText(/IndexedDB/i)).toBeInTheDocument();
+    expect(within(dialog).getByText(/Private GitHub Gist Sync/i)).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole('button', { name: /Sign in with GitHub/i }));
+
+    expect(onGitHubLogin).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('dialog', { name: /Local Only Mode/i })).toBeNull();
+  });
+
+  it('displays workspace backup status in Local Only modal and opens Quiz Manager for JSON backup', async () => {
+    const user = userEvent.setup();
+    const onOpenQuizManager = vi.fn();
+
+    const { rerender } = render(
+      <Navbar
+        manifest={sampleManifest}
+        activeView="explore"
+        activeSemanticShardCount={0}
+        quizCount={2}
+        activeQuizQuestionCount={3}
+        backupStatus={makeBackupStatus(2, 1)}
+        githubSession={null}
+        onSelectView={vi.fn()}
+        onOpenSemanticModal={vi.fn()}
+        onOpenQuizManager={onOpenQuizManager}
+        onOpenFeedback={vi.fn()}
+        onGitHubLogin={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByRole('button', { name: /Local Only — GitHub Login/i }));
+    let dialog = screen.getByRole('dialog', { name: /Local Only Mode/i });
+    expect(within(dialog).getByText(/3 unsaved change\(s\) since last backup/i)).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole('button', { name: /Backup \/ Export JSON/i }));
+    expect(onOpenQuizManager).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('dialog', { name: /Local Only Mode/i })).toBeNull();
+
+    rerender(
+      <Navbar
+        manifest={null}
+        activeView="explore"
+        activeSemanticShardCount={0}
+        quizCount={2}
+        activeQuizQuestionCount={3}
+        backupStatus={makeBackupStatus(0, 0)}
+        githubSession={null}
+        onSelectView={vi.fn()}
+        onOpenSemanticModal={vi.fn()}
+        onOpenQuizManager={onOpenQuizManager}
+        onOpenFeedback={vi.fn()}
+        onGitHubLogin={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByRole('button', { name: /Local Only — GitHub Login/i }));
+    dialog = screen.getByRole('dialog', { name: /Local Only Mode/i });
+    expect(within(dialog).getByText(/Workspace backed up/i)).toBeInTheDocument();
+    expect(within(dialog).queryByRole('button', { name: /Backup \/ Export JSON/i })).toBeNull();
+  });
+
+  it('dismisses Local Only modal via Continue Local Only, close button, Escape, and when signed in', async () => {
+    const user = userEvent.setup();
+    const onGitHubLogin = vi.fn();
+
+    const { rerender } = render(
+      <Navbar
+        manifest={sampleManifest}
+        activeView="explore"
+        activeSemanticShardCount={0}
+        quizCount={1}
+        activeQuizQuestionCount={2}
+        backupStatus={null}
+        githubSession={null}
+        onSelectView={vi.fn()}
+        onOpenSemanticModal={vi.fn()}
+        onOpenQuizManager={vi.fn()}
+        onOpenFeedback={vi.fn()}
+        onGitHubLogin={onGitHubLogin}
+      />,
+    );
+
+    const openModal = async () => {
+      await user.click(screen.getByRole('button', { name: /Local Only — GitHub Login/i }));
+      return screen.getByRole('dialog', { name: /Local Only Mode/i });
+    };
+
+    let dialog = await openModal();
+    await user.click(within(dialog).getByRole('button', { name: /Continue Local Only/i }));
+    expect(screen.queryByRole('dialog', { name: /Local Only Mode/i })).toBeNull();
+
+    dialog = await openModal();
+    await user.click(within(dialog).getByRole('button', { name: /Close modal/i }));
+    expect(screen.queryByRole('dialog', { name: /Local Only Mode/i })).toBeNull();
+
+    await openModal();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog', { name: /Local Only Mode/i })).toBeNull();
+
+    await openModal();
+    rerender(
+      <Navbar
+        manifest={sampleManifest}
+        activeView="explore"
+        activeSemanticShardCount={0}
+        quizCount={1}
+        activeQuizQuestionCount={2}
+        backupStatus={null}
+        githubSession={SAMPLE_SESSION}
+        onSelectView={vi.fn()}
+        onOpenSemanticModal={vi.fn()}
+        onOpenQuizManager={vi.fn()}
+        onOpenFeedback={vi.fn()}
+        onGitHubLogin={onGitHubLogin}
+      />,
+    );
+    expect(screen.queryByRole('dialog', { name: /Local Only Mode/i })).toBeNull();
+    expect(onGitHubLogin).not.toHaveBeenCalled();
   });
 });
 
@@ -195,5 +518,38 @@ describe('educator email allowlist helpers', () => {
         'brrice@augusta.edu',
       ]),
     ).toBe(true);
+  });
+});
+
+describe('Navbar brand header', () => {
+  it('renders enlarged help icon and Educator label, and opens About dialog on click', async () => {
+    const user = userEvent.setup();
+
+    render(
+      <Navbar
+        manifest={null}
+        activeView="explore"
+        activeSemanticShardCount={0}
+        quizCount={0}
+        activeQuizQuestionCount={0}
+        backupStatus={null}
+        githubSession={null}
+        onSelectView={vi.fn()}
+        onOpenSemanticModal={vi.fn()}
+        onOpenQuizManager={vi.fn()}
+        onOpenFeedback={vi.fn()}
+      />,
+    );
+
+    const brandButton = screen.getByRole('button', { name: /About OER Question Bank/i });
+    expect(within(brandButton).getByText('OER Question Bank')).toBeInTheDocument();
+    const educatorLabel = within(brandButton).getByText('Educator');
+    expect(educatorLabel).toBeInTheDocument();
+
+    const helpIcon = brandButton.querySelector('svg.lucide-circle-help');
+    expect(helpIcon).toHaveClass('h-[18px]', 'w-[18px]');
+
+    await user.click(educatorLabel);
+    expect(screen.getByRole('dialog', { name: /About OER Question Bank/i })).toBeInTheDocument();
   });
 });

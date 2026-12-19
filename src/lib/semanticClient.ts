@@ -12,9 +12,11 @@ import {
   type HybridRankedItem,
 } from '@/lib/hybridRanker';
 import {
+  SHARD_CACHE_NAME,
   clearAllCachedShards,
   downloadAndCacheShard,
   downloadOrLoadCentroids,
+  getDownloadedShardsMap,
   loadCachedShard,
   markSemanticModelCached,
 } from '@/lib/shardCache';
@@ -48,6 +50,7 @@ export interface HybridSearchOutput {
   items: HybridRankedItem[];
   rawTotal: number;
   questionRanges: Record<string, QuestionRange>;
+  selectedVariantIdsByRep: Record<string, string[]>;
   centroidSuggestions: CentroidSuggestion[];
   embedMs: number;
   searchMs: number;
@@ -107,9 +110,7 @@ function sendShardToWorker(
       }
     };
     w.addEventListener('message', handler);
-    // Pass a copy so Cache API and caller retain intact buffers if needed
-    const copy = vecBuffer.slice(0);
-    w.postMessage({ type: 'LOAD_SHARD', shardId, ids, vecBuffer: copy, dim }, [copy]);
+    w.postMessage({ type: 'LOAD_SHARD', shardId, ids, vecBuffer, dim }, [vecBuffer]);
   });
 }
 
@@ -132,8 +133,7 @@ function sendCentroidsToWorker(
       }
     };
     w.addEventListener('message', handler);
-    const copy = buffer.slice(0);
-    w.postMessage({ type: 'LOAD_CENTROIDS', buffer: copy, shardOrder, dim }, [copy]);
+    w.postMessage({ type: 'LOAD_CENTROIDS', buffer, shardOrder, dim }, [buffer]);
   });
 }
 
@@ -243,20 +243,73 @@ export async function downloadAndActivateShards(
       );
     }
 
-    // 3. Download (or read from Cache API) each selected shard with progress
-    for (const shard of targetShards) {
-      if (controller.signal.aborted) {
-        throw new DOMException('Download cancelled', 'AbortError');
-      }
+    // 3. Download (or read from Cache API) selected shards with bounded concurrency (6)
+    const [downloadedMap, sharedCache] = await Promise.all([
+      getDownloadedShardsMap(),
+      'caches' in globalThis ? caches.open(SHARD_CACHE_NAME) : Promise.resolve(null),
+    ]);
 
-      const cached = await loadCachedShard(shard);
-      if (cached) {
+    const concurrency = Math.min(6, targetShards.length);
+    let cursor = 0;
+    const workers = Array.from({ length: concurrency }, async () => {
+      while (cursor < targetShards.length) {
+        if (controller.signal.aborted) {
+          throw new DOMException('Download cancelled', 'AbortError');
+        }
+        const shard = targetShards[cursor];
+        cursor += 1;
+
+        const cached = await loadCachedShard(shard, {
+          cache: sharedCache,
+          meta: downloadedMap.get(shard.shardId) ?? null,
+        });
+        if (cached) {
+          await sendShardToWorker(
+            shard.shardId,
+            cached.ids,
+            cached.vecBuffer,
+            manifest.embeddingDim,
+          );
+          snapshot.shards[shard.shardId] = {
+            status: 'cached',
+            loaded: shard.vectors.bytes + shard.ids.bytes,
+            total: shard.vectors.bytes + shard.ids.bytes,
+            percent: 100,
+          };
+          activated.push(shard.shardId);
+          emit();
+          continue;
+        }
+
+        snapshot.shards[shard.shardId] = {
+          status: 'downloading',
+          loaded: 0,
+          total: shard.vectors.bytes + shard.ids.bytes,
+          percent: 0,
+        };
+        emit();
+
+        const downloaded = await downloadAndCacheShard(
+          shard,
+          (loaded, total) => {
+            snapshot.shards[shard.shardId] = {
+              status: 'downloading',
+              loaded,
+              total,
+              percent: total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0,
+            };
+            emit();
+          },
+          controller.signal,
+        );
+
         await sendShardToWorker(
           shard.shardId,
-          cached.ids,
-          cached.vecBuffer,
+          downloaded.ids,
+          downloaded.vecBuffer,
           manifest.embeddingDim,
         );
+
         snapshot.shards[shard.shardId] = {
           status: 'cached',
           loaded: shard.vectors.bytes + shard.ids.bytes,
@@ -265,47 +318,9 @@ export async function downloadAndActivateShards(
         };
         activated.push(shard.shardId);
         emit();
-        continue;
       }
-
-      snapshot.shards[shard.shardId] = {
-        status: 'downloading',
-        loaded: 0,
-        total: shard.vectors.bytes + shard.ids.bytes,
-        percent: 0,
-      };
-      emit();
-
-      const downloaded = await downloadAndCacheShard(
-        shard,
-        (loaded, total) => {
-          snapshot.shards[shard.shardId] = {
-            status: 'downloading',
-            loaded,
-            total,
-            percent: total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0,
-          };
-          emit();
-        },
-        controller.signal,
-      );
-
-      await sendShardToWorker(
-        shard.shardId,
-        downloaded.ids,
-        downloaded.vecBuffer,
-        manifest.embeddingDim,
-      );
-
-      snapshot.shards[shard.shardId] = {
-        status: 'cached',
-        loaded: shard.vectors.bytes + shard.ids.bytes,
-        total: shard.vectors.bytes + shard.ids.bytes,
-        percent: 100,
-      };
-      activated.push(shard.shardId);
-      emit();
-    }
+    });
+    await Promise.all(workers);
 
     snapshot.isDownloading = false;
     emit();
@@ -364,15 +379,34 @@ export async function ensureShardsLoadedInWorker(
       manifest.centroids.dim,
     );
   }
-  for (const sid of shardIds) {
-    if (workerLoadedShards.has(sid)) continue;
-    const shard = manifest.shards.find((s) => s.shardId === sid);
-    if (!shard) continue;
-    const cached = await loadCachedShard(shard);
-    if (!cached) {
-      throw new Error(`Shard ${sid} is not cached locally yet.`);
-    }
-    await sendShardToWorker(sid, cached.ids, cached.vecBuffer, manifest.embeddingDim);
+  const missingShards = shardIds
+    .filter((sid) => !workerLoadedShards.has(sid))
+    .map((sid) => manifest.shards.find((s) => s.shardId === sid))
+    .filter((s): s is NonNullable<typeof s> => Boolean(s));
+
+  if (missingShards.length > 0) {
+    const [downloadedMap, sharedCache] = await Promise.all([
+      getDownloadedShardsMap(),
+      'caches' in globalThis ? caches.open(SHARD_CACHE_NAME) : Promise.resolve(null),
+    ]);
+
+    const concurrency = Math.min(6, missingShards.length);
+    let cursor = 0;
+    const workers = Array.from({ length: concurrency }, async () => {
+      while (cursor < missingShards.length) {
+        const shard = missingShards[cursor];
+        cursor += 1;
+        const cached = await loadCachedShard(shard, {
+          cache: sharedCache,
+          meta: downloadedMap.get(shard.shardId) ?? null,
+        });
+        if (!cached) {
+          throw new Error(`Shard ${shard.shardId} is not cached locally yet.`);
+        }
+        await sendShardToWorker(shard.shardId, cached.ids, cached.vecBuffer, manifest.embeddingDim);
+      }
+    });
+    await Promise.all(workers);
   }
 }
 
@@ -450,10 +484,15 @@ export async function runHybridSemanticSearch(
     items.map((item) => item.question.id),
     groupedEntries.map((entry) => entry.count),
   );
+  const selectedVariantIdsByRep: Record<string, string[]> = {};
+  for (const entry of groupedEntries) {
+    selectedVariantIdsByRep[entry.item.question.id] = entry.variantIds;
+  }
   return {
     items,
     rawTotal: groupedEntries.reduce((sum, entry) => sum + entry.count, 0),
     questionRanges,
+    selectedVariantIdsByRep,
     centroidSuggestions: workerResult.centroidSuggestions,
     embedMs: workerResult.embedMs,
     searchMs: workerResult.searchMs,

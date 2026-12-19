@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { formatAscpBreadcrumb, formatDisciplineName } from '@/lib/utils';
 import {
   encodeCatalogHashUrl,
   encodePrebuiltHashUrl,
@@ -124,8 +125,18 @@ describe('quizAnalytics & prebuiltShare', () => {
     const ch = summary.disciplineRows.find((r) => r.disciplineCode === 'CH')!;
     expect(bb.actualPct).toBe(20);
     expect(bb.status).toBe('in_range'); // 17-22%
+    expect(ch.disciplineName).toBe('Chemistry');
     expect(ch.actualPct).toBe(80);
     expect(ch.status).toBe('over');
+  });
+
+  it('strips leading Clinical prefix in formatDisciplineName and formatAscpBreadcrumb', () => {
+    expect(formatDisciplineName('Clinical Chemistry')).toBe('Chemistry');
+    expect(formatDisciplineName('  clinical Immunology ')).toBe('Immunology');
+    expect(formatDisciplineName('Blood Banking')).toBe('Blood Banking');
+    expect(formatAscpBreadcrumb('Clinical Microbiology > Preanalytic')).toBe(
+      'Microbiology > Preanalytic',
+    );
   });
 
   it('detects enemy question pairs symmetrically without duplicates', () => {
@@ -136,6 +147,47 @@ describe('quizAnalytics & prebuiltShare', () => {
     expect(pairs).toHaveLength(1);
     expect(pairs[0].a.id).toBe('q1');
     expect(pairs[0].b.id).toBe('q2');
+
+    // Same pick-1 group exempts enemy pair; pick-2 group or separate groups retain warning
+    const exempted = detectEnemyPairs([q1, q2, q3], {
+      items: [
+        { type: 'group', id: 'g1', pickCount: 1, questionIds: ['q1', 'q2'] },
+        { type: 'question', questionId: 'q3' },
+      ],
+    });
+    expect(exempted).toHaveLength(0);
+
+    const pickTwo = detectEnemyPairs([q1, q2, q3], {
+      items: [
+        { type: 'group', id: 'g1', pickCount: 2, questionIds: ['q1', 'q2'] },
+        { type: 'question', questionId: 'q3' },
+      ],
+    });
+    expect(pickTwo).toHaveLength(1);
+  });
+
+  it('weights blueprint metrics by expected delivered count for groups', () => {
+    const qs = [
+      makeQ('q1', 'BB', 'AN', 6),
+      makeQ('q2', 'CH', 'RE', 2),
+      makeQ('q3', 'CH', 'AP', 4),
+      makeQ('q4', 'CH', 'UN', 6),
+    ];
+    const summary = computeQuizBlueprint(qs, MOCK_MANIFEST, 'MLS', {
+      items: [
+        { type: 'question', questionId: 'q1' },
+        { type: 'group', id: 'g1', pickCount: 1, questionIds: ['q2', 'q3', 'q4'] },
+      ],
+    });
+    expect(summary.totalQuestions).toBe(2);
+    expect(summary.pooledQuestions).toBe(4);
+    expect(summary.hasGroups).toBe(true);
+    const bb = summary.disciplineRows.find((r) => r.disciplineCode === 'BB')!;
+    const ch = summary.disciplineRows.find((r) => r.disciplineCode === 'CH')!;
+    expect(bb.count).toBe(1);
+    expect(ch.count).toBe(1);
+    expect(bb.actualPct).toBe(50);
+    expect(ch.actualPct).toBe(50);
   });
 
   it('roundtrips compressed #prebuilt=lz:... and #prebuilt=catalog:... links in both modes', () => {

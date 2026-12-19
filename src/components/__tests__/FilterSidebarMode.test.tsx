@@ -136,11 +136,12 @@ describe('FilterSidebar Explore/Search mode switcher and carousel', () => {
     const keywordInput = screen.getByLabelText('Keyword Search') as HTMLInputElement;
     expect(keywordInput.value).toBe('sodium');
 
-    // Keyword Search and Semantic Search appear as separate cards above Question Bank in Search mode
+    // Certification appears above Keyword Search, Semantic Search, and Question Bank in Search mode
     const headings = screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent);
-    expect(headings[0]).toBe('Keyword Search');
-    expect(headings[1]).toBe('Semantic Search');
-    expect(headings[2]).toBe('Question Bank');
+    expect(headings[0]).toBe('Certification');
+    expect(headings[1]).toBe('Keyword Search');
+    expect(headings[2]).toBe('Semantic Search');
+    expect(headings[3]).toBe('Question Bank');
 
     vi.useRealTimers();
   });
@@ -228,40 +229,44 @@ describe('FilterSidebar Explore/Search mode switcher and carousel', () => {
 
     expect(getSectionButton('Keyword Search')).toHaveAttribute('aria-expanded', 'true');
     expect(getSectionButton('Semantic Search')).toHaveAttribute('aria-expanded', 'false');
+    expect(getSectionButton('Certification')).toHaveAttribute('aria-expanded', 'true');
+    expect(getSectionButton('Certification')).not.toBeDisabled();
     expect(getSectionButton('Question Bank')).toHaveAttribute('aria-expanded', 'false');
     expect(getSectionButton("Bloom's Taxonomy Level")).toHaveAttribute('aria-expanded', 'false');
     expect(getSectionButton('Difficulty')).toHaveAttribute('aria-expanded', 'false');
     expect(getSectionButton('Question Type')).toHaveAttribute('aria-expanded', 'false');
     expect(getSectionButton('Marks')).toHaveAttribute('aria-expanded', 'false');
 
-    // Filter cards and their Reset buttons are disabled / noninteractive while no search is active
+    // Filter cards are disabled / noninteractive while no search is active, and default Reset buttons are hidden
     expect(getSectionButton('Question Bank')).toBeDisabled();
     expect(getSectionButton("Bloom's Taxonomy Level")).toBeDisabled();
     expect(getSectionButton('Difficulty')).toBeDisabled();
     expect(getSectionButton('Question Type')).toBeDisabled();
     expect(getSectionButton('Marks')).toBeDisabled();
-    for (const title of ["Bloom's Taxonomy Level", 'Difficulty', 'Marks']) {
+    for (const title of ['Question Bank', "Bloom's Taxonomy Level", 'Difficulty', 'Marks']) {
       const headerRow = getSectionButton(title).parentElement!;
-      const resetBtn = headerRow.querySelector('button:last-child') as HTMLButtonElement;
-      expect(resetBtn).toHaveTextContent('Reset');
-      expect(resetBtn).toBeDisabled();
+      expect(headerRow.querySelectorAll('button')).toHaveLength(1);
     }
 
     fireEvent.click(getSectionButton('Question Bank'));
     expect(getSectionButton('Question Bank')).toHaveAttribute('aria-expanded', 'false');
 
-    // Typing a keyword initiates search after 300ms debounce -> auto-expands and enables all 5 sections
+    // Typing a keyword does NOT initiate search on its own -> sections remain collapsed
     const keywordInput = screen.getByLabelText('Keyword Search');
     fireEvent.change(keywordInput, { target: { value: 'potassium' } });
-    // Before debounce finishes, manual state is untouched
-    expect(getSectionButton('Marks')).toHaveAttribute('aria-expanded', 'false');
-
     act(() => {
       vi.advanceTimersByTime(320);
     });
+    expect(getSectionButton('Marks')).toHaveAttribute('aria-expanded', 'false');
+    expect(getSectionButton('Question Bank')).toHaveAttribute('aria-expanded', 'false');
+
+    // Submitting (Enter / Search/Enter) initiates search -> auto-expands and enables all 5 sections
+    fireEvent.submit(keywordInput.closest('form')!);
 
     expect(getSectionButton('Keyword Search')).toHaveAttribute('aria-expanded', 'true');
     expect(getSectionButton('Semantic Search')).toHaveAttribute('aria-expanded', 'false');
+    expect(getSectionButton('Certification')).toHaveAttribute('aria-expanded', 'true');
+    expect(getSectionButton('Certification')).not.toBeDisabled();
     expect(getSectionButton('Question Bank')).toHaveAttribute('aria-expanded', 'true');
     expect(getSectionButton("Bloom's Taxonomy Level")).toHaveAttribute('aria-expanded', 'true');
     expect(getSectionButton('Difficulty')).toHaveAttribute('aria-expanded', 'true');
@@ -272,14 +277,13 @@ describe('FilterSidebar Explore/Search mode switcher and carousel', () => {
     fireEvent.click(getSectionButton('Marks'));
     expect(getSectionButton('Marks')).toHaveAttribute('aria-expanded', 'false');
 
-    // Clearing keyword search -> auto-collapses all 5 sections and keeps Semantic Search collapsed
+    // Clearing keyword input to empty -> immediately auto-collapses all 5 sections and keeps Semantic Search collapsed
     fireEvent.change(keywordInput, { target: { value: '' } });
-    act(() => {
-      vi.advanceTimersByTime(320);
-    });
 
     expect(getSectionButton('Keyword Search')).toHaveAttribute('aria-expanded', 'true');
     expect(getSectionButton('Semantic Search')).toHaveAttribute('aria-expanded', 'false');
+    expect(getSectionButton('Certification')).toHaveAttribute('aria-expanded', 'true');
+    expect(getSectionButton('Certification')).not.toBeDisabled();
     expect(getSectionButton('Question Bank')).toHaveAttribute('aria-expanded', 'false');
     expect(getSectionButton("Bloom's Taxonomy Level")).toHaveAttribute('aria-expanded', 'false');
     expect(getSectionButton('Difficulty')).toHaveAttribute('aria-expanded', 'false');
@@ -298,6 +302,8 @@ describe('FilterSidebar Explore/Search mode switcher and carousel', () => {
 
     expect(getSectionButton('Semantic Search')).toHaveAttribute('aria-expanded', 'true');
     expect(getSectionButton('Keyword Search')).toHaveAttribute('aria-expanded', 'false');
+    expect(getSectionButton('Certification')).toHaveAttribute('aria-expanded', 'true');
+    expect(getSectionButton('Certification')).not.toBeDisabled();
     expect(getSectionButton('Question Bank')).toHaveAttribute('aria-expanded', 'true');
     expect(getSectionButton("Bloom's Taxonomy Level")).toHaveAttribute('aria-expanded', 'true');
     expect(getSectionButton('Difficulty')).toHaveAttribute('aria-expanded', 'true');
@@ -363,14 +369,18 @@ describe('FilterSidebar Explore/Search mode switcher and carousel', () => {
       ...manifest,
       disciplines: {
         CH: {
+          disciplineCode: 'CH',
           disciplineName: 'Clinical Chemistry',
-          questionCount: 100,
-          topics: ['CH_01'],
+          blueprintWeights: {},
+          totalMappedTopics: 1,
+          level2Topics: {},
         },
         HE: {
+          disciplineCode: 'HE',
           disciplineName: 'Hematology',
-          questionCount: 50,
-          topics: ['HE_01'],
+          blueprintWeights: {},
+          totalMappedTopics: 1,
+          level2Topics: {},
         },
       },
       shards: [
@@ -382,12 +392,13 @@ describe('FilterSidebar Explore/Search mode switcher and carousel', () => {
           topicCode: 'HE_01',
           topicName: 'Hemostasis',
           questionCount: 50,
-          parquet: { path: 'topics/HE_01.parquet', sizeBytes: 1000, sha256: 'b' },
-          embeddings: { path: 'embeddings/HE_01.f16.bin', sizeBytes: 1000, sha256: 'b', dim: 384, count: 50 },
+          parquet: { path: 'topics/HE_01.parquet', bytes: 1000, sha256: 'b' },
+          vectors: { path: 'vectors/HE_01.vec.bin', bytes: 1000, sha256: 'b' },
+          ids: { path: 'vectors/HE_01.ids.json', bytes: 100, sha256: 'b' },
           bloomHistogram: { RE: 20, UN: 30 },
           difficultyHistogram: { '1': 50 },
           questionTypeHistogram: { MC: 50 },
-          ascpSubtopics: ['Coagulation'],
+          topKeywords: [],
         },
       ],
     };
@@ -488,5 +499,89 @@ describe('FilterSidebar Explore/Search mode switcher and carousel', () => {
         bloomLevels: ['__NONE__'],
       }),
     );
+  });
+
+  it('keeps Question Bank expanded and collapses/disables Bloom, Difficulty, Question Type, and Marks in Explore mode until a topic is selected', () => {
+    const multiTypeManifest: ManifestData = {
+      ...manifest,
+      shards: [
+        {
+          ...manifest.shards[0],
+          questionTypeHistogram: { MC: 80, TF: 20 },
+        },
+      ],
+    };
+
+    render(<Harness customManifest={multiTypeManifest} />);
+
+    const getSectionButton = (title: string) => {
+      const heading = screen.getByRole('heading', { level: 2, name: title });
+      const button = heading.closest('button');
+      expect(button).toBeTruthy();
+      return button as HTMLButtonElement;
+    };
+
+    expect(getSectionButton('Certification')).toHaveAttribute('aria-expanded', 'true');
+    expect(getSectionButton('Certification')).not.toBeDisabled();
+    expect(getSectionButton('Question Bank')).toHaveAttribute('aria-expanded', 'true');
+    expect(getSectionButton('Question Bank')).not.toBeDisabled();
+
+    for (const title of ["Bloom's Taxonomy Level", 'Difficulty', 'Question Type', 'Marks']) {
+      const btn = getSectionButton(title);
+      expect(btn).toHaveAttribute('aria-expanded', 'false');
+      expect(btn).toBeDisabled();
+      expect(btn.closest('.rounded-xl')?.className).toContain('opacity-60');
+      expect(btn.parentElement!.querySelectorAll('button')).toHaveLength(1);
+    }
+
+    // Clicking a disabled header does not expand it
+    fireEvent.click(getSectionButton('Difficulty'));
+    expect(getSectionButton('Difficulty')).toHaveAttribute('aria-expanded', 'false');
+
+    // Select Chemistry in Question Bank -> auto-expands and enables the 4 facet cards
+    const chemCheckbox = screen.getByRole('checkbox', { name: 'Select Chemistry' });
+    fireEvent.click(chemCheckbox);
+
+    for (const title of ["Bloom's Taxonomy Level", 'Difficulty', 'Question Type', 'Marks']) {
+      const btn = getSectionButton(title);
+      expect(btn).toHaveAttribute('aria-expanded', 'true');
+      expect(btn).not.toBeDisabled();
+      expect(btn.closest('.rounded-xl')?.className).not.toContain('opacity-60');
+    }
+
+    // Deselect Chemistry -> auto-collapses and disables the 4 facet cards, keeping Question Bank expanded
+    fireEvent.click(chemCheckbox);
+
+    expect(getSectionButton('Certification')).toHaveAttribute('aria-expanded', 'true');
+    expect(getSectionButton('Certification')).not.toBeDisabled();
+    expect(getSectionButton('Question Bank')).toHaveAttribute('aria-expanded', 'true');
+    expect(getSectionButton('Question Bank')).not.toBeDisabled();
+    for (const title of ["Bloom's Taxonomy Level", 'Difficulty', 'Question Type', 'Marks']) {
+      const btn = getSectionButton(title);
+      expect(btn).toHaveAttribute('aria-expanded', 'false');
+      expect(btn).toBeDisabled();
+    }
+  });
+
+  it('shows the active mode prefix icon (BookOpen in Explore, Search in Search) in the Certification header', () => {
+    vi.useFakeTimers();
+    try {
+      render(<Harness />);
+
+      const exploreHeading = screen.getByRole('heading', { level: 2, name: 'Certification' });
+      expect(exploreHeading.querySelector('svg.lucide-book-open')).toBeInTheDocument();
+      expect(exploreHeading.querySelector('svg.lucide-search')).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('tab', { name: 'Search' }));
+      act(() => {
+        vi.advanceTimersByTime(400);
+      });
+
+      const searchHeading = screen.getByRole('heading', { level: 2, name: 'Certification' });
+      expect(searchHeading.querySelector('svg.lucide-search')).toBeInTheDocument();
+      expect(searchHeading.querySelector('svg.lucide-book-open')).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

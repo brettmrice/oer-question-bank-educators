@@ -6,6 +6,10 @@ on:
       - main
     paths-ignore:
       - "pipeline/**"
+      - "workers/**"
+      - "local.py"
+      - ".github/workflows/publish-data.yml"
+      - ".github/workflows/validate-prebuilt.yml"
       - "README.md"
   workflow_dispatch:
 
@@ -39,7 +43,7 @@ jobs:
 
       - name: Build static production bundle
         env:
-          VITE_DATA_BASE_URL: ${{ vars.VITE_DATA_BASE_URL || 'https://mls-oer-question-bank.github.io/mls-oer-data' }}
+          VITE_DATA_BASE_URL: ${{ vars.VITE_DATA_BASE_URL || 'https://data-educators.mlsascp.prof' }}
           VITE_GITHUB_REPO: ${{ vars.VITE_GITHUB_REPO || github.repository }}
           VITE_GITHUB_CLIENT_ID: ${{ vars.VITE_GITHUB_CLIENT_ID || '' }}
           VITE_OAUTH_RELAY_URL: ${{ vars.VITE_OAUTH_RELAY_URL || '' }}

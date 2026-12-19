@@ -9,10 +9,12 @@ import {
   CopyPlus,
   Download,
   ExternalLink,
+  FolderPlus,
   GitBranch,
   GraduationCap,
   HardDrive,
   KeyRound,
+  Layers,
   Link2,
   LogOut,
   Pencil,
@@ -20,13 +22,20 @@ import {
   Plus,
   RefreshCw,
   Share2,
+  Shuffle,
   Trash2,
   Upload,
 } from 'lucide-react';
 import { BlueprintBalanceMeter } from '@/components/BlueprintBalanceMeter';
 import { FormattedText } from '@/components/FormattedText';
 import { QuizExportButtons } from '@/components/QuizExportButtons';
+import {
+  ContainerDeleteMenu,
+  GroupSimilarVariantsPicker,
+  QuizMoveTargetMenu,
+} from '@/components/QuizStructureControls';
 import { GitHubIcon } from '@/components/ui/GitHubIcon';
+import { Select } from '@/components/ui/Select';
 import { Badge, Button, Drawer, Input, Separator, Skeleton } from '@/components/ui/primitives';
 import { getGitHubConfig } from '@/config/github';
 import type { QuizWorkspaceRecord, SemanticSearchHistoryRecord } from '@/lib/db';
@@ -43,6 +52,7 @@ import {
   startGitHubOAuthFlow,
   type GitHubSession,
 } from '@/lib/githubAuth';
+import type { LastLocalImportBatch } from '@/lib/localImport';
 import {
   buildPrebuiltCatalogIssueUrl,
   encodePrebuiltHashUrl,
@@ -50,19 +60,46 @@ import {
 } from '@/lib/prebuiltShare';
 import { detectEnemyPairs } from '@/lib/quizAnalytics';
 import {
+  addQuestionsToQuiz,
+  addQuizGroup,
+  addQuizSection,
   createQuiz,
   deleteQuiz,
+  deleteQuizGroup,
+  deleteQuizSection,
   duplicateQuiz,
+  DuplicateQuizNameError,
   exportWorkspaceBackupJson,
+  hasDuplicateQuizName,
   importWorkspaceBackupJson,
+  moveQuizGroup,
+  moveQuizQuestion,
+  moveQuizSection,
   removeQuestionFromQuiz,
   renameQuiz,
+  reorderQuizContainerItem,
   reorderQuizQuestion,
   setQuestionPoints,
   swapQuizQuestion,
+  updateQuizGroup,
+  updateQuizSection,
   type BackupStatus,
 } from '@/lib/quizStore';
-import { BLOOM_META, cn, DISCIPLINE_COLORS } from '@/lib/utils';
+import {
+  computeQuizNumbering,
+  formatQuizQuestionCount,
+  hasPoolBackedGroups,
+  hasQuizSectionsOrGroups,
+  listQuizGroups,
+  listQuizSections,
+  normalizeQuizStructure,
+  resolveGroupPoolSize,
+  type QuizContainerRef,
+  type QuizGroupNode,
+  type QuizSectionNode,
+  type QuizStructure,
+} from '@/lib/quizStructure';
+import { BLOOM_META, cn } from '@/lib/utils';
 import type { ManifestData, QuestionRecord } from '@/types/question';
 
 export interface QuizManagerDrawerProps {
@@ -78,10 +115,23 @@ export interface QuizManagerDrawerProps {
   onClose: () => void;
   onWorkspaceChanged: (nextActiveId?: string | null) => Promise<void>;
   onSelectActiveQuiz: (quizId: string) => Promise<void>;
-  onLaunchPractice: (title: string, questions: QuestionRecord[], subtitle?: string) => void;
+  onLaunchPractice: (
+    title: string,
+    questions: QuestionRecord[],
+    subtitle?: string,
+    options?: {
+      structure?: QuizStructure;
+      customPoints?: Record<string, number>;
+      isEducatorPreview?: boolean;
+    },
+  ) => void;
   onNotice: (msg: string) => void;
   linkedSemanticSearches?: SemanticSearchHistoryRecord[];
   onRestoreSemanticSearch?: (entryId: string) => void;
+  lastLocalImportBatch?: LastLocalImportBatch | null;
+  localGuestCount?: number;
+  onOpenLocalImportModal?: () => void;
+  onUndoLocalImport?: () => Promise<void> | void;
 }
 
 type ManagerTab = 'questions' | 'blueprint' | 'export' | 'share';
@@ -103,9 +153,14 @@ export function QuizManagerDrawer({
   onNotice,
   linkedSemanticSearches = [],
   onRestoreSemanticSearch,
+  lastLocalImportBatch = null,
+  localGuestCount = 0,
+  onOpenLocalImportModal,
+  onUndoLocalImport,
 }: QuizManagerDrawerProps): React.ReactElement {
   const [activeTab, setActiveTab] = useState<ManagerTab>('questions');
   const [newQuizName, setNewQuizName] = useState('');
+  const [createError, setCreateError] = useState<string | null>(null);
   const newQuizInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -118,6 +173,7 @@ export function QuizManagerDrawer({
   const [editingName, setEditingName] = useState(false);
   const [renameDraft, setRenameDraft] = useState('');
   const [descDraft, setDescDraft] = useState('');
+  const [renameError, setRenameError] = useState<string | null>(null);
 
   const [quizQuestions, setQuizQuestions] = useState<QuestionRecord[]>([]);
   const [questionsLoading, setQuestionsLoading] = useState(false);
@@ -126,6 +182,7 @@ export function QuizManagerDrawer({
   const [swapTargetId, setSwapTargetId] = useState<string | null>(null);
   const [swapCandidates, setSwapCandidates] = useState<QuestionRecord[]>([]);
   const [swapLoading, setSwapLoading] = useState(false);
+  const [variantsPickerGroupId, setVariantsPickerGroupId] = useState<string | null>(null);
 
   // Share as Pre-Built fields
   const [shareAuthor, setShareAuthor] = useState('');
@@ -137,6 +194,7 @@ export function QuizManagerDrawer({
   const [gistSyncBusy, setGistSyncBusy] = useState(false);
   const [showPatBox, setShowPatBox] = useState(false);
   const [patDraft, setPatDraft] = useState('');
+  const [sharedDevice, setSharedDevice] = useState(false);
   const [publishedPrebuiltGist, setPublishedPrebuiltGist] = useState<{
     gistId: string;
     htmlUrl: string;
@@ -159,8 +217,26 @@ export function QuizManagerDrawer({
       setDescDraft(activeQuiz.description);
     }
     setEditingName(false);
+    setRenameError(null);
     setSwapTargetId(null);
+    setVariantsPickerGroupId(null);
   }, [activeQuiz?.id]);
+
+  const isDuplicateNewQuizName = useMemo(
+    () => hasDuplicateQuizName(quizzes, newQuizName),
+    [quizzes, newQuizName],
+  );
+  const newQuizError = isDuplicateNewQuizName
+    ? 'A quiz with this name already exists.'
+    : createError;
+
+  const isDuplicateRename = useMemo(
+    () => (activeQuiz ? hasDuplicateQuizName(quizzes, renameDraft, activeQuiz.id) : false),
+    [quizzes, renameDraft, activeQuiz],
+  );
+  const activeRenameError = isDuplicateRename
+    ? 'A quiz with this name already exists.'
+    : renameError;
 
   useEffect(() => {
     let cancelled = false;
@@ -190,26 +266,114 @@ export function QuizManagerDrawer({
     };
   }, [open, manifest, activeQuiz?.id, activeQuiz?.questionIds]);
 
-  const enemyPairs = useMemo(() => detectEnemyPairs(quizQuestions), [quizQuestions]);
+  const enemyPairs = useMemo(
+    () => detectEnemyPairs(quizQuestions, activeQuiz?.structure),
+    [quizQuestions, activeQuiz?.structure],
+  );
   const activeQuestionIdSet = useMemo(
     () => new Set(activeQuiz?.questionIds ?? []),
     [activeQuiz?.questionIds],
   );
+  const activeStructure = useMemo(
+    () =>
+      activeQuiz
+        ? normalizeQuizStructure(activeQuiz.questionIds, activeQuiz.structure)
+        : null,
+    [activeQuiz],
+  );
+  const activeNumbering = useMemo(
+    () => (activeStructure ? computeQuizNumbering(activeStructure) : null),
+    [activeStructure],
+  );
+  const { hasSections: activeHasSections, hasGroups: activeHasGroups } =
+    hasQuizSectionsOrGroups(activeStructure);
+  const activeHasStructure = activeHasSections || activeHasGroups;
+  const activeSections = useMemo(
+    () => (activeStructure ? listQuizSections(activeStructure) : []),
+    [activeStructure],
+  );
+  const activeGroups = useMemo(
+    () => (activeStructure ? listQuizGroups(activeStructure) : []),
+    [activeStructure],
+  );
+  const quizQuestionsById = useMemo(
+    () => new Map(quizQuestions.map((q) => [q.id, q])),
+    [quizQuestions],
+  );
+  const [draftPoints, setDraftPoints] = useState<Record<string, string>>({});
+  const pointTimersRef = useRef<Map<string, number>>(new Map());
+
+  useEffect(() => {
+    setDraftPoints({});
+    const timers = pointTimersRef.current;
+    return () => {
+      for (const timerId of timers.values()) {
+        window.clearTimeout(timerId);
+      }
+      timers.clear();
+    };
+  }, [activeQuiz?.id]);
+
+  const schedulePointCommit = (
+    quizId: string,
+    questionId: string,
+    rawVal: string,
+    immediate = false,
+  ) => {
+    setDraftPoints((prev) => ({ ...prev, [questionId]: rawVal }));
+    const key = `${quizId}:${questionId}`;
+    const existingTimer = pointTimersRef.current.get(key);
+    if (existingTimer !== undefined) {
+      window.clearTimeout(existingTimer);
+      pointTimersRef.current.delete(key);
+    }
+    const commit = async () => {
+      await setQuestionPoints(quizId, questionId, Number(rawVal));
+      await onWorkspaceChanged(quizId);
+    };
+    if (immediate) {
+      void commit();
+      return;
+    }
+    const timerId = window.setTimeout(() => {
+      pointTimersRef.current.delete(key);
+      void commit();
+    }, 250);
+    pointTimersRef.current.set(key, timerId);
+  };
 
   const handleCreateQuiz = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = newQuizName.trim();
-    if (!trimmed) return;
-    const created = await createQuiz(trimmed, '', { activate: true });
-    setNewQuizName('');
-    await onWorkspaceChanged(created.id);
+    if (!trimmed || isDuplicateNewQuizName) return;
+    setCreateError(null);
+    try {
+      const created = await createQuiz(trimmed, '', { activate: true });
+      setNewQuizName('');
+      await onWorkspaceChanged(created.id);
+    } catch (err) {
+      if (err instanceof DuplicateQuizNameError) {
+        setCreateError(err.message);
+        return;
+      }
+      throw err;
+    }
   };
 
   const handleSaveRename = async () => {
-    if (!activeQuiz || !renameDraft.trim()) return;
-    await renameQuiz(activeQuiz.id, renameDraft, descDraft);
-    setEditingName(false);
-    await onWorkspaceChanged(activeQuiz.id);
+    if (!activeQuiz || !renameDraft.trim() || isDuplicateRename) return;
+    setRenameError(null);
+    try {
+      await renameQuiz(activeQuiz.id, renameDraft, descDraft);
+      setEditingName(false);
+      await onWorkspaceChanged(activeQuiz.id);
+    } catch (err) {
+      if (err instanceof DuplicateQuizNameError) {
+        setRenameError(err.message);
+        return;
+      }
+      throw err;
+    }
   };
 
   const handleDuplicate = async () => {
@@ -281,7 +445,7 @@ export function QuizManagerDrawer({
   };
 
   const sharePayload: PrebuiltSharePayload | null = useMemo(() => {
-    if (!activeQuiz || activeQuiz.questionIds.length === 0) return null;
+    if (!activeQuiz || (activeQuiz.questionIds.length === 0 && !hasPoolBackedGroups(activeQuiz.structure))) return null;
     const parsedTags = shareTags
       .split(',')
       .map((t) => t.trim())
@@ -294,6 +458,7 @@ export function QuizManagerDrawer({
       tags: parsedTags.length > 0 ? parsedTags : activeQuiz.tags ?? ['educator-shared'],
       questionIds: activeQuiz.questionIds,
       customPoints: activeQuiz.customPoints,
+      ...(activeQuiz.structure ? { structure: activeQuiz.structure } : {}),
       license: 'CC0-1.0',
     };
   }, [activeQuiz, shareAuthor, shareInstitution, shareTags]);
@@ -344,7 +509,7 @@ export function QuizManagerDrawer({
     e.preventDefault();
     setGistSyncBusy(true);
     try {
-      const session = await signInWithPersonalToken(patDraft);
+      const session = await signInWithPersonalToken(patDraft, { sharedDevice });
       onGitHubSessionChange(session);
       setPatDraft('');
       setShowPatBox(false);
@@ -489,6 +654,26 @@ export function QuizManagerDrawer({
                       <RefreshCw className="h-3 w-3" />
                       Restore Gist
                     </Button>
+                    {localGuestCount > 0 && onOpenLocalImportModal && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={onOpenLocalImportModal}
+                        className="bg-[var(--bg-surface)] h-7 text-xs"
+                      >
+                        Review local data ({localGuestCount})
+                      </Button>
+                    )}
+                    {lastLocalImportBatch && onUndoLocalImport && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => void onUndoLocalImport()}
+                        className="bg-[var(--bg-surface)] h-7 text-xs text-amber-700 border-amber-300 dark:text-amber-300 dark:border-amber-800"
+                      >
+                        Undo last local import
+                      </Button>
+                    )}
                     <Button
                       variant="ghost"
                       size="sm"
@@ -510,7 +695,7 @@ export function QuizManagerDrawer({
                         size="sm"
                         onClick={() => {
                           try {
-                            startGitHubOAuthFlow();
+                            startGitHubOAuthFlow({ sharedDevice });
                           } catch (err) {
                             onNotice(err instanceof Error ? err.message : String(err));
                           }
@@ -545,6 +730,18 @@ export function QuizManagerDrawer({
               </div>
             </div>
 
+            {!githubSession && (
+              <label className="flex items-center gap-2 text-[11px] text-[var(--text-primary)] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={sharedDevice}
+                  onChange={(e) => setSharedDevice(e.target.checked)}
+                  className="h-3.5 w-3.5 accent-indigo-600"
+                />
+                <span>Shared / public computer (session-only login &amp; clear cached data on disconnect)</span>
+              </label>
+            )}
+
             {showPatBox && !githubSession && (
               <form onSubmit={handleConnectPat} className="flex flex-wrap gap-2">
                 <Input
@@ -569,16 +766,33 @@ export function QuizManagerDrawer({
             <Input
               ref={newQuizInputRef}
               aria-label="New quiz name"
+              aria-invalid={Boolean(newQuizError)}
+              aria-describedby={newQuizError ? 'drawer-new-quiz-error' : undefined}
               value={newQuizName}
-              onChange={(e) => setNewQuizName(e.target.value)}
+              onChange={(e) => {
+                setNewQuizName(e.target.value);
+                if (createError) setCreateError(null);
+              }}
               placeholder="Create a new quiz (e.g., Fall 2026 Hematology Midterm)..."
-              className="flex-1 min-w-[220px]"
+              className={cn(
+                'flex-1 min-w-[220px]',
+                newQuizError && 'border-rose-400 focus-visible:ring-rose-500',
+              )}
             />
-            <Button type="submit" variant="primary" disabled={!newQuizName.trim()}>
+            <Button
+              type="submit"
+              variant="primary"
+              disabled={!newQuizName.trim() || isDuplicateNewQuizName}
+            >
               <Plus className="h-4 w-4" />
               Create Quiz
             </Button>
           </form>
+          {newQuizError && (
+            <p id="drawer-new-quiz-error" role="alert" className="text-xs text-rose-600">
+              {newQuizError}
+            </p>
+          )}
 
           {quizzes.length > 0 && activeQuiz && (
             <div className="pt-3 border-t border-[var(--border-color)] space-y-3">
@@ -590,25 +804,31 @@ export function QuizManagerDrawer({
                   >
                     Active Quiz:
                   </label>
-                  <select
+                  <Select
                     id="active-quiz-select"
                     value={activeQuiz.id}
-                    onChange={(e) => onSelectActiveQuiz(e.target.value)}
-                    className="h-8 flex-1 rounded-md border border-[var(--border-color)] bg-[var(--bg-surface)] px-2.5 text-xs font-semibold text-[var(--text-primary)]"
-                  >
-                    {quizzes.map((q) => (
-                      <option key={q.id} value={q.id}>
-                        {q.name} ({q.questionIds.length} Qs)
-                      </option>
-                    ))}
-                  </select>
+                    onChange={onSelectActiveQuiz}
+                    className="flex-1 min-w-0"
+                    triggerClassName="w-full font-semibold"
+                    options={quizzes.map((q) => ({
+                      value: q.id,
+                      label: `${q.name} (${formatQuizQuestionCount(q)})`,
+                    }))}
+                  />
                 </div>
 
                 <div className="flex items-center gap-1">
                   <Button
                     variant="ghost"
                     size="sm"
-                    onClick={() => setEditingName((prev) => !prev)}
+                    onClick={() => {
+                      setRenameError(null);
+                      if (activeQuiz) {
+                        setRenameDraft(activeQuiz.name);
+                        setDescDraft(activeQuiz.description);
+                      }
+                      setEditingName((prev) => !prev);
+                    }}
                   >
                     <Pencil className="h-3.5 w-3.5" />
                     Rename
@@ -633,10 +853,23 @@ export function QuizManagerDrawer({
                 <div className="rounded-lg border border-[var(--border-color)] bg-[var(--bg-primary)] p-3 space-y-2">
                   <Input
                     aria-label="Edit quiz title"
+                    aria-invalid={Boolean(activeRenameError)}
+                    aria-describedby={activeRenameError ? 'drawer-rename-quiz-error' : undefined}
                     value={renameDraft}
-                    onChange={(e) => setRenameDraft(e.target.value)}
+                    onChange={(e) => {
+                      setRenameDraft(e.target.value);
+                      if (renameError) setRenameError(null);
+                    }}
                     placeholder="Quiz title"
+                    className={cn(
+                      activeRenameError && 'border-rose-400 focus-visible:ring-rose-500',
+                    )}
                   />
+                  {activeRenameError && (
+                    <p id="drawer-rename-quiz-error" role="alert" className="text-xs text-rose-600">
+                      {activeRenameError}
+                    </p>
+                  )}
                   <Input
                     aria-label="Edit quiz description"
                     value={descDraft}
@@ -644,10 +877,22 @@ export function QuizManagerDrawer({
                     placeholder="Optional course / assessment description..."
                   />
                   <div className="flex justify-end gap-2">
-                    <Button variant="ghost" size="sm" onClick={() => setEditingName(false)}>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => {
+                        setEditingName(false);
+                        setRenameError(null);
+                      }}
+                    >
                       Cancel
                     </Button>
-                    <Button variant="primary" size="sm" onClick={handleSaveRename}>
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      disabled={!renameDraft.trim() || isDuplicateRename}
+                      onClick={handleSaveRename}
+                    >
                       Save Details
                     </Button>
                   </div>
@@ -715,7 +960,7 @@ export function QuizManagerDrawer({
             <div className="flex flex-wrap gap-1.5 border-b border-[var(--border-color)] pb-2">
               {(
                 [
-                  ['questions', `Questions (${activeQuiz.questionIds.length})`],
+                  ['questions', `Questions (${formatQuizQuestionCount(activeQuiz)})`],
                   ['blueprint', 'Blueprint'],
                   ['export', 'Export'],
                   ['share', 'Share as Pre-Built'],
@@ -739,6 +984,41 @@ export function QuizManagerDrawer({
 
             {activeTab === 'questions' && (
               <div className="space-y-3">
+                {/* Structure Toolbar */}
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)]/50 px-3 py-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-7 gap-1 px-2.5 text-xs"
+                      onClick={async () => {
+                        await addQuizSection(activeQuiz.id);
+                        await onWorkspaceChanged(activeQuiz.id);
+                      }}
+                    >
+                      <FolderPlus className="h-3.5 w-3.5 text-indigo-600" />
+                      + Section
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-7 gap-1 px-2.5 text-xs"
+                      onClick={async () => {
+                        await addQuizGroup(activeQuiz.id, { sectionId: null });
+                        await onWorkspaceChanged(activeQuiz.id);
+                      }}
+                    >
+                      <Layers className="h-3.5 w-3.5 text-indigo-600" />
+                      + Group
+                    </Button>
+                  </div>
+                  <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+                    {formatQuizQuestionCount(activeQuiz)}
+                  </span>
+                </div>
+
                 {/* Enemy Question Warnings */}
                 {enemyPairs.length > 0 && (
                   <div className="rounded-xl border border-amber-300 bg-amber-50/80 p-3.5 space-y-2">
@@ -793,10 +1073,638 @@ export function QuizManagerDrawer({
                     <Skeleton className="h-16 w-full" />
                     <Skeleton className="h-16 w-full" />
                   </div>
-                ) : quizQuestions.length === 0 ? (
+                ) : quizQuestions.length === 0 && !activeHasStructure ? (
                   <div className="rounded-xl border border-dashed border-[var(--border-color)] p-8 text-center text-xs text-[var(--text-secondary)]">
                     This quiz has no questions yet. Click{' '}
                     <strong>+ Add to Quiz</strong> on any question card in the Explorer.
+                  </div>
+                ) : activeHasStructure && activeStructure ? (
+                  <div className="space-y-3">
+                    {(() => {
+                      const renderDrawerQuestionRow = (
+                        q: QuestionRecord,
+                        ctx: {
+                          sectionId: string | null;
+                          groupId: string | null;
+                          containerIndex: number;
+                          containerTotal: number;
+                          groupPoints?: number;
+                        },
+                      ) => {
+                        const bloom = BLOOM_META[q.bloomLevel];
+                        const pts = ctx.groupPoints ?? activeQuiz.customPoints[q.id] ?? 1;
+                        const isSwapOpen = swapTargetId === q.id;
+                        const slotLabel =
+                          activeNumbering?.byQuestionId[q.id]?.label ??
+                          String(ctx.containerIndex + 1);
+                        const containerRef: QuizContainerRef = ctx.groupId
+                          ? { type: 'group', groupId: ctx.groupId }
+                          : ctx.sectionId
+                            ? { type: 'section', sectionId: ctx.sectionId }
+                            : { type: 'root' };
+
+                        return (
+                          <div
+                            key={q.id}
+                            className={cn(
+                              'rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-3.5 space-y-2.5',
+                              !isSwapOpen && 'cv-auto-card',
+                            )}
+                          >
+                            <div className="flex flex-wrap items-start justify-between gap-2">
+                              <div className="space-y-1 min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="font-mono text-xs font-bold text-[var(--text-secondary)]">
+                                    #{slotLabel}
+                                  </span>
+                                  <span className="text-[11px] font-medium text-[var(--text-primary)]">
+                                    {q.disciplineCode}
+                                  </span>
+                                  <span aria-hidden="true" className="text-[10px] text-[var(--text-secondary)]/50">
+                                    |
+                                  </span>
+                                  <span className="font-mono text-[11px] text-[var(--text-secondary)]">
+                                    {q.displayId}
+                                  </span>
+                                  {bloom && (
+                                    <>
+                                      <span aria-hidden="true" className="text-[10px] text-[var(--text-secondary)]/50">
+                                        |
+                                      </span>
+                                      <span title={bloom.label} className="text-[11px] font-medium text-[var(--text-primary)]">
+                                        {bloom.short}
+                                      </span>
+                                    </>
+                                  )}
+                                  <span aria-hidden="true" className="text-[10px] text-[var(--text-secondary)]/50">
+                                    |
+                                  </span>
+                                  <span className="text-[11px] font-medium text-[var(--text-primary)] tabular-nums">
+                                    Diff {q.difficulty}
+                                  </span>
+                                </div>
+                                <p className="text-xs font-medium text-[var(--text-primary)] line-clamp-2">
+                                  <FormattedText text={q.questionText} />
+                                </p>
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-1 shrink-0">
+                                {ctx.groupId ? (
+                                  <Badge variant="outline" className="text-[10px] mr-1 tabular-nums">
+                                    {pts} pt{pts === 1 ? '' : 's'} (group)
+                                  </Badge>
+                                ) : (
+                                  <label className="flex items-center gap-1 text-[11px] text-[var(--text-secondary)] mr-1">
+                                    Pts
+                                    <input
+                                      type="number"
+                                      min={0.5}
+                                      step={0.5}
+                                      value={draftPoints[q.id] ?? String(pts)}
+                                      aria-label={`Points for ${q.displayId}`}
+                                      onChange={(e) => {
+                                        schedulePointCommit(activeQuiz.id, q.id, e.target.value, false);
+                                      }}
+                                      onBlur={(e) => {
+                                        if (draftPoints[q.id] !== undefined) {
+                                          schedulePointCommit(activeQuiz.id, q.id, e.target.value, true);
+                                        }
+                                      }}
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter') {
+                                          schedulePointCommit(
+                                            activeQuiz.id,
+                                            q.id,
+                                            e.currentTarget.value,
+                                            true,
+                                          );
+                                        }
+                                      }}
+                                      className="h-7 w-14 rounded border border-[var(--border-color)] px-1.5 text-xs text-[var(--text-primary)]"
+                                    />
+                                  </label>
+                                )}
+                                <QuizMoveTargetMenu
+                                  kind="question"
+                                  sections={activeSections}
+                                  groups={activeGroups}
+                                  currentSectionId={ctx.sectionId}
+                                  currentGroupId={ctx.groupId}
+                                  ariaLabel={`Move ${q.displayId}`}
+                                  isAtQuizTop={
+                                    ctx.sectionId === null &&
+                                    ctx.groupId === null &&
+                                    ctx.containerIndex <= 0
+                                  }
+                                  isAtQuizBottom={
+                                    ctx.sectionId === null &&
+                                    ctx.groupId === null &&
+                                    ctx.containerIndex >= ctx.containerTotal - 1
+                                  }
+                                  onMoveToTop={async () => {
+                                    await moveQuizQuestion(activeQuiz.id, q.id, {
+                                      sectionId: null,
+                                      groupId: null,
+                                      index: 0,
+                                    });
+                                    await onWorkspaceChanged(activeQuiz.id);
+                                  }}
+                                  onMoveToBottom={async () => {
+                                    await moveQuizQuestion(activeQuiz.id, q.id, {
+                                      sectionId: null,
+                                      groupId: null,
+                                    });
+                                    await onWorkspaceChanged(activeQuiz.id);
+                                  }}
+                                  onMoveToTarget={async (target) => {
+                                    await moveQuizQuestion(activeQuiz.id, q.id, target);
+                                    await onWorkspaceChanged(activeQuiz.id);
+                                  }}
+                                />
+                                <Button
+                                  variant="ghost"
+                                  size="icon"
+                                  disabled={ctx.containerIndex === 0}
+                                  aria-label={`Move ${q.displayId} up`}
+                                  onClick={async () => {
+                                    await reorderQuizContainerItem(
+                                      activeQuiz.id,
+                                      containerRef,
+                                      ctx.containerIndex,
+                                      ctx.containerIndex - 1,
+                                    );
+                                    await onWorkspaceChanged(activeQuiz.id);
+                                  }}
+                                >
+                                  <ArrowUp className="h-3.5 w-3.5" />
+                                </Button>
+                                <Button
+                                  variant="ghost"
+                                  size="icon"
+                                  disabled={ctx.containerIndex >= ctx.containerTotal - 1}
+                                  aria-label={`Move ${q.displayId} down`}
+                                  onClick={async () => {
+                                    await reorderQuizContainerItem(
+                                      activeQuiz.id,
+                                      containerRef,
+                                      ctx.containerIndex,
+                                      ctx.containerIndex + 1,
+                                    );
+                                    await onWorkspaceChanged(activeQuiz.id);
+                                  }}
+                                >
+                                  <ArrowDown className="h-3.5 w-3.5" />
+                                </Button>
+                                {q.similarIds.length > 0 && (
+                                  <Button
+                                    variant={isSwapOpen ? 'primary' : 'outline'}
+                                    size="sm"
+                                    className="h-7 px-2 text-[11px]"
+                                    onClick={() => openSwapPicker(q)}
+                                  >
+                                    <RefreshCw className="h-3 w-3" />
+                                    Swap Variant
+                                  </Button>
+                                )}
+                                <Button
+                                  variant="ghost"
+                                  size="icon"
+                                  aria-label={`Remove ${q.displayId}`}
+                                  onClick={async () => {
+                                    await removeQuestionFromQuiz(activeQuiz.id, q.id);
+                                    await onWorkspaceChanged(activeQuiz.id);
+                                  }}
+                                  className="text-rose-600 hover:bg-rose-50"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </Button>
+                              </div>
+                            </div>
+
+                            {isSwapOpen && (
+                              <div className="rounded-lg border border-indigo-200 bg-indigo-50/60 p-3 space-y-2">
+                                <div className="flex items-center justify-between text-xs font-semibold text-indigo-950">
+                                  <span>Choose a similar variant to swap in-place:</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => setSwapTargetId(null)}
+                                    className="text-[11px] text-indigo-700 hover:underline cursor-pointer"
+                                  >
+                                    Close
+                                  </button>
+                                </div>
+                                {swapLoading ? (
+                                  <Skeleton className="h-12 w-full" />
+                                ) : swapCandidates.length === 0 ? (
+                                  <p className="text-xs text-[var(--text-secondary)]">
+                                    No sibling variants found.
+                                  </p>
+                                ) : (
+                                  <div className="space-y-1.5">
+                                    {swapCandidates.map((cand) => {
+                                      const alreadyInQuiz = activeQuestionIdSet.has(cand.id);
+                                      return (
+                                        <div
+                                          key={cand.id}
+                                          className="flex items-center justify-between gap-2 rounded border border-indigo-200 bg-[var(--bg-surface)] px-2.5 py-2 text-xs"
+                                        >
+                                          <div className="min-w-0">
+                                            <span className="font-mono font-semibold text-[var(--text-primary)] mr-1.5">
+                                              {cand.displayId}
+                                            </span>
+                                            <span className="text-[var(--text-primary)] line-clamp-1">
+                                              <FormattedText text={cand.questionText} />
+                                            </span>
+                                          </div>
+                                          <Button
+                                            variant="outline"
+                                            size="sm"
+                                            disabled={alreadyInQuiz}
+                                            onClick={() => handleSwap(q.id, cand.id)}
+                                            className="h-6 px-2 text-[11px] shrink-0"
+                                          >
+                                            {alreadyInQuiz ? 'Already in quiz' : 'Use Variant'}
+                                          </Button>
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      };
+
+                      const renderDrawerGroup = (
+                        group: QuizGroupNode,
+                        sectionId: string | null,
+                        containerIndex: number,
+                        containerTotal: number,
+                      ) => {
+                        const slotLabel = activeNumbering?.byGroupId[group.id]?.slotLabel ?? '—';
+                        const resolved = group.questionIds
+                          .map((id) => quizQuestionsById.get(id))
+                          .filter((q): q is QuestionRecord => Boolean(q));
+                        const pickerOpen = variantsPickerGroupId === group.id;
+                        const parentRef: QuizContainerRef = sectionId
+                          ? { type: 'section', sectionId }
+                          : { type: 'root' };
+
+                        return (
+                          <div
+                            key={group.id}
+                            className="rounded-xl border border-indigo-200 dark:border-indigo-800/70 bg-indigo-50/30 dark:bg-indigo-950/20 p-3 space-y-2.5"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                                <Badge variant="accent" className="font-mono text-[10px] shrink-0">
+                                  #{slotLabel}
+                                </Badge>
+                                <Input
+                                  aria-label={`Group title for #${slotLabel}`}
+                                  defaultValue={group.title ?? ''}
+                                  placeholder="Random Group title (optional)..."
+                                  onBlur={async (e) => {
+                                    const next = e.target.value.trim();
+                                    if (next !== (group.title ?? '')) {
+                                      await updateQuizGroup(activeQuiz.id, group.id, { title: next });
+                                      await onWorkspaceChanged(activeQuiz.id);
+                                    }
+                                  }}
+                                  className="h-7 min-w-[140px] flex-1 text-xs font-semibold bg-[var(--bg-surface)]"
+                                />
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                                <label className="inline-flex items-center gap-1 rounded border border-[var(--border-color)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px]">
+                                  <span>Pick</span>
+                                  <input
+                                    type="number"
+                                    min={1}
+                                    value={group.pickCount}
+                                    aria-label={`Drawer pick count for ${group.title || `#${slotLabel}`}`}
+                                    onChange={async (e) => {
+                                      const val = Math.max(1, Math.floor(Number(e.target.value) || 1));
+                                      await updateQuizGroup(activeQuiz.id, group.id, { pickCount: val });
+                                      await onWorkspaceChanged(activeQuiz.id);
+                                    }}
+                                    className="w-10 bg-transparent text-center font-mono font-semibold"
+                                  />
+                                  <span>of {resolveGroupPoolSize(group, manifest).toLocaleString()}</span>
+                                </label>
+                                <label className="inline-flex items-center gap-1 rounded border border-[var(--border-color)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px]">
+                                  <span>Pts</span>
+                                  <input
+                                    type="number"
+                                    min={0.5}
+                                    step={0.5}
+                                    value={group.points ?? 1}
+                                    aria-label={`Drawer points for ${group.title || `#${slotLabel}`}`}
+                                    onChange={async (e) => {
+                                      const val = Number(e.target.value);
+                                      if (Number.isFinite(val) && val > 0) {
+                                        await updateQuizGroup(activeQuiz.id, group.id, { points: val });
+                                        await onWorkspaceChanged(activeQuiz.id);
+                                      }
+                                    }}
+                                    className="w-11 bg-transparent text-center font-mono font-semibold"
+                                  />
+                                </label>
+                                <Button
+                                  type="button"
+                                  variant={pickerOpen ? 'secondary' : 'outline'}
+                                  size="sm"
+                                  onClick={() =>
+                                    setVariantsPickerGroupId((prev) =>
+                                      prev === group.id ? null : group.id,
+                                    )
+                                  }
+                                  className="h-7 gap-1 px-2 text-xs"
+                                >
+                                  <GitBranch className="h-3 w-3 text-indigo-600" />
+                                  + Similar
+                                </Button>
+                                <QuizMoveTargetMenu
+                                  kind="group"
+                                  sections={activeSections}
+                                  currentSectionId={sectionId}
+                                  ariaLabel={`Move group #${slotLabel}`}
+                                  isAtQuizTop={sectionId === null && containerIndex <= 0}
+                                  isAtQuizBottom={
+                                    sectionId === null && containerIndex >= containerTotal - 1
+                                  }
+                                  onMoveToTop={async () => {
+                                    await moveQuizGroup(activeQuiz.id, group.id, null, 0);
+                                    await onWorkspaceChanged(activeQuiz.id);
+                                  }}
+                                  onMoveToBottom={async () => {
+                                    await moveQuizGroup(activeQuiz.id, group.id, null);
+                                    await onWorkspaceChanged(activeQuiz.id);
+                                  }}
+                                  onMoveToTarget={async (target) => {
+                                    await moveQuizGroup(
+                                      activeQuiz.id,
+                                      group.id,
+                                      target.sectionId,
+                                      target.index,
+                                    );
+                                    await onWorkspaceChanged(activeQuiz.id);
+                                  }}
+                                />
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon"
+                                  disabled={containerIndex === 0}
+                                  aria-label={`Move group #${slotLabel} up`}
+                                  onClick={async () => {
+                                    await reorderQuizContainerItem(
+                                      activeQuiz.id,
+                                      parentRef,
+                                      containerIndex,
+                                      containerIndex - 1,
+                                    );
+                                    await onWorkspaceChanged(activeQuiz.id);
+                                  }}
+                                >
+                                  <ArrowUp className="h-3.5 w-3.5" />
+                                </Button>
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon"
+                                  disabled={containerIndex >= containerTotal - 1}
+                                  aria-label={`Move group #${slotLabel} down`}
+                                  onClick={async () => {
+                                    await reorderQuizContainerItem(
+                                      activeQuiz.id,
+                                      parentRef,
+                                      containerIndex,
+                                      containerIndex + 1,
+                                    );
+                                    await onWorkspaceChanged(activeQuiz.id);
+                                  }}
+                                >
+                                  <ArrowDown className="h-3.5 w-3.5" />
+                                </Button>
+                                <ContainerDeleteMenu
+                                  kind="group"
+                                  itemCount={resolveGroupPoolSize(group, manifest)}
+                                  onDeleteKeepItems={async () => {
+                                    await deleteQuizGroup(activeQuiz.id, group.id, 'keep_items');
+                                    await onWorkspaceChanged(activeQuiz.id);
+                                  }}
+                                  onDeleteWithItems={async () => {
+                                    await deleteQuizGroup(activeQuiz.id, group.id, 'delete_items');
+                                    await onWorkspaceChanged(activeQuiz.id);
+                                  }}
+                                />
+                              </div>
+                            </div>
+
+                            {pickerOpen && (
+                              <GroupSimilarVariantsPicker
+                                manifest={manifest}
+                                groupId={group.id}
+                                groupQuestions={resolved}
+                                quizQuestionIds={activeQuiz.questionIds}
+                                open={pickerOpen}
+                                onClose={() => setVariantsPickerGroupId(null)}
+                                onAddVariantsToGroup={async (gid, ids) => {
+                                  await addQuestionsToQuiz(activeQuiz.id, ids, { groupId: gid });
+                                  await onWorkspaceChanged(activeQuiz.id);
+                                }}
+                              />
+                            )}
+
+                            {resolved.length === 0 ? (
+                              <p className="rounded-lg border border-dashed border-indigo-300 px-3 py-4 text-center text-xs text-[var(--text-secondary)]">
+                                Empty group — use Move on any question or + Similar above.
+                              </p>
+                            ) : (
+                              <div className="space-y-2 pl-2 border-l-2 border-indigo-300/80">
+                                {resolved.map((q, gIdx) =>
+                                  renderDrawerQuestionRow(q, {
+                                    sectionId,
+                                    groupId: group.id,
+                                    containerIndex: gIdx,
+                                    containerTotal: resolved.length,
+                                    groupPoints: group.points ?? 1,
+                                  }),
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      };
+
+                      const renderDrawerSection = (
+                        section: QuizSectionNode,
+                        rootIdx: number,
+                        rootTotal: number,
+                      ) => {
+                        const secNum = activeNumbering?.bySectionId[section.id];
+                        return (
+                          <div
+                            key={section.id}
+                            className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)]/40 p-3.5 space-y-2.5"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex min-w-0 flex-1 items-center gap-2">
+                                <Input
+                                  aria-label={`Section title: ${section.title}`}
+                                  defaultValue={section.title}
+                                  onBlur={async (e) => {
+                                    const next = e.target.value.trim();
+                                    if (next && next !== section.title) {
+                                      await updateQuizSection(activeQuiz.id, section.id, { title: next });
+                                      await onWorkspaceChanged(activeQuiz.id);
+                                    }
+                                  }}
+                                  className="h-7 min-w-[140px] flex-1 text-xs font-semibold bg-[var(--bg-surface)]"
+                                />
+                                <Badge variant="outline" className="text-[10px] shrink-0 tabular-nums">
+                                  {secNum?.poolCount ?? 0} Qs
+                                </Badge>
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-1 shrink-0">
+                                <Button
+                                  type="button"
+                                  variant={section.shuffle ? 'secondary' : 'outline'}
+                                  size="sm"
+                                  aria-pressed={Boolean(section.shuffle)}
+                                  onClick={async () => {
+                                    await updateQuizSection(activeQuiz.id, section.id, {
+                                      shuffle: !section.shuffle,
+                                    });
+                                    await onWorkspaceChanged(activeQuiz.id);
+                                  }}
+                                  className="h-7 gap-1 px-2 text-xs"
+                                >
+                                  <Shuffle className="h-3 w-3" />
+                                  Shuffle
+                                </Button>
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={async () => {
+                                    await addQuizGroup(activeQuiz.id, { sectionId: section.id });
+                                    await onWorkspaceChanged(activeQuiz.id);
+                                  }}
+                                  className="h-7 gap-1 px-2 text-xs"
+                                >
+                                  <Layers className="h-3 w-3 text-indigo-600" />
+                                  + Group
+                                </Button>
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon"
+                                  disabled={rootIdx === 0}
+                                  aria-label={`Move section ${section.title} up`}
+                                  onClick={async () => {
+                                    await moveQuizSection(activeQuiz.id, section.id, rootIdx - 1);
+                                    await onWorkspaceChanged(activeQuiz.id);
+                                  }}
+                                >
+                                  <ArrowUp className="h-3.5 w-3.5" />
+                                </Button>
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon"
+                                  disabled={rootIdx >= rootTotal - 1}
+                                  aria-label={`Move section ${section.title} down`}
+                                  onClick={async () => {
+                                    await moveQuizSection(activeQuiz.id, section.id, rootIdx + 1);
+                                    await onWorkspaceChanged(activeQuiz.id);
+                                  }}
+                                >
+                                  <ArrowDown className="h-3.5 w-3.5" />
+                                </Button>
+                                <ContainerDeleteMenu
+                                  kind="section"
+                                  itemCount={secNum?.poolCount ?? 0}
+                                  onDeleteKeepItems={async () => {
+                                    await deleteQuizSection(activeQuiz.id, section.id, 'keep_items');
+                                    await onWorkspaceChanged(activeQuiz.id);
+                                  }}
+                                  onDeleteWithItems={async () => {
+                                    await deleteQuizSection(activeQuiz.id, section.id, 'delete_items');
+                                    await onWorkspaceChanged(activeQuiz.id);
+                                  }}
+                                />
+                              </div>
+                            </div>
+
+                            <Input
+                              aria-label={`Instructions for ${section.title}`}
+                              defaultValue={section.description ?? ''}
+                              placeholder="Optional section instructions..."
+                              onBlur={async (e) => {
+                                const next = e.target.value.trim();
+                                if (next !== (section.description ?? '')) {
+                                  await updateQuizSection(activeQuiz.id, section.id, {
+                                    description: next,
+                                  });
+                                  await onWorkspaceChanged(activeQuiz.id);
+                                }
+                              }}
+                              className="h-7 text-xs bg-[var(--bg-surface)]"
+                            />
+
+                            {section.items.length === 0 ? (
+                              <p className="rounded-lg border border-dashed border-[var(--border-color)] px-3 py-4 text-center text-xs text-[var(--text-secondary)]">
+                                Empty section — use Move on any question or + Group above.
+                              </p>
+                            ) : (
+                              <div className="space-y-2.5">
+                                {section.items.map((child, cIdx) => {
+                                  if (child.type === 'group') {
+                                    return renderDrawerGroup(
+                                      child,
+                                      section.id,
+                                      cIdx,
+                                      section.items.length,
+                                    );
+                                  }
+                                  const q = quizQuestionsById.get(child.questionId);
+                                  return q
+                                    ? renderDrawerQuestionRow(q, {
+                                        sectionId: section.id,
+                                        groupId: null,
+                                        containerIndex: cIdx,
+                                        containerTotal: section.items.length,
+                                      })
+                                    : null;
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      };
+
+                      return activeStructure.items.map((item, rootIdx) => {
+                        if (item.type === 'section') {
+                          return renderDrawerSection(item, rootIdx, activeStructure.items.length);
+                        }
+                        if (item.type === 'group') {
+                          return renderDrawerGroup(item, null, rootIdx, activeStructure.items.length);
+                        }
+                        const q = quizQuestionsById.get(item.questionId);
+                        return q
+                          ? renderDrawerQuestionRow(q, {
+                              sectionId: null,
+                              groupId: null,
+                              containerIndex: rootIdx,
+                              containerTotal: activeStructure.items.length,
+                            })
+                          : null;
+                      });
+                    })()}
                   </div>
                 ) : (
                   <div className="space-y-2.5">
@@ -808,7 +1716,10 @@ export function QuizManagerDrawer({
                       return (
                         <div
                           key={q.id}
-                          className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-3.5 space-y-2.5"
+                          className={cn(
+                            'rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-3.5 space-y-2.5',
+                            !isSwapOpen && 'cv-auto-card',
+                          )}
                         >
                           <div className="flex flex-wrap items-start justify-between gap-2">
                             <div className="space-y-1 min-w-0 flex-1">
@@ -816,25 +1727,43 @@ export function QuizManagerDrawer({
                                 <span className="font-mono text-xs font-bold text-[var(--text-secondary)]">
                                   #{idx + 1}
                                 </span>
-                                <Badge
-                                  className={cn(
-                                    'text-[10px] font-bold',
-                                    DISCIPLINE_COLORS[q.disciplineCode],
-                                  )}
-                                >
+                                <span className="text-[11px] font-medium text-[var(--text-primary)]">
                                   {q.disciplineCode}
-                                </Badge>
-                                <Badge variant="outline" className="font-mono text-[10px]">
+                                </span>
+                                <span
+                                  aria-hidden="true"
+                                  className="text-[10px] text-[var(--text-secondary)]/50"
+                                >
+                                  |
+                                </span>
+                                <span className="font-mono text-[11px] text-[var(--text-secondary)]">
                                   {q.displayId}
-                                </Badge>
+                                </span>
                                 {bloom && (
-                                  <Badge className={cn('text-[10px]', bloom.className)}>
-                                    {bloom.short}
-                                  </Badge>
+                                  <>
+                                    <span
+                                      aria-hidden="true"
+                                      className="text-[10px] text-[var(--text-secondary)]/50"
+                                    >
+                                      |
+                                    </span>
+                                    <span
+                                      title={bloom.label}
+                                      className="text-[11px] font-medium text-[var(--text-primary)]"
+                                    >
+                                      {bloom.short}
+                                    </span>
+                                  </>
                                 )}
-                                <Badge variant="outline" className="text-[10px]">
+                                <span
+                                  aria-hidden="true"
+                                  className="text-[10px] text-[var(--text-secondary)]/50"
+                                >
+                                  |
+                                </span>
+                                <span className="text-[11px] font-medium text-[var(--text-primary)] tabular-nums">
                                   Diff {q.difficulty}
-                                </Badge>
+                                </span>
                               </div>
                               <p className="text-xs font-medium text-[var(--text-primary)] line-clamp-2">
                                 <FormattedText text={q.questionText} />
@@ -848,19 +1777,55 @@ export function QuizManagerDrawer({
                                   type="number"
                                   min={0.5}
                                   step={0.5}
-                                  value={pts}
+                                  value={draftPoints[q.id] ?? String(pts)}
                                   aria-label={`Points for ${q.displayId}`}
-                                  onChange={async (e) => {
-                                    await setQuestionPoints(
-                                      activeQuiz.id,
-                                      q.id,
-                                      Number(e.target.value),
-                                    );
-                                    await onWorkspaceChanged(activeQuiz.id);
+                                  onChange={(e) => {
+                                    schedulePointCommit(activeQuiz.id, q.id, e.target.value, false);
+                                  }}
+                                  onBlur={(e) => {
+                                    if (draftPoints[q.id] !== undefined) {
+                                      schedulePointCommit(activeQuiz.id, q.id, e.target.value, true);
+                                    }
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      schedulePointCommit(
+                                        activeQuiz.id,
+                                        q.id,
+                                        e.currentTarget.value,
+                                        true,
+                                      );
+                                    }
                                   }}
                                   className="h-7 w-14 rounded border border-[var(--border-color)] px-1.5 text-xs text-[var(--text-primary)]"
                                 />
                               </label>
+                              <QuizMoveTargetMenu
+                                kind="question"
+                                sections={[]}
+                                groups={[]}
+                                currentSectionId={null}
+                                currentGroupId={null}
+                                ariaLabel={`Move ${q.displayId}`}
+                                isAtQuizTop={idx === 0}
+                                isAtQuizBottom={idx === quizQuestions.length - 1}
+                                onMoveToTop={async () => {
+                                  await reorderQuizQuestion(activeQuiz.id, idx, 0);
+                                  await onWorkspaceChanged(activeQuiz.id);
+                                }}
+                                onMoveToBottom={async () => {
+                                  await reorderQuizQuestion(
+                                    activeQuiz.id,
+                                    idx,
+                                    quizQuestions.length - 1,
+                                  );
+                                  await onWorkspaceChanged(activeQuiz.id);
+                                }}
+                                onMoveToTarget={async (target) => {
+                                  await moveQuizQuestion(activeQuiz.id, q.id, target);
+                                  await onWorkspaceChanged(activeQuiz.id);
+                                }}
+                              />
                               <Button
                                 variant="ghost"
                                 size="icon"
@@ -971,13 +1936,17 @@ export function QuizManagerDrawer({
             )}
 
             {activeTab === 'blueprint' && (
-              <BlueprintBalanceMeter questions={quizQuestions} manifest={manifest} />
+              <BlueprintBalanceMeter
+                questions={quizQuestions}
+                manifest={manifest}
+                structure={activeQuiz.structure}
+              />
             )}
 
             {activeTab === 'export' && (
               <div className="space-y-4">
                 <p className="text-xs text-[var(--text-secondary)]">
-                  Export <strong>{activeQuiz.name}</strong> ({quizQuestions.length} questions)
+                  Export <strong>{activeQuiz.name}</strong> ({formatQuizQuestionCount(activeQuiz)})
                   under <strong>CC0 1.0 Public Domain</strong> into LMS packages, Word
                   documents, or printable formats:
                 </p>
@@ -986,6 +1955,7 @@ export function QuizManagerDrawer({
                   description={activeQuiz.description}
                   questions={quizQuestions}
                   customPoints={activeQuiz.customPoints}
+                  structure={activeQuiz.structure}
                 />
               </div>
             )}
@@ -1077,6 +2047,11 @@ export function QuizManagerDrawer({
                           activeQuiz.name,
                           quizQuestions,
                           activeQuiz.description,
+                          {
+                            structure: activeQuiz.structure,
+                            customPoints: activeQuiz.customPoints,
+                            isEducatorPreview: true,
+                          },
                         );
                       }}
                       className="bg-[var(--bg-surface)]"

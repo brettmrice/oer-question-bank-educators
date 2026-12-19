@@ -9,3 +9,6 @@ ALLOWED_ORIGINS = "https://brettmrice.github.io, https://educators.mlsascp.prof,
 # Configure encrypted secrets via Wrangler before deploying:
 #   wrangler secret put GITHUB_CLIENT_ID
 #   wrangler secret put GITHUB_CLIENT_SECRET
+
+[observability]
+enabled = true

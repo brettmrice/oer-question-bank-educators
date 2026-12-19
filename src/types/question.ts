@@ -20,6 +20,12 @@ export interface DisciplineManifest {
   level2Topics: Record<string, Record<string, string[]>>;
 }
 
+export interface GuidelineShardStats {
+  questionCount: number;
+  bloomHistogram: Record<string, number>;
+  difficultyHistogram: Record<string, number>;
+}
+
 export interface ShardManifest {
   shardId: string;
   topicCode: string;
@@ -29,10 +35,13 @@ export interface ShardManifest {
   questionCount: number;
   parquet: AssetMeta;
   vectors: AssetMeta;
+  vectorsGzip?: AssetMeta;
   ids: AssetMeta;
   bloomHistogram: Record<string, number>;
   difficultyHistogram: Record<string, number>;
   questionTypeHistogram: Record<string, number>;
+  guidelineHistogram?: Record<string, number>;
+  guidelineStats?: Record<string, GuidelineShardStats>;
   topKeywords: string[];
 }
 
@@ -60,13 +69,68 @@ export interface ManifestData {
   };
   disciplines: Record<string, DisciplineManifest>;
   shards: ShardManifest[];
+  guidelines?: string[];
   subsetTags: string[];
   parseSummary: Record<string, number>;
+}
+
+export type AdaptiveMode = 'exam' | 'tutor';
+export type AdaptivePresetId = 'full' | 'half' | 'quick';
+export type PassFailBand =
+  | 'clear_pass'
+  | 'borderline_pass'
+  | 'borderline_fail'
+  | 'clear_fail';
+
+export interface AdaptivePresetOption {
+  id: AdaptivePresetId;
+  label: string;
+  questionCount: number;
+  timeLimitMinutes: number;
+  description: string;
+}
+
+export interface AdaptiveDisciplineWeight {
+  disciplineCode: string;
+  label?: string;
+  romanNumeral?: string;
+  topicCodes?: string[];
+  targetPct: number;
+  minPct: number;
+  maxPct: number;
+}
+
+export interface AdaptiveSnapshotProfile {
+  bloomWeights: Record<string, number>;
+  difficultyMu: number;
+  difficultySigma: number;
+}
+
+export interface AdaptiveQuizConfig {
+  engine: 'rasch-1pl-eap';
+  shortLabel?: string;
+  guidelineCode?: string;
+  quotaDimension?: 'discipline' | 'topic';
+  cutDifficulty: number;
+  passingScore: number;
+  scaleSlope: number;
+  allowedDisciplines: string[];
+  firstHalfDisciplines?: string[];
+  disciplineWeights: AdaptiveDisciplineWeight[];
+  presets: AdaptivePresetOption[];
+  defaultPresetId: AdaptivePresetId;
+  defaultMode: AdaptiveMode;
+  topKRandomization: number;
+  poolQuestionCount: number;
+  shardCount: number;
+  snapshotProfile?: AdaptiveSnapshotProfile;
 }
 
 export interface PreBuiltQuizSummary {
   id: string;
   subsetKey?: string;
+  section?: string;
+  kind?: 'static' | 'adaptive';
   title: string;
   description: string;
   author: string;
@@ -79,6 +143,7 @@ export interface PreBuiltQuizSummary {
   bloomCounts: Record<string, number>;
   avgDifficulty: number;
   estimatedMinutes: number;
+  adaptiveConfig?: AdaptiveQuizConfig;
 }
 
 export interface QuestionOption {
@@ -99,6 +164,7 @@ export interface QuestionRecord {
   ascpSubtopic: string;
   leafTopic: string;
   ascpPath: string;
+  guidelines?: string[];
   subsetTags: string[];
   bloomLevel: 'RE' | 'UN' | 'AP' | 'AN' | string;
   difficulty: number;
@@ -138,6 +204,7 @@ export interface FilterState {
   bloomLevels: string[];
   difficultyMin: number;
   difficultyMax: number;
+  guidelines: string[];
   subsetTags: string[];
   questionTypes: string[];
   marks: MarkFilterTag[];
@@ -169,6 +236,7 @@ export const DEFAULT_FILTERS: FilterState = {
   bloomLevels: [],
   difficultyMin: 1,
   difficultyMax: 10,
+  guidelines: [],
   subsetTags: [],
   questionTypes: [],
   marks: [],

@@ -1,6 +1,11 @@
 import LZString from 'lz-string';
 import type { QuizWorkspaceRecord } from '@/lib/db';
-import { createQuiz } from '@/lib/quizStore';
+import {
+  cloneQuizStructure,
+  formatQuizQuestionCount,
+  type QuizStructure,
+} from '@/lib/quizStructure';
+import { createQuiz, listQuizzes, makeUniqueQuizName } from '@/lib/quizStore';
 
 export type PrebuiltShareMode = 'educator' | 'practice';
 
@@ -12,6 +17,7 @@ export interface PrebuiltSharePayload {
   tags: string[];
   questionIds: string[];
   customPoints?: Record<string, number>;
+  structure?: QuizStructure;
   license: 'CC0-1.0';
 }
 
@@ -86,6 +92,7 @@ export function parsePrebuiltLocationHash(hashInput: string): ParsedPrebuiltHash
           tags: Array.isArray(parsed.tags) ? parsed.tags : [],
           questionIds: parsed.questionIds,
           customPoints: parsed.customPoints,
+          ...(parsed.structure ? { structure: parsed.structure } : {}),
           license: 'CC0-1.0',
         },
       };
@@ -120,9 +127,16 @@ export async function clonePrebuiltToWorkspace(
   sourcePrebuiltId?: string,
   shareUrl?: string,
 ): Promise<QuizWorkspaceRecord> {
-  return createQuiz(`${payload.title} (Remix)`, payload.description, {
+  const existingQuizzes = await listQuizzes();
+  const uniqueName = makeUniqueQuizName(
+    payload.title,
+    existingQuizzes.map((q) => q.name),
+    { suffixLabel: 'Remix' },
+  );
+  return createQuiz(uniqueName, payload.description, {
     questionIds: payload.questionIds,
     customPoints: payload.customPoints,
+    structure: cloneQuizStructure(payload.structure),
     tags: payload.tags,
     sourcePrebuiltId,
     remixedFrom: {
@@ -140,12 +154,16 @@ export function buildPrebuiltCatalogIssueUrl(
   repoSlug = 'mls-oer-question-bank/mls-oer-question-bank',
 ): string {
   const issueTitle = encodeURIComponent(`[Pre-Built Quiz] ${payload.title}`);
+  const countLabel = formatQuizQuestionCount({
+    questionIds: payload.questionIds,
+    structure: payload.structure,
+  });
   const bodyContent = [
     '### Community Pre-Built Quiz Submission (CC0 1.0)',
     '',
     `- **Title:** ${payload.title}`,
     `- **Author / Institution:** ${payload.author || 'Anonymous'}${payload.institution ? ` (${payload.institution})` : ''}`,
-    `- **Question Count:** ${payload.questionIds.length}`,
+    `- **Question Count:** ${countLabel}`,
     '',
     '```json',
     JSON.stringify(payload, null, 2),

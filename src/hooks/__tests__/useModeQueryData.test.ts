@@ -23,10 +23,21 @@ const MOCK_MANIFEST: ManifestData = {
   similarityThreshold: 0.9,
   embeddingModel: 'test',
   sourceEmbeddingModel: 'test',
-  embeddingDims: 384,
-  disciplines: [{ code: 'CH', name: 'Chemistry' }],
+  embeddingDim: 384,
+  vectorQuantization: 'int8',
+  centroids: { path: 'c.bin', bytes: 0, sha256: '', dtype: 'float32', dim: 384, shardOrder: [] },
+  prebuiltCatalog: { path: 'p.json', bytes: 0, sha256: '', count: 0 },
+  disciplines: {
+    CH: {
+      disciplineCode: 'CH',
+      disciplineName: 'Chemistry',
+      blueprintWeights: {},
+      totalMappedTopics: 1,
+      level2Topics: {},
+    },
+  },
   subsetTags: [],
-  parseSummary: { totalParsed: 100, totalWarnings: 0, warningsByType: {} },
+  parseSummary: {},
   shards: [
     {
       shardId: 'CH_01',
@@ -35,11 +46,13 @@ const MOCK_MANIFEST: ManifestData = {
       topicCode: 'CH_01',
       topicName: 'Electrolytes',
       questionCount: 50,
-      parquetUrl: '/topics/CH_01.parquet',
-      vectorUrl: '/vectors/CH_01.vec.bin',
-      idsUrl: '/vectors/CH_01.ids.json',
-      sizeBytes: 1000,
-      vectorSizeBytes: 1000,
+      parquet: { path: '/topics/CH_01.parquet', bytes: 1000, sha256: 'a' },
+      vectors: { path: '/vectors/CH_01.vec.bin', bytes: 1000, sha256: 'b' },
+      ids: { path: '/vectors/CH_01.ids.json', bytes: 100, sha256: 'c' },
+      bloomHistogram: { RE: 50 },
+      difficultyHistogram: { '1': 50 },
+      questionTypeHistogram: { MCQ: 50 },
+      topKeywords: [],
     },
   ],
 };
@@ -63,26 +76,34 @@ describe('useModeQueryData', () => {
       items: [
         {
           id: filters.keyword ? `search-${filters.keyword}` : 'explore-q1',
+          displayId: filters.keyword ? `search-${filters.keyword}` : 'explore-q1',
           disciplineCode: 'CH',
           disciplineName: 'Chemistry',
           topicCode: 'CH_01',
           topicName: 'Electrolytes',
-          subtopic: '',
+          taxonomicCode: 'CH_01',
+          ascpSubtopic: '',
           leafTopic: '',
           ascpPath: '',
           bloomLevel: 'RE',
           difficulty: 0.5,
+          difficultyRationale: '',
           questionType: 'MCQ',
-          stem: 'Sample stem',
-          options: ['A', 'B', 'C', 'D'],
-          correctAnswer: 'A',
-          explanation: '',
-          sourceFile: '',
-          sourceLine: 1,
+          objective: '',
+          questionText: 'Sample stem',
+          options: [
+            { label: 'A', text: 'A', weight: 1, feedback: '' },
+            { label: 'B', text: 'B', weight: 0, feedback: '' },
+          ],
+          hint: '',
+          similarIds: [],
+          sourceFiles: [],
           subsetTags: [],
         },
       ],
       questionRanges: {},
+      selectedVariantIdsByRep: {},
+      shardsQueried: 1,
       total: filters.keyword ? 12 : 42,
       rawTotal: filters.keyword ? 12 : 42,
       elapsedMs: 5,
@@ -161,26 +182,34 @@ describe('useModeQueryData', () => {
       items: [
         {
           id: 'search-sodium',
+          displayId: 'search-sodium',
           disciplineCode: 'CH',
           disciplineName: 'Chemistry',
           topicCode: 'CH_01',
           topicName: 'Electrolytes',
-          subtopic: '',
+          taxonomicCode: 'CH_01',
+          ascpSubtopic: '',
           leafTopic: '',
           ascpPath: '',
           bloomLevel: 'RE',
           difficulty: 0.5,
+          difficultyRationale: '',
           questionType: 'MCQ',
-          stem: 'Sample stem',
-          options: ['A', 'B', 'C', 'D'],
-          correctAnswer: 'A',
-          explanation: '',
-          sourceFile: '',
-          sourceLine: 1,
+          objective: '',
+          questionText: 'Sample stem',
+          options: [
+            { label: 'A', text: 'A', weight: 1, feedback: '' },
+            { label: 'B', text: 'B', weight: 0, feedback: '' },
+          ],
+          hint: '',
+          similarIds: [],
+          sourceFiles: [],
           subsetTags: [],
         },
       ],
       questionRanges: {},
+      selectedVariantIdsByRep: {},
+      shardsQueried: 1,
       total: 1,
       rawTotal: 1,
       elapsedMs: 5,
@@ -237,5 +266,129 @@ describe('useModeQueryData', () => {
 
     expect(vi.mocked(duckdb.queryQuestions)).toHaveBeenCalledTimes(1);
     expect(onInitialQueryStart).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not re-run queryQuestions when savedMarksById updates an existing mark while filters.marks is empty', async () => {
+    vi.mocked(duckdb.queryQuestions).mockResolvedValue({
+      items: [],
+      questionRanges: {},
+      selectedVariantIdsByRep: {},
+      shardsQueried: 1,
+      total: 10,
+      rawTotal: 10,
+      elapsedMs: 4,
+    });
+
+    const onInitialQueryStart = vi.fn();
+    const filters: FilterState = { ...DEFAULT_FILTERS, disciplines: ['CH'], page: 1 };
+    const setModeFilters = vi.fn();
+    const relevantMarkedIds = ['q_1'];
+    const requestedTopicCodes: string[] = [];
+    const recordLoadTime = vi.fn();
+
+    const initialMarks = new Map([
+      [
+        'q_1',
+        {
+          questionId: 'q_1',
+          bookmarkedAt: '2026-01-01T00:00:00Z',
+          personalNote: 'initial note',
+          rating: 'good' as const,
+        },
+      ],
+    ]);
+
+    const { rerender } = renderHook(
+      ({ savedMarksById }) =>
+        useModeQueryData({
+          mode: 'explore',
+          manifest: MOCK_MANIFEST,
+          activeView: 'explore',
+          filters,
+          setModeFilters,
+          savedMarksById,
+          relevantMarkedIds,
+          requestedTopicCodes,
+          recordLoadTime,
+          onInitialQueryStart,
+        }),
+      { initialProps: { savedMarksById: initialMarks } },
+    );
+
+    await waitFor(() => {
+      expect(vi.mocked(duckdb.queryQuestions)).toHaveBeenCalledTimes(1);
+    });
+
+    const updatedMarks = new Map([
+      [
+        'q_1',
+        {
+          questionId: 'q_1',
+          bookmarkedAt: '2026-01-01T00:00:00Z',
+          personalNote: 'edited note',
+          rating: 'good' as const,
+        },
+      ],
+    ]);
+    rerender({ savedMarksById: updatedMarks });
+
+    expect(vi.mocked(duckdb.queryQuestions)).toHaveBeenCalledTimes(1);
+    expect(onInitialQueryStart).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not re-run queryBloomCounts on infinite-scroll page++, sortBy, or bloomLevels changes', async () => {
+    vi.mocked(duckdb.queryQuestions).mockResolvedValue({
+      items: [],
+      questionRanges: {},
+      selectedVariantIdsByRep: {},
+      shardsQueried: 1,
+      total: 50,
+      rawTotal: 50,
+      elapsedMs: 4,
+    });
+
+    const savedMarksById = new Map();
+    const relevantMarkedIds: string[] = [];
+    const requestedTopicCodes: string[] = [];
+    const recordLoadTime = vi.fn();
+
+    const { rerender } = renderHook(
+      ({ filters }) =>
+        useModeQueryData({
+          mode: 'explore',
+          manifest: MOCK_MANIFEST,
+          activeView: 'explore',
+          filters,
+          setModeFilters: vi.fn(),
+          savedMarksById,
+          relevantMarkedIds,
+          requestedTopicCodes,
+          recordLoadTime,
+        }),
+      {
+        initialProps: {
+          filters: { ...DEFAULT_FILTERS, disciplines: ['CH'], page: 1 } as FilterState,
+        },
+      },
+    );
+
+    await waitFor(() => {
+      expect(vi.mocked(duckdb.queryBloomCounts)).toHaveBeenCalledTimes(1);
+    });
+
+    rerender({
+      filters: {
+        ...DEFAULT_FILTERS,
+        disciplines: ['CH'],
+        page: 2,
+        sortBy: 'difficulty_desc',
+        bloomLevels: ['RE'],
+      },
+    });
+
+    await waitFor(() => {
+      expect(vi.mocked(duckdb.queryQuestions)).toHaveBeenCalledTimes(2);
+    });
+    expect(vi.mocked(duckdb.queryBloomCounts)).toHaveBeenCalledTimes(1);
   });
 });

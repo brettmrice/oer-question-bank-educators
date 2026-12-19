@@ -331,4 +331,28 @@ describe('queryBuilder', () => {
     expect(where).toContain("ILIKE '%baccillus%'");
     expect(where).toContain("ILIKE '%bacillus%'");
   });
+
+  it('filters shards and WHERE clause by content guidelines', () => {
+    const manifestWithGuidelines: ManifestData = {
+      ...MOCK_MANIFEST,
+      shards: [
+        { ...MOCK_MANIFEST.shards[0], guidelineHistogram: { MLT: 50, MLS: 60, BB: 60 } },
+        { ...MOCK_MANIFEST.shards[1], guidelineHistogram: { C: 40, SC: 45 } },
+      ],
+    };
+
+    const shards = selectTargetShards(manifestWithGuidelines, {
+      disciplines: [],
+      topicCodes: [],
+      guidelines: ['MLS'],
+    });
+    expect(shards.map((s) => s.shardId)).toEqual(['BB_01']);
+
+    const where = buildWhereClause({
+      ...DEFAULT_FILTERS,
+      guidelines: ['MLS', 'SBB'],
+    });
+    expect(where).toContain(`guidelines_json ILIKE '%"MLS"%' ESCAPE '\\'`);
+    expect(where).toContain(`guidelines_json ILIKE '%"SBB"%' ESCAPE '\\'`);
+  });
 });

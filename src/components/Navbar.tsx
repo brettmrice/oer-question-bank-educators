@@ -5,7 +5,6 @@ import {
   ClipboardList,
   ExternalLink,
   HelpCircle,
-  Loader2,
   LogOut,
   MessageCircle,
   Moon,
@@ -13,6 +12,8 @@ import {
   User,
   X,
 } from 'lucide-react';
+import { LocalOnlyGitHubButton } from '@/components/LocalOnlyGitHubButton';
+import { LocalOnlyModal } from '@/components/LocalOnlyModal';
 import { GitHubIcon } from '@/components/ui/GitHubIcon';
 import { Badge, Button, Separator } from '@/components/ui/primitives';
 import type { GitHubSession } from '@/lib/githubAuth';
@@ -21,7 +22,7 @@ import type { ManifestData } from '@/types/question';
 
 export interface NavbarProps {
   manifest: ManifestData | null;
-  activeView: 'explore' | 'prebuilt' | 'practice';
+  activeView: 'explore' | 'practice' | 'adaptive';
   activeSemanticShardCount: number;
   quizCount: number;
   activeQuizQuestionCount: number;
@@ -31,38 +32,50 @@ export interface NavbarProps {
   githubUsername?: string | null;
   theme?: 'light' | 'dark';
   onToggleTheme?: () => void;
-  onSelectView: (view: 'explore' | 'prebuilt') => void;
+  onSelectView: (view: 'explore') => void;
   onOpenSemanticModal: () => void;
   onOpenQuizManager: () => void;
   onOpenFeedback: () => void;
-  onGitHubLogin?: () => void;
+  onGitHubLogin?: (options?: { sharedDevice?: boolean }) => void;
   onGitHubLogout?: () => void;
+  onClearLocalData?: () => Promise<void> | void;
   onOpenMobileQuizBuilder?: () => void;
   onNotice?: (message: string) => void;
+  localOnlyOpen?: boolean;
+  onLocalOnlyOpenChange?: (open: boolean) => void;
 }
 
 export function Navbar({
   manifest,
-  activeView,
   backupStatus,
   githubSession = null,
   githubAuthBusy = false,
   githubUsername = null,
   theme = 'light',
   onToggleTheme,
-  onSelectView,
   onOpenQuizManager,
   onOpenFeedback,
   onGitHubLogin,
   onGitHubLogout,
+  onClearLocalData,
   onOpenMobileQuizBuilder,
+  localOnlyOpen: controlledLocalOnlyOpen,
+  onLocalOnlyOpenChange,
 }: NavbarProps): React.ReactElement {
   const [aboutOpen, setAboutOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
+  const [internalLocalOnlyOpen, setInternalLocalOnlyOpen] = useState(false);
+  const localOnlyOpen = controlledLocalOnlyOpen ?? internalLocalOnlyOpen;
+  const setLocalOnlyOpen = (open: boolean) => {
+    setInternalLocalOnlyOpen(open);
+    onLocalOnlyOpenChange?.(open);
+  };
   const profileMenuRef = useRef<HTMLDivElement | null>(null);
   const effectiveUsername = githubSession?.username ?? githubUsername ?? null;
   const unsyncedCount =
     (backupStatus?.unsyncedQuizCount ?? 0) + (backupStatus?.unsyncedBookmarkCount ?? 0);
+  const unsyncedTooltip =
+    unsyncedCount > 0 ? `${unsyncedCount} unsaved change(s) since last backup` : null;
 
   useEffect(() => {
     if (!aboutOpen && !profileOpen) return;
@@ -88,7 +101,9 @@ export function Navbar({
   }, [profileOpen]);
 
   useEffect(() => {
-    if (!effectiveUsername) {
+    if (effectiveUsername) {
+      setLocalOnlyOpen(false);
+    } else {
       setProfileOpen(false);
     }
   }, [effectiveUsername]);
@@ -111,7 +126,7 @@ export function Navbar({
           title="About OER Question Bank"
           className="group flex cursor-pointer items-center gap-3 rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
         >
-          <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--cream-border)] bg-[var(--cream-surface)] text-[var(--cream-text)] shadow-xs transition-colors group-hover:bg-[var(--cream-surface-hover)]">
+          <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--cream-border)] bg-[var(--cream-icon-surface)] text-[var(--cream-text)] shadow-xs transition-colors group-hover:bg-[var(--cream-icon-surface-hover)]">
             <BookOpen className="h-5 w-5" />
           </div>
           <div className="flex items-center gap-1.5">
@@ -119,26 +134,20 @@ export function Navbar({
               OER Question Bank
             </h1>
             <HelpCircle
-              className="h-4 w-4 text-[var(--text-secondary)] transition-colors group-hover:text-[var(--text-primary)]"
+              className="h-[18px] w-[18px] text-[var(--text-secondary)] transition-colors group-hover:text-[var(--text-primary)]"
               aria-hidden="true"
             />
           </div>
+          <span
+            aria-hidden="true"
+            className="h-4 w-px shrink-0 bg-[var(--border-color)]"
+          />
+          <span className="text-sm font-medium text-[var(--text-secondary)] transition-colors group-hover:text-[var(--text-primary)] sm:text-base">
+            Educator
+          </span>
         </div>
 
         <nav className="flex flex-wrap items-center gap-2" aria-label="Primary navigation">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => onSelectView('explore')}
-            className={
-              activeView === 'explore'
-                ? 'bg-[var(--cream-surface)] text-[var(--cream-text)] border-[var(--cream-border)] hover:bg-[var(--cream-surface-hover)] font-semibold'
-                : ''
-            }
-          >
-            <BookOpen className="h-3.5 w-3.5" />
-            Explore Bank
-          </Button>
           {onOpenMobileQuizBuilder && (
             <Button
               variant="outline"
@@ -148,9 +157,9 @@ export function Navbar({
             >
               <ClipboardList className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
               Quiz Builder
-              {unsyncedCount > 0 && (
+              {unsyncedTooltip && (
                 <span
-                  title={`${unsyncedCount} unsaved change(s) since last backup`}
+                  title={unsyncedTooltip}
                   className="ml-0.5 h-2 w-2 rounded-full bg-amber-500"
                 />
               )}
@@ -166,7 +175,11 @@ export function Navbar({
                     onClick={() => setProfileOpen((prev) => !prev)}
                     aria-expanded={profileOpen}
                     aria-haspopup="menu"
-                    title={`Signed in to GitHub as @${effectiveUsername}`}
+                    title={
+                      unsyncedTooltip
+                        ? `Signed in to GitHub as @${effectiveUsername} — ${unsyncedTooltip}`
+                        : `Signed in to GitHub as @${effectiveUsername}`
+                    }
                     className="border-emerald-300/80 bg-emerald-50/50 hover:bg-emerald-50 dark:border-emerald-800/80 dark:bg-emerald-950/30 dark:hover:bg-emerald-950/50"
                   >
                     <span className="relative flex h-5 w-5 shrink-0 items-center justify-center">
@@ -189,6 +202,13 @@ export function Navbar({
                     <span className="max-w-[140px] truncate font-medium">
                       @{effectiveUsername}
                     </span>
+                    {unsyncedCount > 0 && (
+                      <span
+                        title={unsyncedTooltip ?? undefined}
+                        aria-label={`${unsyncedCount} unsaved changes`}
+                        className="h-2 w-2 shrink-0 rounded-full bg-amber-500"
+                      />
+                    )}
                     <ChevronDown className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
                   </Button>
 
@@ -275,10 +295,25 @@ export function Navbar({
                               setProfileOpen(false);
                               onOpenQuizManager();
                             }}
-                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--cream-surface-soft)] transition-colors cursor-pointer"
+                            className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--cream-surface-soft)] transition-colors cursor-pointer"
                           >
-                            <ClipboardList className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                            My Quizzes &amp; Gist Sync
+                            <span className="flex items-center gap-2">
+                              <ClipboardList className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                              My Quizzes &amp; Gist Sync
+                            </span>
+                            {unsyncedCount > 0 && (
+                              <span
+                                title={unsyncedTooltip ?? undefined}
+                                aria-label={`${unsyncedCount} unsaved changes`}
+                                className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
+                              >
+                                <span
+                                  aria-hidden="true"
+                                  className="h-1.5 w-1.5 rounded-full bg-amber-500"
+                                />
+                                {unsyncedCount}
+                              </span>
+                            )}
                           </button>
                         )}
                         <button
@@ -316,24 +351,12 @@ export function Navbar({
                   )}
                 </>
               ) : (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={onGitHubLogin}
-                  disabled={githubAuthBusy}
-                >
-                  {githubAuthBusy ? (
-                    <>
-                      <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--text-secondary)]" />
-                      <span>Signing in...</span>
-                    </>
-                  ) : (
-                    <>
-                      <GitHubIcon className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                      <span>GitHub Login</span>
-                    </>
-                  )}
-                </Button>
+                <LocalOnlyGitHubButton
+                  onClick={() => setLocalOnlyOpen(true)}
+                  githubAuthBusy={githubAuthBusy}
+                  unsyncedCount={unsyncedCount}
+                  unsyncedTooltip={unsyncedTooltip}
+                />
               )}
             </div>
           )}
@@ -371,7 +394,7 @@ export function Navbar({
         <div className="relative z-10 flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] shadow-2xl">
           <div className="flex items-center justify-between gap-4 border-b border-[var(--border-color)] px-6 py-4">
             <div className="flex items-center gap-2.5">
-              <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--cream-border)] bg-[var(--cream-surface)] text-[var(--cream-text)]">
+              <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--cream-border)] bg-[var(--cream-icon-surface)] text-[var(--cream-text)]">
                 <BookOpen className="h-4 w-4" />
               </div>
               <div className="flex items-center gap-2">
@@ -380,7 +403,7 @@ export function Navbar({
                 </h2>
                 <Badge
                   variant="outline"
-                  className="font-mono text-[11px] border-[var(--cream-border)] bg-[var(--cream-surface)] text-[var(--cream-text)]"
+                  className="font-mono text-[11px] border-[var(--cream-border)] bg-[var(--cream-icon-surface)] text-[var(--cream-text)]"
                 >
                   {manifest?.license ?? 'CC0-1.0'}
                 </Badge>
@@ -442,6 +465,25 @@ export function Navbar({
           </div>
         </div>
       </div>
+    )}
+
+    {onGitHubLogin && (
+      <LocalOnlyModal
+        open={localOnlyOpen && !effectiveUsername}
+        onClose={() => setLocalOnlyOpen(false)}
+        backupStatus={backupStatus}
+        canOpenBackupManager={Boolean(manifest)}
+        githubAuthBusy={githubAuthBusy}
+        onOpenBackupManager={() => {
+          setLocalOnlyOpen(false);
+          onOpenQuizManager();
+        }}
+        onGitHubLogin={(options) => {
+          setLocalOnlyOpen(false);
+          onGitHubLogin(options);
+        }}
+        onClearLocalData={onClearLocalData}
+      />
     )}
     </>
   );

@@ -9,8 +9,6 @@ from pathlib import Path
 import re
 from typing import Any
 
-import pyarrow.parquet as pq
-
 
 class PrebuiltValidationError(ValueError):
     """Raised when a community Pre-Built quiz submission fails schema or UID validation."""
@@ -51,7 +49,23 @@ def _slugify(value: str) -> str:
 
 
 def load_question_index_from_data_dir(data_dir: Path) -> dict[str, dict[str, Any]]:
-    """Load minimal question metadata keyed by immutable question UID from Parquet shards."""
+    """Load minimal question metadata keyed by immutable question UID from question_index.json or Parquet shards."""
+    q_index_path = data_dir / "question_index.json"
+    if q_index_path.is_file():
+        raw = json.loads(q_index_path.read_text(encoding="utf-8"))
+        if isinstance(raw, dict) and raw:
+            return {
+                str(qid): {
+                    "discipline_code": str(vals[0]),
+                    "bloom_level": str(vals[1]),
+                    "difficulty": int(vals[2]),
+                }
+                for qid, vals in raw.items()
+                if isinstance(vals, list) and len(vals) >= 3
+            }
+
+    import pyarrow.parquet as pq
+
     parquet_files: list[Path] = []
     manifest_path = data_dir / "manifest.json"
     if manifest_path.exists():
@@ -84,8 +98,18 @@ def load_question_index_from_data_dir(data_dir: Path) -> dict[str, dict[str, Any
             pq_path,
             columns=["id", "discipline_code", "bloom_level", "difficulty"],
         )
-        for row in table.to_pylist():
-            index[row["id"]] = row
+        for qid, disc, bloom, diff in zip(
+            table.column("id").to_pylist(),
+            table.column("discipline_code").to_pylist(),
+            table.column("bloom_level").to_pylist(),
+            table.column("difficulty").to_pylist(),
+            strict=True,
+        ):
+            index[qid] = {
+                "discipline_code": disc,
+                "bloom_level": bloom,
+                "difficulty": diff,
+            }
 
     if not index:
         raise PrebuiltValidationError(f"No Parquet question rows loaded from {data_dir}")

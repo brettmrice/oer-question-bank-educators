@@ -26,6 +26,7 @@ import {
   startGitHubOAuthFlow,
   type GitHubSession,
 } from '@/lib/githubAuth';
+import { Select } from '@/components/ui/Select';
 import { Badge, Button, Card, Drawer, Input } from './ui/primitives';
 
 export type FeedbackTab = 'submit' | 'tracker' | 'activity';
@@ -141,6 +142,7 @@ export function FeedbackDrawer({
   // Auth / PAT state
   const [showPatInput, setShowPatInput] = useState(false);
   const [patInput, setPatInput] = useState('');
+  const [sharedDevice, setSharedDevice] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
@@ -215,7 +217,7 @@ export function FeedbackDrawer({
   const handleOAuthClick = () => {
     setAuthError(null);
     try {
-      startGitHubOAuthFlow();
+      startGitHubOAuthFlow({ sharedDevice });
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : String(err));
       setShowPatInput(true);
@@ -227,7 +229,7 @@ export function FeedbackDrawer({
     setAuthBusy(true);
     setAuthError(null);
     try {
-      const session = await signInWithPersonalToken(patInput);
+      const session = await signInWithPersonalToken(patInput, { sharedDevice });
       onSessionChange(session);
       setPatInput('');
       setShowPatInput(false);
@@ -371,6 +373,20 @@ export function FeedbackDrawer({
               )}
             </div>
           </div>
+
+          {!githubSession && (
+            <label className="flex items-center gap-2 text-xs text-[var(--text-primary)] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={sharedDevice}
+                onChange={(e) => setSharedDevice(e.target.checked)}
+                className="h-3.5 w-3.5 accent-indigo-600"
+              />
+              <span>
+                Shared / public computer (keep token in this tab only &amp; wipe cached account data on sign-out)
+              </span>
+            </label>
+          )}
 
           {!githubSession && !cfg.isOAuthConfigured && (
             <p className="text-[11px] text-[var(--text-secondary)]">
@@ -545,16 +561,17 @@ export function FeedbackDrawer({
               </div>
 
               <div className="flex items-center gap-2">
-                <select
+                <Select
                   aria-label="Issue state filter"
                   value={trackerState}
-                  onChange={(e) => setTrackerState(e.target.value as 'open' | 'closed' | 'all')}
-                  className="h-8 rounded-md border border-[var(--border-color)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)]"
-                >
-                  <option value="open">Open</option>
-                  <option value="closed">Closed</option>
-                  <option value="all">All</option>
-                </select>
+                  onChange={(val) => setTrackerState(val as 'open' | 'closed' | 'all')}
+                  options={[
+                    { value: 'open', label: 'Open' },
+                    { value: 'closed', label: 'Closed' },
+                    { value: 'all', label: 'All' },
+                  ]}
+                  triggerClassName="whitespace-nowrap"
+                />
                 <Button variant="outline" size="sm" onClick={() => void loadTracker()} disabled={trackerLoading}>
                   <RefreshCw className={`h-3.5 w-3.5 ${trackerLoading ? 'animate-spin' : ''}`} />
                   Refresh

@@ -84,6 +84,8 @@ describe('QuestionErrataModal', () => {
     );
 
     expect(screen.getByText('q_errata_ui_01')).toBeInTheDocument();
+    expect(screen.queryByText(/^A\)$/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/^B\)$/)).not.toBeInTheDocument();
 
     const stemBox = screen.getByLabelText(/Proposed Question Stem/i);
     await user.clear(stemBox);

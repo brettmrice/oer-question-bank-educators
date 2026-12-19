@@ -55,4 +55,23 @@ describe('fuzzySearch', () => {
     expect(res.nextValue).toBe('gram bacillus stain');
     expect(res.nextCursorPos).toBe(13);
   });
+
+  it('supports bMaxLen prefix distance, long strings > 128 chars, transposed prefixes, and memoized expansion', () => {
+    expect(damerauLevenshteinWithin('baci', 'bacillus', 1, 4)).toBe(0);
+    expect(damerauLevenshteinWithin('abci', 'bacillus', 1, 4)).toBe(1);
+    expect(getAutocompleteSuggestions('abci', 4, SAMPLE_VOCAB).suggestions).toEqual([
+      'bacillus',
+      'bacilli',
+      'bacitracin',
+    ]);
+
+    const longWord = `${'a'.repeat(140)}bc`;
+    expect(damerauLevenshteinWithin(`${'a'.repeat(140)}cb`, longWord, 1)).toBe(1);
+
+    const first = expandSearchToken('bacilus', SAMPLE_VOCAB);
+    const second = expandSearchToken('bacilus', SAMPLE_VOCAB);
+    expect(first).toEqual(['bacilus', 'bacillus', 'bacilli']);
+    expect(second).toEqual(first);
+    expect(second).not.toBe(first);
+  });
 });

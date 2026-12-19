@@ -26,7 +26,7 @@ from typing import Any
 ROOT_DIR = Path(__file__).resolve().parent
 DEFAULT_DATA_DIR = ROOT_DIR / "local_data"
 DEFAULT_INPUT_DIR = Path(
-    r"C:\Users\brett\OneDrive - Augusta University\_Teach\AYs\2026-27\CLSC_4903-7903\AI_REV\discussions\_D2L_Exit_Exam"
+    r"C:\Users\brett\OneDrive - Augusta University\_Teach\AYs\2026-27\AI_Teach_OER_QB\ASCP"
 )
 CHUNK_SIZE = 65536
 _RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
@@ -73,6 +73,7 @@ class RangeCORSRequestHandler(http.server.SimpleHTTPRequestHandler):
     """HTTP/1.1 static file handler supporting byte-range requests (206), CORS, and throttling."""
 
     protocol_version = "HTTP/1.1"
+    disable_nagle_algorithm = True
 
     def __init__(
         self,
@@ -99,10 +100,10 @@ class RangeCORSRequestHandler(http.server.SimpleHTTPRequestHandler):
         )
         self.send_header(
             "Access-Control-Expose-Headers",
-            "Content-Length, Content-Range, Accept-Ranges",
+            "Content-Length, Content-Range, Accept-Ranges, ETag",
         )
         self.send_header("Accept-Ranges", "bytes")
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", "no-cache")
 
     def do_OPTIONS(self) -> None:
         self.send_response(204)
@@ -126,11 +127,24 @@ class RangeCORSRequestHandler(http.server.SimpleHTTPRequestHandler):
 
     def _serve_request(self, send_body: bool) -> None:
         fs_path = Path(self.translate_path(self.path))
-        if fs_path.is_dir():
+        try:
+            st = fs_path.stat()
+        except OSError:
+            st = None
+
+        if st is not None and stat.S_ISDIR(st.st_mode):
             index = fs_path / "index.html"
-            if index.is_file():
-                fs_path = index
-            else:
+            try:
+                index_st = index.stat()
+                if stat.S_ISREG(index_st.st_mode):
+                    fs_path = index
+                    st = index_st
+                else:
+                    st = None
+            except OSError:
+                index_st = None
+
+            if fs_path != index:
                 listing = sorted(p.name for p in fs_path.iterdir()) if fs_path.exists() else []
                 payload = json.dumps({"files": listing}).encode("utf-8")
                 self.send_response(200)
@@ -142,7 +156,7 @@ class RangeCORSRequestHandler(http.server.SimpleHTTPRequestHandler):
                     self.wfile.write(payload)
                 return
 
-        if not fs_path.is_file():
+        if st is None or not stat.S_ISREG(st.st_mode):
             err = b'{"error":"Not Found"}'
             self.send_response(404)
             self._send_cors_headers()
@@ -153,7 +167,8 @@ class RangeCORSRequestHandler(http.server.SimpleHTTPRequestHandler):
                 self.wfile.write(err)
             return
 
-        file_size = fs_path.stat().st_size
+        file_size = st.st_size
+        etag = f'"{st.st_mtime_ns:x}-{file_size:x}"'
         mime_type = self._guess_mime(fs_path)
         range_header = self.headers.get("Range")
 
@@ -162,6 +177,7 @@ class RangeCORSRequestHandler(http.server.SimpleHTTPRequestHandler):
             if parsed is None:
                 self.send_response(416)
                 self._send_cors_headers()
+                self.send_header("ETag", etag)
                 self.send_header("Content-Range", f"bytes */{file_size}")
                 self.send_header("Content-Length", "0")
                 self.end_headers()
@@ -171,15 +187,25 @@ class RangeCORSRequestHandler(http.server.SimpleHTTPRequestHandler):
             length = end - start + 1
             self.send_response(206)
             self._send_cors_headers()
+            self.send_header("ETag", etag)
             self.send_header("Content-Type", mime_type)
             self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
             self.send_header("Content-Length", str(length))
             self.end_headers()
         else:
+            if self.headers.get("If-None-Match") == etag:
+                self.send_response(304)
+                self._send_cors_headers()
+                self.send_header("ETag", etag)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+
             start = 0
             length = file_size
             self.send_response(200)
             self._send_cors_headers()
+            self.send_header("ETag", etag)
             self.send_header("Content-Type", mime_type)
             self.send_header("Content-Length", str(length))
             self.end_headers()
@@ -191,6 +217,13 @@ class RangeCORSRequestHandler(http.server.SimpleHTTPRequestHandler):
         remaining = length
         try:
             with fs_path.open("rb") as fh:
+                if bytes_per_sec <= 0 and remaining > 0:
+                    try:
+                        self.wfile.flush()
+                        self.request.sendfile(fh, offset=start, count=length)
+                        return
+                    except (AttributeError, OSError):
+                        pass
                 fh.seek(start)
                 while remaining > 0:
                     chunk = fh.read(min(CHUNK_SIZE, remaining))
@@ -307,6 +340,10 @@ def verify_local_data_server(data_dir: Path, throttle_mbps: float | None = None)
 
         # 2. Verify all asset byte sizes and sha256 checksums
         assets: list[dict[str, Any]] = [manifest["centroids"], manifest["prebuiltCatalog"]]
+        if isinstance(manifest.get("vocabulary"), dict):
+            assets.append(manifest["vocabulary"])
+        if isinstance(manifest.get("questionIndex"), dict):
+            assets.append(manifest["questionIndex"])
         for shard in shards:
             assets.extend([shard["parquet"], shard["vectors"], shard["ids"]])
 
@@ -417,7 +454,7 @@ def publish_data_to_orphan_branch(
     tmp_dir = Path(tempfile.mkdtemp(prefix="mls_oer_publish_"))
     try:
         stage_dir = tmp_dir / "stage"
-        shutil.copytree(data_dir, stage_dir, ignore=shutil.ignore_patterns(".git"))
+        shutil.copytree(data_dir, stage_dir, ignore=shutil.ignore_patterns(".git", ".cache", ".etl_cache"))
         (stage_dir / ".nojekyll").write_text("", encoding="utf-8")
         if cname and cname.strip():
             (stage_dir / "CNAME").write_text(f"{cname.strip()}\n", encoding="utf-8")
@@ -476,9 +513,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Local ETL and Range+CORS test harness for MLS OER.")
     mode_group = parser.add_mutually_exclusive_group()
     mode_group.add_argument("--sample", action="store_true", help="Build fast 2-topic sample (BB_01 + CH_01).")
-    mode_group.add_argument("--full", action="store_true", help="Build full corpus across all 31 topics.")
+    mode_group.add_argument("--full", action="store_true", help="Build full corpus across all topics.")
     parser.add_argument("--skip-etl", action="store_true", help="Skip ETL and reuse existing --data-dir output.")
-    parser.add_argument("--input-dir", type=Path, default=DEFAULT_INPUT_DIR, help="Path to _D2L_Exit_Exam directory.")
+    parser.add_argument("--input-dir", type=Path, default=DEFAULT_INPUT_DIR, help="Path to ASCP question bank directory.")
     parser.add_argument("--mappings-dir", type=Path, default=None, help="Directory with *_guideline_mapping.md files.")
     parser.add_argument("--data-dir", type=Path, default=DEFAULT_DATA_DIR, help="Local data directory to build/serve.")
     parser.add_argument("--port-data", type=int, default=8000, help="Port for Range+CORS data server.")

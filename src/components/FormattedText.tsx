@@ -1,7 +1,8 @@
-import { Fragment, type ReactNode } from 'react';
+import { Fragment, memo, type ReactNode } from 'react';
 
-const INLINE_MARKDOWN_RE =
-  /\\([*`\\])|`([^`]+)`|\*\*\*([^\s*](?:[^*]*?[^\s*])?)\*\*\*|\*\*([^\s*](?:[^*]*?[^\s*])?)\*\*|\*([^\s*](?:[^*]*?[^\s*])?)\*/g;
+const INLINE_MARKDOWN_SOURCE =
+  /\\([*`\\])|`([^`]+)`|\*\*\*([^\s*](?:[^*]*?[^\s*])?)\*\*\*|\*\*([^\s*](?:[^*]*?[^\s*])?)\*\*|\*([^\s*](?:[^*]*?[^\s*])?)\*/
+    .source;
 
 /**
  * Parse lightweight inline markdown (`*italic*`, `**bold**`, `***bold italic***`,
@@ -16,10 +17,10 @@ export function renderInlineMarkdown(text: string, keyPrefix = 'md'): ReactNode 
   let lastIndex = 0;
   let tokenIdx = 0;
 
-  INLINE_MARKDOWN_RE.lastIndex = 0;
+  const inlineRe = new RegExp(INLINE_MARKDOWN_SOURCE, 'g');
   let match: RegExpExecArray | null;
 
-  while ((match = INLINE_MARKDOWN_RE.exec(text)) !== null) {
+  while ((match = inlineRe.exec(text)) !== null) {
     if (match.index > lastIndex) {
       nodes.push(text.slice(lastIndex, match.index));
     }
@@ -52,7 +53,7 @@ export function renderInlineMarkdown(text: string, keyPrefix = 'md'): ReactNode 
       );
     }
 
-    lastIndex = INLINE_MARKDOWN_RE.lastIndex;
+    lastIndex = inlineRe.lastIndex;
   }
 
   if (lastIndex === 0) {
@@ -68,6 +69,6 @@ export function renderInlineMarkdown(text: string, keyPrefix = 'md'): ReactNode 
   );
 }
 
-export function FormattedText({ text }: { text: string }) {
+export const FormattedText = memo(function FormattedText({ text }: { text: string }) {
   return <>{renderInlineMarkdown(text)}</>;
-}
+});

@@ -25,22 +25,29 @@ from pipeline.build_shards import (
 from pipeline.parse_mappings import load_guideline_mappings, resolve_ascp_metadata
 from pipeline.parse_md import compute_content_hash, parse_all_markdown
 
-MAPPINGS_DIR = DEFAULT_INPUT_DIR.parent
+MAPPINGS_DIR = DEFAULT_INPUT_DIR
 
-pytestmark = pytest.mark.skipif(
+requires_corpus = pytest.mark.skipif(
     not DEFAULT_INPUT_DIR.exists(),
     reason="Local MLS OER source corpus not present in this environment.",
 )
 
 
+@requires_corpus
 def test_parse_mappings_all_eight() -> None:
     mappings = load_guideline_mappings(MAPPINGS_DIR)
-    expected_discs = {"BB", "CH", "HE", "IM", "LO", "MB", "MI", "UA", "BF"}
+    generalist_discs = {"BB", "CH", "HE", "IM", "LO", "MB", "MI", "UA", "BF"}
+    specialist_discs = {"CG", "CYM", "QLS"}
+    expected_discs = generalist_discs | specialist_discs
     assert set(mappings.disciplines.keys()) == expected_discs
-    for code in expected_discs:
+    for code in generalist_discs:
         info = mappings.disciplines[code]
         assert "MLS" in info.weights
         assert "MLT" in info.weights
+        assert info.total_mapped_topics > 0
+    for code in specialist_discs:
+        info = mappings.disciplines[code]
+        assert "Specialist" in info.weights
         assert info.total_mapped_topics > 0
 
     assert mappings.disciplines["UA"].weights["MLS"].min_pct == 2.0
@@ -78,6 +85,7 @@ def test_parse_mappings_all_eight() -> None:
     assert bf_path == "Body Fluids > Cerebrospinal > Physiology"
 
 
+@requires_corpus
 def test_parse_md_splits_uabf_to_ua_and_bf(tmp_path: Path) -> None:
     mappings = load_guideline_mappings(MAPPINGS_DIR)
     corpus = tmp_path / "corpus"
@@ -136,6 +144,7 @@ B) Incorrect.
     assert by_topic["BF_02"].display_id == "BF_02-AP-0001"
 
 
+@requires_corpus
 def test_parse_md_self_corrected_and_dedup(tmp_path: Path) -> None:
     mappings = load_guideline_mappings(MAPPINGS_DIR)
     corpus = tmp_path / "corpus"
@@ -270,15 +279,15 @@ D) Incorrect: Exceeds standard shelf life.
     assert res.subset_memberships["A1_EE-A1"] == [rec1.id]
 
 
+@requires_corpus
 def test_full_corpus_parse_zero_crashes() -> None:
     mappings = load_guideline_mappings(MAPPINGS_DIR)
     res = parse_all_markdown(DEFAULT_INPUT_DIR, mappings)
 
-    assert res.stats["files_scanned"] >= 1640
-    assert res.stats["unique_questions"] > 50000
-    assert res.stats["duplicates_merged"] > 20000
-    # Fewer than 0.5% malformed blocks in raw source drafts
-    assert res.stats["warnings_count"] / max(1, res.stats["raw_blocks_seen"]) < 0.005
+    assert res.stats["files_scanned"] >= 1000
+    assert res.stats["unique_questions"] > 100000
+    assert res.stats["duplicates_merged"] == 0
+    assert res.stats["warnings_count"] == 0
 
     seen_ids = set()
     seen_norm_keys = set()
@@ -291,10 +300,15 @@ def test_full_corpus_parse_zero_crashes() -> None:
         assert norm_key not in seen_norm_keys
         seen_norm_keys.add(norm_key)
 
-    for subset_idx in range(10):
-        assert any(k.startswith(f"A{subset_idx}_") for k in res.subset_memberships)
+    disciplines_seen = {rec.discipline_code for rec in res.records}
+    topics_seen = {rec.topic_code for rec in res.records}
+    guidelines_seen = {g for rec in res.records for g in json.loads(rec.guidelines_json)}
+    assert {"CG", "CYM", "QLS"}.issubset(disciplines_seen)
+    assert {"IM_03", "IM_04", "IM_05", "IM_06"}.issubset(topics_seen)
+    assert {"CG", "SCYM", "QLS"}.issubset(guidelines_seen)
 
 
+@requires_corpus
 def test_build_shards_sample_and_int8_recall(tmp_path: Path) -> None:
     out_dir = tmp_path / "sample_data"
     manifest = run_etl(
@@ -338,11 +352,16 @@ def test_build_shards_sample_and_int8_recall(tmp_path: Path) -> None:
     for shard_meta in manifest["shards"]:
         pq_path = out_dir / shard_meta["parquet"]["path"]
         vec_path = out_dir / shard_meta["vectors"]["path"]
+        vec_gz_path = out_dir / shard_meta["vectorsGzip"]["path"]
         ids_path = out_dir / shard_meta["ids"]["path"]
 
         assert sha256_file(pq_path) == (shard_meta["parquet"]["bytes"], shard_meta["parquet"]["sha256"])
         assert sha256_file(vec_path) == (shard_meta["vectors"]["bytes"], shard_meta["vectors"]["sha256"])
+        assert sha256_file(vec_gz_path) == (shard_meta["vectorsGzip"]["bytes"], shard_meta["vectorsGzip"]["sha256"])
         assert sha256_file(ids_path) == (shard_meta["ids"]["bytes"], shard_meta["ids"]["sha256"])
+
+        import gzip
+        assert gzip.decompress(vec_gz_path.read_bytes()) == vec_path.read_bytes()
 
         table = pq.read_table(pq_path)
         assert required_cols.issubset(set(table.column_names))
@@ -430,6 +449,7 @@ def test_build_shards_sample_and_int8_recall(tmp_path: Path) -> None:
     assert mean_recall >= 0.95
 
 
+@requires_corpus
 def test_local_server_range_cors_and_throttle(tmp_path: Path) -> None:
     data_dir = tmp_path / "sample_data"
     run_etl(
@@ -480,6 +500,7 @@ def test_local_server_range_cors_and_throttle(tmp_path: Path) -> None:
         server.server_close()
 
 
+@requires_corpus
 def test_validate_prebuilt_issue_submission(tmp_path: Path) -> None:
     from pipeline.validate_prebuilt import (
         PrebuiltValidationError,
@@ -544,6 +565,7 @@ def test_validate_prebuilt_issue_submission(tmp_path: Path) -> None:
         )
 
 
+@requires_corpus
 def test_publish_data_to_orphan_branch(tmp_path: Path) -> None:
     import shutil
     import subprocess
@@ -621,3 +643,189 @@ def test_publish_data_to_orphan_branch(tmp_path: Path) -> None:
     assert guard_res.returncode == 2
     assert "--allow-sample-publish" in guard_res.stderr
     assert not (tmp_path / "unused_sample_out").exists()
+
+
+@requires_corpus
+def test_guideline_tags_parsed_and_mb_excludes_generalist(tmp_path: Path) -> None:
+    mappings = load_guideline_mappings(MAPPINGS_DIR)
+
+    # BB_01-A-01 should have MLT, MLS, BB, SBB
+    bb01 = mappings.by_code["BB_01-A-01"]
+    assert bb01.guidelines == ["MLT", "MLS", "BB", "SBB"]
+
+    # BB_06-A-01 (Lab Ops under BB) should exclude MLT and MLS
+    bb06 = mappings.by_code["BB_06-A-01"]
+    assert "MLT" not in bb06.guidelines
+    assert "MLS" not in bb06.guidelines
+    assert bb06.guidelines == ["BB", "SBB"]
+
+    # LO_01-E-00 (Basic Management Principles) is MLS only
+    lo_mgmt = mappings.by_code["LO_01-E-00"]
+    assert lo_mgmt.guidelines == ["MLS"]
+
+    # MB must never include MLT or MLS even if a synthetic mapping file lists them
+    synthetic_mb = tmp_path / "MB_guideline_mapping.md"
+    synthetic_mb.write_text(
+        "# Molecular Biology (MB)\n\n"
+        "| Input Folder Name | Official ASCP BOC Guideline Mapping | Guideline | Status |\n"
+        "| :--- | :--- | :--- | :--- |\n"
+        "| `MB_01-A-01_Sugars` | **Molecular Science** > **Nucleic Acid Chemistry** > **Sugars** | MLT, MLS, MB, SMB | ok |\n"
+        "| `MB_04-F-01-a_Budgets` | **Laboratory Operations** > **Laboratory Administration** > **Budgets** | SMB | ok |\n",
+        encoding="utf-8",
+    )
+    syn_mappings = load_guideline_mappings(tmp_path)
+    assert syn_mappings.by_code["MB_01-A-01"].guidelines == ["MB", "SMB"]
+    assert syn_mappings.by_code["MB_04-F-01-a"].guidelines == ["SMB"]
+
+
+@requires_corpus
+def test_refresh_guidelines_updates_parquet_and_manifest(tmp_path: Path) -> None:
+    from pipeline.build_shards import refresh_guidelines_in_output_dir
+
+    out_dir = tmp_path / "sample_refresh"
+    run_etl(
+        input_dir=DEFAULT_INPUT_DIR,
+        mappings_dir=MAPPINGS_DIR,
+        output_dir=out_dir,
+        topics_filter={"LO_01"},
+        batch_size=128,
+        extra_input_files=[],
+    )
+    manifest = refresh_guidelines_in_output_dir(out_dir, MAPPINGS_DIR)
+    assert "MLS" in manifest["guidelines"]
+    assert "MLT" in manifest["guidelines"]
+
+    lo_shard = next(s for s in manifest["shards"] if s["topicCode"] == "LO_01")
+    assert lo_shard["guidelineHistogram"]["MLS"] > lo_shard["guidelineHistogram"]["MLT"]
+    assert "MLS" in lo_shard["guidelineStats"]
+    assert lo_shard["guidelineStats"]["MLS"]["questionCount"] == lo_shard["guidelineHistogram"]["MLS"]
+
+    table = pq.read_table(out_dir / lo_shard["parquet"]["path"])
+    assert "guidelines_json" in table.column_names
+    sample_gs = [json.loads(v) for v in table.column("guidelines_json").to_pylist()]
+    assert all(isinstance(g, list) and len(g) > 0 for g in sample_gs)
+
+
+def test_incremental_embedding_cache_hit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import pipeline.build_shards as bs
+
+    cache_dir = tmp_path / "embed_cache"
+    texts = [
+        "Blood Banking > Donors | Objective: Deferral | Question: Donor deferral? | Answer: Yes",
+        "Chemistry > Electrolytes | Objective: Sodium | Question: Normal Na? | Answer: 140",
+    ]
+    encode_calls = 0
+
+    class DummyModel:
+        def __init__(self, *_args: object, **_kwargs: object) -> None:
+            pass
+
+        def encode(self, batch: list[str], **_kwargs: object) -> np.ndarray:
+            nonlocal encode_calls
+            encode_calls += 1
+            rng = np.random.default_rng(123)
+            vecs = rng.normal(size=(len(batch), bs.EMBEDDING_DIM)).astype(np.float32)
+            vecs /= np.linalg.norm(vecs, axis=1, keepdims=True)
+            return vecs
+
+    monkeypatch.setattr(bs, "SentenceTransformer", DummyModel)
+
+    first = bs._encode_texts_cached(
+        embed_texts=texts,
+        model_id=bs.EMBEDDING_MODEL_ID,
+        device="cpu",
+        batch_size=32,
+        cache_dir=cache_dir,
+    )
+    assert encode_calls == 1
+    assert first.shape == (2, bs.EMBEDDING_DIM)
+
+    # Second call with identical texts must hit disk cache and skip model.encode completely
+    second = bs._encode_texts_cached(
+        embed_texts=texts,
+        model_id=bs.EMBEDDING_MODEL_ID,
+        device="cpu",
+        batch_size=32,
+        cache_dir=cache_dir,
+    )
+    assert encode_calls == 1
+    assert np.allclose(first, second, atol=1e-7)
+
+
+def test_synthetic_parse_local_etag_and_question_index_validation(tmp_path: Path) -> None:
+    from pipeline.validate_prebuilt import load_question_index_from_data_dir
+
+    mappings_dir = tmp_path / "mappings"
+    mappings_dir.mkdir()
+    (mappings_dir / "BB_guideline_mapping.md").write_text(
+        "# Blood Banking (BB)\n\n"
+        "* **MLS:** 17–22%\n"
+        "* **MLT:** 15–20%\n\n"
+        "| Input Folder Name | Official ASCP BOC Guideline Mapping | Guideline | Status |\n"
+        "| :--- | :--- | :--- | :--- |\n"
+        "| `BB_01-A-01_Donors` | **Blood Products** > **Donors** > **Donor Selection** | MLT, MLS | ok |\n",
+        encoding="utf-8",
+    )
+    mappings = load_guideline_mappings(mappings_dir)
+
+    corpus_dir = tmp_path / "corpus" / "BB"
+    corpus_dir.mkdir(parents=True)
+    (corpus_dir / "BB_01_AP.md").write_text(
+        "> **Topic**: `BB_01` Blood Products\n"
+        "> **Cognitive Level**: Apply\n\n"
+        "**Question 1**\n"
+        "**Question Type:** `MC`\n"
+        "**Assessment Objective:** Donor deferral criteria.\n"
+        "**Question Text:** Which donor temperature requires temporary deferral?\n"
+        "**Options:**\n"
+        "A) 37.0 C\n"
+        "B) 38.0 C\n"
+        "**Feedback:**\n"
+        "A) Incorrect.\n"
+        "B) Correct! Above 37.5 C.\n"
+        "**Difficulty Level:** 4\n"
+        "**Source:** BB_01-A-01_Donors.md\n",
+        encoding="utf-8",
+    )
+
+    parse_res = parse_all_markdown(corpus_dir.parent, mappings)
+    assert len(parse_res.records) == 1
+    rec = parse_res.records[0]
+    assert rec.correct_answer_text == "38.0 C"
+    assert rec.option_texts == ("37.0 C", "38.0 C")
+    assert rec.guidelines == ("MLT", "MLS")
+    assert rec.subset_tags == ("Core_Pool",)
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    q_index_file = data_dir / "question_index.json"
+    q_index_file.write_text(
+        json.dumps({rec.id: [rec.discipline_code, rec.bloom_level, rec.difficulty]}),
+        encoding="utf-8",
+    )
+    loaded_idx = load_question_index_from_data_dir(data_dir)
+    assert loaded_idx[rec.id] == {
+        "discipline_code": "BB",
+        "bloom_level": "AP",
+        "difficulty": 4,
+    }
+
+    server = create_data_server(data_dir, host="127.0.0.1", port=0, quiet=True)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        url = f"http://127.0.0.1:{port}/question_index.json"
+        with urllib.request.urlopen(url, timeout=5) as resp:
+            assert resp.status == 200
+            etag = resp.headers.get("ETag")
+            assert etag
+
+        req_304 = urllib.request.Request(url, headers={"If-None-Match": etag})
+        with pytest.raises(urllib.error.HTTPError) as exc_info:
+            urllib.request.urlopen(req_304, timeout=5)
+        assert exc_info.value.code == 304
+    finally:
+        server.shutdown()
+        server.server_close()
+

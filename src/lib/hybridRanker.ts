@@ -87,28 +87,134 @@ export function scoreInt8MultiShard(
   topK = 200,
 ): DenseShardHit[] {
   if (loadedShards.length === 0 || topK <= 0) return [];
-  const hits: DenseShardHit[] = [];
   const inv127 = 1.0 / 127.0;
+  const heapDots = new Float64Array(topK);
+  const heapShardIdx = new Int32Array(topK);
+  const heapRowIdx = new Int32Array(topK);
+  let heapSize = 0;
 
-  for (const shard of loadedShards) {
-    const { shardId, ids, vectors, dim } = shard;
+  const siftUp = (idx: number) => {
+    let i = idx;
+    while (i > 0) {
+      const parent = (i - 1) >> 1;
+      if (heapDots[parent] <= heapDots[i]) break;
+      const tmpDot = heapDots[parent];
+      heapDots[parent] = heapDots[i];
+      heapDots[i] = tmpDot;
+      const tmpShard = heapShardIdx[parent];
+      heapShardIdx[parent] = heapShardIdx[i];
+      heapShardIdx[i] = tmpShard;
+      const tmpRow = heapRowIdx[parent];
+      heapRowIdx[parent] = heapRowIdx[i];
+      heapRowIdx[i] = tmpRow;
+      i = parent;
+    }
+  };
+
+  const siftDown = (idx: number, size: number) => {
+    let i = idx;
+    while (true) {
+      const left = (i << 1) + 1;
+      if (left >= size) break;
+      const right = left + 1;
+      const smallest = right < size && heapDots[right] < heapDots[left] ? right : left;
+      if (heapDots[i] <= heapDots[smallest]) break;
+      const tmpDot = heapDots[i];
+      heapDots[i] = heapDots[smallest];
+      heapDots[smallest] = tmpDot;
+      const tmpShard = heapShardIdx[i];
+      heapShardIdx[i] = heapShardIdx[smallest];
+      heapShardIdx[smallest] = tmpShard;
+      const tmpRow = heapRowIdx[i];
+      heapRowIdx[i] = heapRowIdx[smallest];
+      heapRowIdx[smallest] = tmpRow;
+      i = smallest;
+    }
+  };
+
+  for (let sIdx = 0; sIdx < loadedShards.length; sIdx += 1) {
+    const { ids, vectors, dim } = loadedShards[sIdx];
     const count = ids.length;
-    for (let i = 0; i < count; i++) {
+    const limit8 = dim - 7;
+    for (let i = 0; i < count; i += 1) {
       const base = i * dim;
       let dot = 0;
-      for (let d = 0; d < dim; d++) {
+      let d = 0;
+      for (; d < limit8; d += 8) {
+        dot +=
+          queryVec[d] * vectors[base + d] +
+          queryVec[d + 1] * vectors[base + d + 1] +
+          queryVec[d + 2] * vectors[base + d + 2] +
+          queryVec[d + 3] * vectors[base + d + 3] +
+          queryVec[d + 4] * vectors[base + d + 4] +
+          queryVec[d + 5] * vectors[base + d + 5] +
+          queryVec[d + 6] * vectors[base + d + 6] +
+          queryVec[d + 7] * vectors[base + d + 7];
+      }
+      for (; d < dim; d += 1) {
         dot += queryVec[d] * vectors[base + d];
       }
-      hits.push({
-        id: ids[i],
-        shardId,
-        cosine: dot * inv127,
-      });
+
+      if (heapSize < topK) {
+        heapDots[heapSize] = dot;
+        heapShardIdx[heapSize] = sIdx;
+        heapRowIdx[heapSize] = i;
+        siftUp(heapSize);
+        heapSize += 1;
+      } else if (dot > heapDots[0]) {
+        heapDots[0] = dot;
+        heapShardIdx[0] = sIdx;
+        heapRowIdx[0] = i;
+        siftDown(0, heapSize);
+      }
     }
   }
 
+  const hits: DenseShardHit[] = new Array(heapSize);
+  for (let i = 0; i < heapSize; i += 1) {
+    const shard = loadedShards[heapShardIdx[i]];
+    hits[i] = {
+      id: shard.ids[heapRowIdx[i]],
+      shardId: shard.shardId,
+      cosine: heapDots[i] * inv127,
+    };
+  }
   hits.sort((a, b) => b.cosine - a.cosine);
-  return hits.slice(0, topK);
+  return hits;
+}
+
+interface PreparedShardMeta {
+  shard: ShardManifest;
+  topicCodeLower: string;
+  disciplineCodeLower: string;
+  topicText: string;
+  keywords: string[];
+  hierarchyBlob: string;
+}
+
+const preparedShardMetaCache = new WeakMap<ManifestData, PreparedShardMeta[]>();
+
+function getPreparedShardMeta(manifest: ManifestData): PreparedShardMeta[] {
+  const cached = preparedShardMetaCache.get(manifest);
+  if (cached) return cached;
+  const prepared: PreparedShardMeta[] = manifest.shards.map((shard) => {
+    const discTree = manifest.disciplines[shard.disciplineCode]?.level2Topics ?? {};
+    const subtopicEntries = discTree[shard.topicName] ?? {};
+    const hierarchyBlob = Object.entries(subtopicEntries)
+      .flatMap(([sub, leaves]) => [sub, ...leaves])
+      .join(' ')
+      .toLowerCase();
+    return {
+      shard,
+      topicCodeLower: shard.topicCode.toLowerCase(),
+      disciplineCodeLower: shard.disciplineCode.toLowerCase(),
+      topicText: `${shard.topicCode} ${shard.topicName} ${shard.disciplineCode} ${shard.disciplineName}`.toLowerCase(),
+      keywords: shard.topKeywords.map((k) => k.toLowerCase()),
+      hierarchyBlob,
+    };
+  });
+  preparedShardMetaCache.set(manifest, prepared);
+  return prepared;
 }
 
 export function recommendShardsByKeywords(
@@ -120,24 +226,16 @@ export function recommendShardsByKeywords(
   if (tokens.length === 0) return [];
 
   const recommendations: ShardKeywordRecommendation[] = [];
+  const preparedShards = getPreparedShardMeta(manifest);
 
-  for (const shard of manifest.shards) {
+  for (const meta of preparedShards) {
     let score = 0;
     const matchedTerms: string[] = [];
-
-    const topicText = `${shard.topicCode} ${shard.topicName} ${shard.disciplineCode} ${shard.disciplineName}`.toLowerCase();
-    const keywords = shard.topKeywords.map((k) => k.toLowerCase());
-
-    const discTree = manifest.disciplines[shard.disciplineCode]?.level2Topics ?? {};
-    const subtopicEntries = discTree[shard.topicName] ?? {};
-    const hierarchyBlob = Object.entries(subtopicEntries)
-      .flatMap(([sub, leaves]) => [sub, ...leaves])
-      .join(' ')
-      .toLowerCase();
+    const { shard, topicCodeLower, disciplineCodeLower, topicText, keywords, hierarchyBlob } = meta;
 
     for (const tok of tokens) {
       let matched = false;
-      if (shard.topicCode.toLowerCase() === tok || shard.disciplineCode.toLowerCase() === tok) {
+      if (topicCodeLower === tok || disciplineCodeLower === tok) {
         score += 5;
         matched = true;
       }

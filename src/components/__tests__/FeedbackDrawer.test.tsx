@@ -1,5 +1,5 @@
 import 'fake-indexeddb/auto';
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FeedbackDrawer } from '@/components/FeedbackDrawer';
@@ -109,8 +109,10 @@ describe('FeedbackDrawer', () => {
     await user.type(screen.getByLabelText(/GitHub Personal Access Token/i), 'ghp_abc_123');
     await user.click(screen.getByRole('button', { name: /Connect Token/i }));
 
-    expect(onSessionChange).toHaveBeenCalled();
-    expect(sessionBox.current?.username).toBe('dr_mls');
+    await waitFor(() => {
+      expect(onSessionChange).toHaveBeenCalled();
+      expect(sessionBox.current?.username).toBe('dr_mls');
+    });
 
     rerender(
       <FeedbackDrawer

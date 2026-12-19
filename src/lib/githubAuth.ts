@@ -1,8 +1,13 @@
 import { getGitHubConfig } from '@/config/github';
-import { db } from './db';
+import {
+  clearUserWorkspaceDb,
+  localDb,
+  setActiveWorkspaceScope,
+} from './db';
 
 export interface GitHubSession {
   accessToken: string;
+  githubId?: number;
   username: string;
   name: string | null;
   avatarUrl: string | null;
@@ -10,10 +15,20 @@ export interface GitHubSession {
   scopes: string[];
   verifiedEmails?: string[];
   connectedAt: string;
+  sharedDevice?: boolean;
 }
 
 const SESSION_KEY = 'githubSession';
+const SESSION_STORAGE_KEY = 'mls_oer_github_session';
 const OAUTH_STATE_STORAGE_KEY = 'mls_oer_github_oauth_state';
+const OAUTH_SHARED_DEVICE_KEY = 'mls_oer_oauth_shared_device';
+
+export function getUserScopeKey(session: Pick<GitHubSession, 'githubId' | 'username'>): string {
+  if (typeof session.githubId === 'number' && Number.isFinite(session.githubId)) {
+    return `gh_id_${session.githubId}`;
+  }
+  return `gh_${session.username.trim().toLowerCase()}`;
+}
 
 function generateOAuthState(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -57,6 +72,7 @@ async function fetchVerifiedGitHubEmails(token: string): Promise<string[]> {
 }
 
 async function fetchGitHubViewer(token: string): Promise<{
+  id?: number;
   login: string;
   name: string | null;
   avatar_url: string | null;
@@ -94,6 +110,7 @@ async function fetchGitHubViewer(token: string): Promise<{
     .filter((s) => s.length > 0);
 
   const data = (await response.json()) as {
+    id?: number;
     login?: string;
     name?: string | null;
     avatar_url?: string | null;
@@ -104,6 +121,7 @@ async function fetchGitHubViewer(token: string): Promise<{
   }
 
   return {
+    id: typeof data.id === 'number' ? data.id : undefined,
     login: data.login,
     name: data.name ?? null,
     avatar_url: data.avatar_url ?? null,
@@ -140,17 +158,17 @@ export function isEducatorContributor(
   return session.verifiedEmails.some((email) => isEmailAllowed(email, allowlist));
 }
 
-export async function getGitHubSession(): Promise<GitHubSession | null> {
-  const record = await db.appState.get(SESSION_KEY);
-  if (!record || typeof record.value !== 'object' || record.value === null) {
+function normalizeStoredSession(raw: unknown): GitHubSession | null {
+  if (!raw || typeof raw !== 'object') {
     return null;
   }
-  const session = record.value as Partial<GitHubSession>;
+  const session = raw as Partial<GitHubSession>;
   if (!session.accessToken || !session.username) {
     return null;
   }
   return {
     accessToken: session.accessToken,
+    githubId: typeof session.githubId === 'number' ? session.githubId : undefined,
     username: session.username,
     name: session.name ?? null,
     avatarUrl: session.avatarUrl ?? null,
@@ -160,21 +178,76 @@ export async function getGitHubSession(): Promise<GitHubSession | null> {
       ? session.verifiedEmails.filter((e): e is string => typeof e === 'string')
       : [],
     connectedAt: session.connectedAt ?? new Date().toISOString(),
+    sharedDevice: Boolean(session.sharedDevice),
   };
 }
 
+export async function getGitHubSession(): Promise<GitHubSession | null> {
+  if (typeof window !== 'undefined') {
+    try {
+      const raw = window.sessionStorage.getItem(SESSION_STORAGE_KEY);
+      if (raw) {
+        const parsed = normalizeStoredSession(JSON.parse(raw));
+        if (parsed) {
+          return parsed;
+        }
+      }
+    } catch {
+      // ignore sessionStorage read/parse errors
+    }
+  }
+  const record = await localDb.appState.get(SESSION_KEY);
+  return normalizeStoredSession(record?.value);
+}
+
 export async function saveGitHubSession(session: GitHubSession): Promise<void> {
-  await db.appState.put({
+  if (session.sharedDevice && typeof window !== 'undefined') {
+    try {
+      window.sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(session));
+      await localDb.appState.delete(SESSION_KEY);
+      return;
+    } catch {
+      // fall through to IndexedDB if sessionStorage is unavailable
+    }
+  }
+  if (typeof window !== 'undefined') {
+    try {
+      window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
+    } catch {
+      // ignore sessionStorage errors
+    }
+  }
+  await localDb.appState.put({
     key: SESSION_KEY,
     value: session,
   });
 }
 
-export async function signOutGitHub(): Promise<void> {
-  await db.appState.delete(SESSION_KEY);
+export async function signOutGitHub(
+  options: { clearUserCache?: boolean } = {},
+): Promise<void> {
+  const current = await getGitHubSession();
+  if (typeof window !== 'undefined') {
+    try {
+      window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
+      window.sessionStorage.removeItem(OAUTH_SHARED_DEVICE_KEY);
+    } catch {
+      // ignore sessionStorage errors
+    }
+  }
+  await localDb.appState.delete(SESSION_KEY);
+  setActiveWorkspaceScope('local');
+
+  const shouldClearUserCache = options.clearUserCache ?? Boolean(current?.sharedDevice);
+  if (shouldClearUserCache && current) {
+    await clearUserWorkspaceDb(getUserScopeKey(current));
+  }
 }
 
-export async function signInWithPersonalToken(rawToken: string): Promise<GitHubSession> {
+export async function signInWithPersonalToken(
+  rawToken: string,
+  options: { sharedDevice?: boolean } = {},
+): Promise<GitHubSession> {
   const token = rawToken.trim();
   if (!token) {
     throw new Error('Please paste a GitHub Personal Access Token.');
@@ -182,6 +255,7 @@ export async function signInWithPersonalToken(rawToken: string): Promise<GitHubS
   const viewer = await fetchGitHubViewer(token);
   const session: GitHubSession = {
     accessToken: token,
+    githubId: viewer.id,
     username: viewer.login,
     name: viewer.name,
     avatarUrl: viewer.avatar_url,
@@ -189,6 +263,7 @@ export async function signInWithPersonalToken(rawToken: string): Promise<GitHubS
     scopes: viewer.scopes,
     verifiedEmails: viewer.verifiedEmails,
     connectedAt: new Date().toISOString(),
+    sharedDevice: Boolean(options.sharedDevice),
   };
   await saveGitHubSession(session);
   return session;
@@ -222,8 +297,19 @@ export function buildGitHubAuthorizeUrl(): { url: string; state: string; redirec
   };
 }
 
-export function startGitHubOAuthFlow(): void {
+export function startGitHubOAuthFlow(options: { sharedDevice?: boolean } = {}): void {
   const { url } = buildGitHubAuthorizeUrl();
+  if (typeof window !== 'undefined') {
+    try {
+      if (options.sharedDevice) {
+        window.sessionStorage.setItem(OAUTH_SHARED_DEVICE_KEY, '1');
+      } else {
+        window.sessionStorage.removeItem(OAUTH_SHARED_DEVICE_KEY);
+      }
+    } catch {
+      // ignore storage restriction errors
+    }
+  }
   window.location.assign(url);
 }
 
@@ -350,8 +436,17 @@ export async function completeGitHubOAuthCallback(
         ? tokenPayload.scope.split(/[,\s]+/).filter(Boolean)
         : viewer.scopes;
 
+      let sharedDevice = false;
+      try {
+        sharedDevice = window.sessionStorage.getItem(OAUTH_SHARED_DEVICE_KEY) === '1';
+        window.sessionStorage.removeItem(OAUTH_SHARED_DEVICE_KEY);
+      } catch {
+        sharedDevice = false;
+      }
+
       const session: GitHubSession = {
         accessToken: tokenPayload.access_token,
+        githubId: viewer.id,
         username: viewer.login,
         name: viewer.name,
         avatarUrl: viewer.avatar_url,
@@ -359,6 +454,7 @@ export async function completeGitHubOAuthCallback(
         scopes: parsedScopes,
         verifiedEmails: viewer.verifiedEmails,
         connectedAt: new Date().toISOString(),
+        sharedDevice,
       };
       await saveGitHubSession(session);
       clearQueryParams();

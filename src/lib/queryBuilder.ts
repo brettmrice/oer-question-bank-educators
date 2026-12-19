@@ -26,19 +26,29 @@ export function escapeSqlLike(value: string): string {
 
 export function selectTargetShards(
   manifest: ManifestData,
-  filters: Pick<FilterState, 'disciplines' | 'topicCodes'> & { ascpPaths?: string[] },
+  filters: Pick<FilterState, 'disciplines' | 'topicCodes'> & {
+    ascpPaths?: string[];
+    guidelines?: string[];
+  },
 ): ShardManifest[] {
+  const hasGuidelines = (filters.guidelines?.length ?? 0) > 0;
+  const matchesGuideline = (s: ShardManifest): boolean => {
+    if (!hasGuidelines) return true;
+    if (!s.guidelineHistogram) return true;
+    return filters.guidelines!.some((g) => (s.guidelineHistogram?.[g] ?? 0) > 0);
+  };
+
   const hasAscpPaths = (filters.ascpPaths?.length ?? 0) > 0;
   if (!hasAscpPaths) {
     if (filters.topicCodes.length > 0) {
       const allowed = new Set(filters.topicCodes);
-      return manifest.shards.filter((s) => allowed.has(s.topicCode));
+      return manifest.shards.filter((s) => allowed.has(s.topicCode) && matchesGuideline(s));
     }
     if (filters.disciplines.length > 0) {
       const allowed = new Set(filters.disciplines);
-      return manifest.shards.filter((s) => allowed.has(s.disciplineCode));
+      return manifest.shards.filter((s) => allowed.has(s.disciplineCode) && matchesGuideline(s));
     }
-    return manifest.shards;
+    return manifest.shards.filter(matchesGuideline);
   }
 
   const allowedTopics = new Set(filters.topicCodes);
@@ -50,9 +60,10 @@ export function selectTargetShards(
   );
   return manifest.shards.filter(
     (s) =>
-      allowedTopics.has(s.topicCode) ||
-      allowedDiscs.has(s.disciplineCode) ||
-      allowedDiscNames.has(s.disciplineName),
+      (allowedTopics.has(s.topicCode) ||
+        allowedDiscs.has(s.disciplineCode) ||
+        allowedDiscNames.has(s.disciplineName)) &&
+      matchesGuideline(s),
   );
 }
 
@@ -127,6 +138,14 @@ export function buildWhereClause(
     const minVal = Math.max(1, Math.min(10, Math.floor(filters.difficultyMin)));
     const maxVal = Math.max(minVal, Math.min(10, Math.floor(filters.difficultyMax)));
     clauses.push(`difficulty BETWEEN ${minVal} AND ${maxVal}`);
+  }
+
+  if (filters.guidelines.length > 0) {
+    const gMatches = filters.guidelines.map((g) => {
+      const escaped = escapeSqlLike(g.replace(/"/g, '\\"'));
+      return `guidelines_json ILIKE '%"${escaped}"%' ESCAPE '\\'`;
+    });
+    clauses.push(`(${gMatches.join(' OR ')})`);
   }
 
   if (filters.subsetTags.length > 0) {
@@ -249,6 +268,7 @@ export function buildQuestionQuery(
       ascp_subtopic,
       leaf_topic,
       ascp_path,
+      guidelines_json,
       subset_tags_json,
       bloom_level,
       difficulty,
@@ -307,6 +327,7 @@ export function buildQuestionsByIdsQuery(
       ascp_subtopic,
       leaf_topic,
       ascp_path,
+      guidelines_json,
       subset_tags_json,
       bloom_level,
       difficulty,
@@ -445,6 +466,7 @@ const QUESTION_COLUMNS = `
   ascp_subtopic,
   leaf_topic,
   ascp_path,
+  guidelines_json,
   subset_tags_json,
   bloom_level,
   difficulty,
@@ -499,12 +521,14 @@ export function buildSemanticCandidateQueries(
     const hitExpr = tokenPredicates
       .map((pred) => `CASE WHEN ${pred} THEN 1 ELSE 0 END`)
       .join(' + ');
-    const anyMatch = `(${tokenPredicates.join(' OR ')})`;
-    const kwWhere = baseWhere ? `${baseWhere} AND ${anyMatch}` : `WHERE ${anyMatch}`;
     keywordSql = `
-      SELECT ${QUESTION_COLUMNS}, (${hitExpr}) AS kw_hits
-      FROM ${source}
-      ${kwWhere}
+      SELECT *
+      FROM (
+        SELECT ${QUESTION_COLUMNS}, (${hitExpr}) AS kw_hits
+        FROM ${source}
+        ${baseWhere}
+      ) AS kw_scored
+      WHERE kw_hits > 0
       ORDER BY kw_hits DESC, topic_code ASC
       LIMIT ${Math.max(1, maxKeywordCandidates)}
     `.trim();

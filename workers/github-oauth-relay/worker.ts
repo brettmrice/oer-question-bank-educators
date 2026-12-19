@@ -9,33 +9,46 @@ interface ExchangeRequestBody {
   redirect_uri?: unknown;
 }
 
-function parseAllowedOrigins(raw: string | undefined): string[] {
-  if (!raw) return [];
-  return raw
+const MAX_OAUTH_CODE_LENGTH = 256;
+const UPSTREAM_TIMEOUT_MS = 8000;
+
+let cachedOriginsRaw: string | undefined;
+let cachedAllowAny = false;
+let cachedOriginSet = new Set<string>();
+
+function getAllowedOriginSet(raw: string | undefined): { allowAny: boolean; set: Set<string> } {
+  const normalized = raw ?? '';
+  if (cachedOriginsRaw === normalized) {
+    return { allowAny: cachedAllowAny, set: cachedOriginSet };
+  }
+  const entries = normalized
     .split(',')
     .map((item) => item.trim().replace(/\/+$/, ''))
     .filter((item) => item.length > 0);
+  cachedOriginsRaw = normalized;
+  cachedAllowAny = entries.length === 0 || entries.includes('*');
+  cachedOriginSet = new Set(entries);
+  return { allowAny: cachedAllowAny, set: cachedOriginSet };
 }
 
-function resolveCorsHeaders(request: Request, env: Env): Record<string, string> | null {
-  const origin = request.headers.get('Origin')?.replace(/\/+$/, '') ?? '';
-  const allowList = parseAllowedOrigins(env.ALLOWED_ORIGINS);
-  const allowed =
-    allowList.length === 0 ||
-    allowList.includes('*') ||
-    (origin.length > 0 && allowList.includes(origin));
-
-  if (!allowed) {
-    return null;
-  }
-
+function buildCorsHeaders(origin: string): Record<string, string> {
   return {
     'Access-Control-Allow-Origin': origin || '*',
-    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type',
     'Access-Control-Max-Age': '86400',
     Vary: 'Origin',
   };
+}
+
+function resolveCorsHeaders(request: Request, env: Env): Record<string, string> | null {
+  const origin = request.headers.get('Origin')?.replace(/\/+$/, '') ?? '';
+  const { allowAny, set } = getAllowedOriginSet(env.ALLOWED_ORIGINS);
+  const allowed = allowAny || (origin.length > 0 && set.has(origin));
+  if (!allowed) {
+    return null;
+  }
+  return buildCorsHeaders(origin);
 }
 
 function jsonResponse(
@@ -55,7 +68,25 @@ function jsonResponse(
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
+    const url = new URL(request.url);
     const corsHeaders = resolveCorsHeaders(request, env);
+
+    // Allow originless uptime/curl checks on GET /health, while still rejecting disallowed Origins.
+    if (request.method === 'GET' && url.pathname === '/health') {
+      const hasOrigin = Boolean(request.headers.get('Origin'));
+      if (hasOrigin && !corsHeaders) {
+        return new Response(JSON.stringify({ error: 'origin_not_allowed' }), {
+          status: 403,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return jsonResponse(
+        { ok: true, service: 'mls-oer-github-oauth-relay' },
+        200,
+        corsHeaders ?? buildCorsHeaders('*'),
+      );
+    }
+
     if (!corsHeaders) {
       return new Response(JSON.stringify({ error: 'origin_not_allowed' }), {
         status: 403,
@@ -65,11 +96,6 @@ export default {
 
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: corsHeaders });
-    }
-
-    const url = new URL(request.url);
-    if (request.method === 'GET' && url.pathname === '/health') {
-      return jsonResponse({ ok: true, service: 'mls-oer-github-oauth-relay' }, 200, corsHeaders);
     }
 
     if (request.method !== 'POST' || url.pathname !== '/oauth/exchange') {
@@ -88,6 +114,9 @@ export default {
     if (!code) {
       return jsonResponse({ error: 'missing_code' }, 400, corsHeaders);
     }
+    if (code.length > MAX_OAUTH_CODE_LENGTH) {
+      return jsonResponse({ error: 'invalid_code' }, 400, corsHeaders);
+    }
 
     if (!env.GITHUB_CLIENT_ID || !env.GITHUB_CLIENT_SECRET) {
       return jsonResponse({ error: 'relay_misconfigured' }, 500, corsHeaders);
@@ -102,16 +131,37 @@ export default {
       githubPayload.redirect_uri = redirectUri;
     }
 
-    const upstream = await fetch('https://github.com/login/oauth/access_token', {
-      method: 'POST',
-      headers: {
-        Accept: 'application/json',
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(githubPayload),
-    });
+    let upstream: Response;
+    try {
+      upstream = await fetch('https://github.com/login/oauth/access_token', {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(githubPayload),
+        signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+      });
+    } catch {
+      return jsonResponse({ error: 'upstream_unreachable' }, 502, corsHeaders);
+    }
 
-    const data = await upstream.json();
-    return jsonResponse(data, upstream.status, corsHeaders);
+    const contentType = upstream.headers.get('Content-Type') ?? '';
+    if (!contentType.toLowerCase().includes('application/json')) {
+      return jsonResponse(
+        { error: 'upstream_invalid_response', status: upstream.status },
+        502,
+        corsHeaders,
+      );
+    }
+
+    return new Response(upstream.body, {
+      status: upstream.status,
+      headers: {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+        ...corsHeaders,
+      },
+    });
   },
 };

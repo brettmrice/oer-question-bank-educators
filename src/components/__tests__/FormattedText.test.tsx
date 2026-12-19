@@ -40,4 +40,20 @@ describe('FormattedText', () => {
       screen.getByText('Count = 2 * 3 * 4 and literal *star*'),
     ).toBeInTheDocument();
   });
+
+  it('terminates cleanly on nested bold/italic markdown containing inline code', () => {
+    const { container } = render(
+      <FormattedText text="**bold with `inline code` inside** and ***bold italic `code` span***" />,
+    );
+
+    const strongs = container.querySelectorAll('strong');
+    expect(strongs).toHaveLength(2);
+    expect(strongs[0].querySelector('code')).toHaveTextContent('inline code');
+    expect(strongs[0]).toHaveTextContent('bold with inline code inside');
+
+    const em = strongs[1].querySelector('em');
+    expect(em).toBeInTheDocument();
+    expect(em?.querySelector('code')).toHaveTextContent('code');
+    expect(em).toHaveTextContent('bold italic code span');
+  });
 });

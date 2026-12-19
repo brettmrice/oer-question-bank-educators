@@ -10,14 +10,17 @@ from pydantic import BaseModel, Field
 
 DISCIPLINE_NAMES: dict[str, str] = {
     "BB": "Blood Banking",
-    "CH": "Clinical Chemistry",
+    "CH": "Chemistry",
     "HE": "Hematology",
-    "IM": "Clinical Immunology",
+    "IM": "Immunology",
     "LO": "Laboratory Operations",
     "MB": "Molecular Biology",
-    "MI": "Clinical Microbiology",
+    "MI": "Microbiology",
     "UA": "Urinalysis",
     "BF": "Body Fluids",
+    "CG": "Cytogenetics",
+    "CYM": "Cytometry",
+    "QLS": "Laboratory Safety",
 }
 
 DISCIPLINE_ALIASES: dict[str, str] = {}
@@ -63,6 +66,7 @@ class MappingEntry(BaseModel):
     leaf_topic: str
     segments: list[str]
     ascp_path: str
+    guidelines: list[str] = Field(default_factory=list)
 
 
 class DisciplineInfo(BaseModel):
@@ -81,19 +85,25 @@ class GuidelineMappings(BaseModel):
     by_folder: dict[str, MappingEntry] = Field(default_factory=dict)
     by_code: dict[str, MappingEntry] = Field(default_factory=dict)
     entries: list[MappingEntry] = Field(default_factory=list)
+    resolution_cache: dict[
+        tuple[str, str, str, str],
+        tuple[str, str, str, str, tuple[str, ...]],
+    ] = Field(default_factory=dict, exclude=True, repr=False)
 
 
 _H1_RE = re.compile(r"^#\s+(.+?)\s*\(([A-Z]+)\)")
 _BULLET_RE = re.compile(r"^\*\s+\*\*([^*:]+):\*\*\s*(.+)$")
 _PCT_RANGE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*[–-]\s*(\d+(?:\.\d+)?)%")
 _CODE_PREFIX_RE = re.compile(r"^([A-Z]+_\d{2}(?:-[A-Za-z0-9]+)*?)(?:-__|_|$)")
+_AUDIT_SUFFIX_RE = re.compile(r"_(?:Raw_Discussion|Actual_Covered)(?:_Audit)?\.md$")
+_MD_SUFFIX_RE = re.compile(r"\.md$")
 
 
 def extract_taxonomic_code(slug_or_filename: str) -> str:
     """Extract canonical taxonomic code (e.g., BB_01-A-01 or UA_01-A-00-a) from a slug or filename."""
     cleaned = slug_or_filename.strip().strip("`")
-    cleaned = re.sub(r"_(?:Raw_Discussion|Actual_Covered)(?:_Audit)?\.md$", "", cleaned)
-    cleaned = re.sub(r"\.md$", "", cleaned)
+    cleaned = _AUDIT_SUFFIX_RE.sub("", cleaned)
+    cleaned = _MD_SUFFIX_RE.sub("", cleaned)
     match = _CODE_PREFIX_RE.match(cleaned)
     raw_code = match.group(1) if match else cleaned
     return normalize_taxonomic_code(raw_code)
@@ -132,6 +142,25 @@ def _strip_md_bold(text: str) -> str:
     return text.replace("**", "").replace("`", "").strip()
 
 
+def _parse_guideline_tags(raw_col: str, entry_disc_code: str) -> list[str]:
+    """Parse comma-separated Guideline column tags, excluding MLT/MLS from MB."""
+    cleaned = _strip_md_bold(raw_col)
+    if not cleaned or cleaned.lower() == "guideline" or cleaned.startswith(":---"):
+        return []
+    seen: set[str] = set()
+    tags: list[str] = []
+    for part in cleaned.split(","):
+        tag = part.strip()
+        if not tag:
+            continue
+        if entry_disc_code == "MB" and tag in ("MLT", "MLS"):
+            continue
+        if tag not in seen:
+            seen.add(tag)
+            tags.append(tag)
+    return tags
+
+
 def load_guideline_mappings(mappings_dir: Path) -> GuidelineMappings:
     """Load and index all *_guideline_mapping.md files in mappings_dir."""
     result = GuidelineMappings()
@@ -150,8 +179,11 @@ def load_guideline_mappings(mappings_dir: Path) -> GuidelineMappings:
         for line in lines:
             h1 = _H1_RE.match(line.strip())
             if h1:
-                disc_name = h1.group(1).strip()
                 disc_code = h1.group(2).strip().upper()
+                disc_name = DISCIPLINE_NAMES.get(
+                    disc_code,
+                    re.sub(r"^\s*Clinical\s+", "", h1.group(1).strip(), flags=re.IGNORECASE),
+                )
                 continue
 
             bullet = _BULLET_RE.match(line.strip())
@@ -179,9 +211,10 @@ def load_guideline_mappings(mappings_dir: Path) -> GuidelineMappings:
                     entry_disc_code = tax_code.split("_", 1)[0]
                     entry_disc_name = DISCIPLINE_NAMES.get(entry_disc_code, entry_disc_code)
 
+                seg0_clean = re.sub(r"^\s*Clinical\s+", "", segments[0], flags=re.IGNORECASE).strip()
                 path_segments = (
                     segments[1:]
-                    if segments[0].lower() == entry_disc_name.lower()
+                    if seg0_clean.lower() == entry_disc_name.lower()
                     else segments
                 )
                 if not path_segments:
@@ -192,6 +225,7 @@ def load_guideline_mappings(mappings_dir: Path) -> GuidelineMappings:
                 )
                 leaf_topic = path_segments[-1]
                 ascp_path = " > ".join([entry_disc_name, *path_segments])
+                guidelines = _parse_guideline_tags(cols[2], entry_disc_code) if len(cols) >= 3 else []
 
                 entry = MappingEntry(
                     input_folder=input_folder,
@@ -203,6 +237,7 @@ def load_guideline_mappings(mappings_dir: Path) -> GuidelineMappings:
                     leaf_topic=leaf_topic,
                     segments=segments,
                     ascp_path=ascp_path,
+                    guidelines=guidelines,
                 )
                 result.entries.append(entry)
                 result.by_folder[input_folder] = entry
@@ -247,18 +282,16 @@ _EXTRA_CODE_ALIASES: dict[str, str] = {
 }
 
 
-def resolve_ascp_metadata(
+def _lookup_mapping_entry(
     mappings: GuidelineMappings,
     source_line: str,
-    discipline_code: str,
-    fallback_topic_name: str,
     fallback_leaf: str,
-) -> tuple[str, str, str, str]:
-    """Resolve (taxonomic_code, ascp_subtopic, leaf_topic, ascp_path) from Source metadata and mappings."""
+) -> tuple[list[str], str, MappingEntry | None]:
+    """Resolve (src_parts, tax_code, MappingEntry | None) from Source metadata."""
     src_parts = [p.strip() for p in source_line.split("|")]
     src_file = src_parts[0] if src_parts else ""
-    cleaned_slug = re.sub(r"_(?:Raw_Discussion|Actual_Covered)(?:_Audit)?\.md$", "", src_file)
-    cleaned_slug = re.sub(r"\.md$", "", cleaned_slug)
+    cleaned_slug = _AUDIT_SUFFIX_RE.sub("", src_file)
+    cleaned_slug = _MD_SUFFIX_RE.sub("", cleaned_slug)
     tax_code = extract_taxonomic_code(cleaned_slug)
 
     entry = mappings.by_folder.get(cleaned_slug) or mappings.by_code.get(tax_code)
@@ -274,8 +307,33 @@ def resolve_ascp_metadata(
             entry = mappings.by_code.get("BF_02-A-00-f")
         elif fallback_leaf == "Quantitative Urinalysis":
             entry = mappings.by_code.get("UA_01-A-00-b")
+    return src_parts, tax_code, entry
+
+
+def resolve_ascp_metadata_with_guidelines(
+    mappings: GuidelineMappings,
+    source_line: str,
+    discipline_code: str,
+    fallback_topic_name: str,
+    fallback_leaf: str,
+) -> tuple[str, str, str, str, list[str]]:
+    """Resolve (taxonomic_code, ascp_subtopic, leaf_topic, ascp_path, guidelines) from Source metadata."""
+    cache_key = (source_line, discipline_code, fallback_topic_name, fallback_leaf)
+    cached = mappings.resolution_cache.get(cache_key)
+    if cached is not None:
+        return cached[0], cached[1], cached[2], cached[3], list(cached[4])
+
+    src_parts, tax_code, entry = _lookup_mapping_entry(mappings, source_line, fallback_leaf)
     if entry is not None:
-        return entry.taxonomic_code, entry.ascp_subtopic, entry.leaf_topic, entry.ascp_path
+        resolved = (
+            entry.taxonomic_code,
+            entry.ascp_subtopic,
+            entry.leaf_topic,
+            entry.ascp_path,
+            tuple(entry.guidelines),
+        )
+        mappings.resolution_cache[cache_key] = resolved
+        return resolved[0], resolved[1], resolved[2], resolved[3], list(resolved[4])
 
     # Fallback: parse ASCP string from Source line if present
     disc_name = DISCIPLINE_NAMES.get(discipline_code, discipline_code)
@@ -291,10 +349,32 @@ def resolve_ascp_metadata(
         subtopic = segs[1] if len(segs) >= 3 else (segs[0] if segs else fallback_topic_name)
         leaf = segs[-1] if segs else fallback_leaf
         full_path = " > ".join([disc_name, *segs]) if segs else f"{disc_name} > {fallback_topic_name} > {leaf}"
-        return tax_code, subtopic, leaf, full_path
+        resolved = (tax_code, subtopic, leaf, full_path, ())
+        mappings.resolution_cache[cache_key] = resolved
+        return tax_code, subtopic, leaf, full_path, []
 
     leaf = fallback_leaf or fallback_topic_name
-    return tax_code, fallback_topic_name, leaf, f"{disc_name} > {fallback_topic_name} > {leaf}"
+    resolved = (tax_code, fallback_topic_name, leaf, f"{disc_name} > {fallback_topic_name} > {leaf}", ())
+    mappings.resolution_cache[cache_key] = resolved
+    return resolved[0], resolved[1], resolved[2], resolved[3], []
+
+
+def resolve_ascp_metadata(
+    mappings: GuidelineMappings,
+    source_line: str,
+    discipline_code: str,
+    fallback_topic_name: str,
+    fallback_leaf: str,
+) -> tuple[str, str, str, str]:
+    """Resolve (taxonomic_code, ascp_subtopic, leaf_topic, ascp_path) from Source metadata and mappings."""
+    tax_code, subtopic, leaf, full_path, _ = resolve_ascp_metadata_with_guidelines(
+        mappings=mappings,
+        source_line=source_line,
+        discipline_code=discipline_code,
+        fallback_topic_name=fallback_topic_name,
+        fallback_leaf=fallback_leaf,
+    )
+    return tax_code, subtopic, leaf, full_path
 
 
 def build_ascp_tree(mappings: GuidelineMappings) -> dict[str, Any]:

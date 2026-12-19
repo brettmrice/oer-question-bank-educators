@@ -154,7 +154,7 @@ self.onmessage = async (event: MessageEvent<WorkerInMessage>) => {
       const embedMs = Math.round(performance.now() - embedStart);
 
       const rawData = output.data as Float32Array;
-      const queryVec = normalizeL2(new Float32Array(rawData));
+      const queryVec = normalizeL2(rawData);
 
       const searchStart = performance.now();
       const activeSet = new Set(msg.activeShardIds);

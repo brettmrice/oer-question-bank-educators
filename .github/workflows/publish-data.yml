@@ -27,10 +27,20 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Cache HuggingFace embedding model
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface/hub
+          key: hf-bge-small-en-v1.5
+
       - name: Install Python ETL dependencies
         run: |
-          python -m pip install --upgrade pip
-          pip install polars pyarrow sentence-transformers numpy tqdm pydantic pytest
+          uv pip install --system --extra-index-url https://download.pytorch.org/whl/cpu pyarrow sentence-transformers torch numpy tqdm pydantic pytest
 
       - name: Run ETL unit tests
         env:
@@ -48,11 +58,14 @@ jobs:
             echo "built=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          ARGS="--input-dir $SOURCE_DIR --output-dir ./dist_data"
+          CMD=(python -m pipeline.build_shards --input-dir "$SOURCE_DIR" --output-dir ./dist_data)
           if [ -n "$TOPICS_FILTER" ]; then
-            ARGS="$ARGS --topics $TOPICS_FILTER"
+            read -ra TOPIC_ARGS <<< "${TOPICS_FILTER//,/ }"
+            if [ ${#TOPIC_ARGS[@]} -gt 0 ]; then
+              CMD+=(--topics "${TOPIC_ARGS[@]}")
+            fi
           fi
-          python -m pipeline.build_shards $ARGS
+          "${CMD[@]}"
           python local.py --data-dir ./dist_data --skip-etl --check
           echo "built=true" >> "$GITHUB_OUTPUT"
 

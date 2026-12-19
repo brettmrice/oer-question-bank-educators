@@ -1,4 +1,10 @@
 import JSZip from 'jszip';
+import {
+  hasQuizSectionsOrGroups,
+  normalizeQuizStructure,
+  type QuizGroupNode,
+  type QuizStructure,
+} from '@/lib/quizStructure';
 import type { QuestionRecord } from '@/types/question';
 
 function escapeXml(value: string): string {
@@ -15,41 +21,32 @@ function safeXmlId(raw: string): string {
   return /^[a-zA-Z_]/.test(cleaned) ? cleaned : `id_${cleaned}`;
 }
 
-export function buildQti12Xml(
-  title: string,
-  questions: QuestionRecord[],
-  customPoints: Record<string, number> = {},
-): { manifestXml: string; assessmentXml: string } {
-  const assessmentId = safeXmlId(`mls_oer_${title.slice(0, 24)}`);
+function buildQti12ItemXml(q: QuestionRecord, pts: number): string {
+  const itemId = safeXmlId(q.id);
+  const correctOpt = q.options.find((o) => o.weight === 100) ?? q.options[0];
+  const correctRespId = safeXmlId(`${q.id}_${correctOpt?.label ?? 'A'}`);
 
-  const itemsXml = questions
-    .map((q) => {
-      const itemId = safeXmlId(q.id);
-      const pts = customPoints[q.id] ?? 1;
-      const correctOpt = q.options.find((o) => o.weight === 100) ?? q.options[0];
-      const correctRespId = safeXmlId(`${q.id}_${correctOpt?.label ?? 'A'}`);
-
-      const choicesXml = q.options
-        .map((opt) => {
-          const respId = safeXmlId(`${q.id}_${opt.label}`);
-          return `
+  const choicesXml = q.options
+    .map((opt) => {
+      const respId = safeXmlId(`${q.id}_${opt.label}`);
+      return `
             <response_label ident="${respId}">
               <material><mattext texttype="text/plain">${escapeXml(opt.text)}</mattext></material>
             </response_label>`.trim();
-        })
-        .join('\n');
+    })
+    .join('\n');
 
-      const feedbacksXml = q.options
-        .map((opt) => {
-          const fbId = safeXmlId(`fb_${q.id}_${opt.label}`);
-          return `
+  const feedbacksXml = q.options
+    .map((opt) => {
+      const fbId = safeXmlId(`fb_${q.id}_${opt.label}`);
+      return `
         <itemfeedback ident="${fbId}">
           <flow_mat><material><mattext texttype="text/plain">${escapeXml(opt.feedback || '')}</mattext></material></flow_mat>
         </itemfeedback>`.trim();
-        })
-        .join('\n');
+    })
+    .join('\n');
 
-      return `
+  return `
       <item ident="${itemId}" title="${escapeXml(q.displayId)}">
         <itemmetadata>
           <qtimetadata>
@@ -86,8 +83,80 @@ export function buildQti12Xml(
         </resprocessing>
         ${feedbacksXml}
       </item>`.trim();
-    })
-    .join('\n');
+}
+
+export function buildQti12Xml(
+  title: string,
+  questions: QuestionRecord[],
+  customPoints: Record<string, number> = {},
+  structure?: QuizStructure,
+): { manifestXml: string; assessmentXml: string } {
+  const assessmentId = safeXmlId(`mls_oer_${title.slice(0, 24)}`);
+  const { hasSections, hasGroups } = hasQuizSectionsOrGroups(structure);
+
+  let rootBodyXml: string;
+  if (!structure || (!hasSections && !hasGroups)) {
+    rootBodyXml = questions.map((q) => buildQti12ItemXml(q, customPoints[q.id] ?? 1)).join('\n');
+  } else {
+    const normalized = normalizeQuizStructure(
+      questions.map((q) => q.id),
+      structure,
+    );
+    const qById = new Map(questions.map((q) => [q.id, q]));
+
+    const renderGroupXml = (group: QuizGroupNode): string => {
+      const resolved = group.questionIds
+        .map((id) => qById.get(id))
+        .filter((q): q is QuestionRecord => Boolean(q));
+      if (resolved.length === 0) return '';
+      const pick = Math.min(Math.max(1, Math.floor(group.pickCount || 1)), resolved.length);
+      const pts = group.points ?? 1;
+      const itemsXml = resolved.map((q) => buildQti12ItemXml(q, pts)).join('\n');
+      return `<section ident="${safeXmlId(group.id)}" title="${escapeXml(group.title || 'Question Group')}">
+        <selection_ordering>
+          <selection>
+            <selection_number>${pick}</selection_number>
+          </selection>
+          <order order_type="Random"/>
+        </selection_ordering>
+        ${itemsXml}
+      </section>`;
+    };
+
+    rootBodyXml = normalized.items
+      .map((item) => {
+        if (item.type === 'question') {
+          const q = qById.get(item.questionId);
+          return q ? buildQti12ItemXml(q, customPoints[q.id] ?? 1) : '';
+        }
+        if (item.type === 'group') {
+          return renderGroupXml(item);
+        }
+        const secChildren = item.items
+          .map((child) => {
+            if (child.type === 'question') {
+              const q = qById.get(child.questionId);
+              return q ? buildQti12ItemXml(q, customPoints[q.id] ?? 1) : '';
+            }
+            return renderGroupXml(child);
+          })
+          .filter(Boolean)
+          .join('\n');
+        const descXml = item.description
+          ? `<presentation_material><flow_mat><material><mattext texttype="text/plain">${escapeXml(item.description)}</mattext></material></flow_mat></presentation_material>`
+          : '';
+        const orderXml = item.shuffle
+          ? `<selection_ordering><order order_type="Random"/></selection_ordering>`
+          : '';
+        return `<section ident="${safeXmlId(item.id)}" title="${escapeXml(item.title)}">
+        ${descXml}
+        ${orderXml}
+        ${secChildren}
+      </section>`;
+      })
+      .filter(Boolean)
+      .join('\n');
+  }
 
   const assessmentXml = `<?xml version="1.0" encoding="UTF-8"?>
 <questestinterop xmlns="http://www.imsglobal.org/xsd/ims_qtiasiv1p2">
@@ -99,7 +168,7 @@ export function buildQti12Xml(
       </qtimetadatafield>
     </qtimetadata>
     <section ident="root_section">
-      ${itemsXml}
+      ${rootBodyXml}
     </section>
   </assessment>
 </questestinterop>
@@ -127,8 +196,14 @@ export async function buildQti12Zip(
   title: string,
   questions: QuestionRecord[],
   customPoints: Record<string, number> = {},
+  structure?: QuizStructure,
 ): Promise<Blob> {
-  const { manifestXml, assessmentXml } = buildQti12Xml(title, questions, customPoints);
+  const { manifestXml, assessmentXml } = buildQti12Xml(
+    title,
+    questions,
+    customPoints,
+    structure,
+  );
   const zip = new JSZip();
   zip.file('imsmanifest.xml', manifestXml);
   zip.file('assessment.xml', assessmentXml);
@@ -139,16 +214,40 @@ export function buildQti21PackageFiles(
   title: string,
   questions: QuestionRecord[],
   customPoints: Record<string, number> = {},
+  structure?: QuizStructure,
 ): {
   manifestXml: string;
   assessmentTestXml: string;
   items: Array<{ href: string; xml: string }>;
 } {
   const testId = safeXmlId(`test_${title.slice(0, 24)}`);
-  const items: Array<{ href: string; xml: string; itemId: string; pts: number }> =
+  const { hasSections, hasGroups } = hasQuizSectionsOrGroups(structure);
+
+  const groupPointsByQid = new Map<string, number>();
+  if (structure && hasGroups) {
+    const norm = normalizeQuizStructure(
+      questions.map((q) => q.id),
+      structure,
+    );
+    for (const item of norm.items) {
+      if (item.type === 'group') {
+        const pts = item.points ?? 1;
+        for (const qid of item.questionIds) groupPointsByQid.set(qid, pts);
+      } else if (item.type === 'section') {
+        for (const child of item.items) {
+          if (child.type === 'group') {
+            const pts = child.points ?? 1;
+            for (const qid of child.questionIds) groupPointsByQid.set(qid, pts);
+          }
+        }
+      }
+    }
+  }
+
+  const items: Array<{ href: string; xml: string; itemId: string; pts: number; qId: string }> =
     questions.map((q) => {
       const itemId = safeXmlId(q.id);
-      const pts = customPoints[q.id] ?? 1;
+      const pts = groupPointsByQid.get(q.id) ?? customPoints[q.id] ?? 1;
       const correctOpt = q.options.find((o) => o.weight === 100) ?? q.options[0];
       const correctId = safeXmlId(`opt_${correctOpt?.label ?? 'A'}`);
 
@@ -163,7 +262,7 @@ export function buildQti21PackageFiles(
         .filter((o) => o.feedback)
         .map((opt) => {
           const optId = safeXmlId(`opt_${opt.label}`);
-          return `<modalFeedback outcomeIdentifier="FEEDBACK" identifier="${optId}" showHide="show">${escapeXml(opt.label + ') ' + opt.feedback)}</modalFeedback>`;
+          return `<modalFeedback outcomeIdentifier="FEEDBACK" identifier="${optId}" showHide="show">${escapeXml(opt.feedback)}</modalFeedback>`;
         })
         .join('\n  ');
 
@@ -195,15 +294,66 @@ export function buildQti21PackageFiles(
   ${feedbackBlocks}
 </assessmentItem>
 `;
-      return { href: `items/${itemId}.xml`, xml, itemId, pts };
+      return { href: `items/${itemId}.xml`, xml, itemId, pts, qId: q.id };
     });
 
-  const itemRefsXml = items
-    .map(
-      (it) =>
-        `<assessmentItemRef identifier="ref_${it.itemId}" href="${it.href}"><weight identifier="WEIGHT" value="${it.pts}"/></assessmentItemRef>`,
-    )
-    .join('\n      ');
+  const itemByQid = new Map(items.map((it) => [it.qId, it]));
+  const refXmlFor = (it: { itemId: string; href: string; pts: number }) =>
+    `<assessmentItemRef identifier="ref_${it.itemId}" href="${it.href}"><weight identifier="WEIGHT" value="${it.pts}"/></assessmentItemRef>`;
+
+  let sectionBodyXml: string;
+  if (!structure || (!hasSections && !hasGroups)) {
+    sectionBodyXml = items.map(refXmlFor).join('\n      ');
+  } else {
+    const normalized = normalizeQuizStructure(
+      questions.map((q) => q.id),
+      structure,
+    );
+    const renderGroupSection = (group: QuizGroupNode): string => {
+      const resolved = group.questionIds
+        .map((qid) => itemByQid.get(qid))
+        .filter((it): it is NonNullable<typeof it> => Boolean(it));
+      if (resolved.length === 0) return '';
+      const pick = Math.min(Math.max(1, Math.floor(group.pickCount || 1)), resolved.length);
+      return `<assessmentSection identifier="${safeXmlId(group.id)}" title="${escapeXml(group.title || 'Question Group')}" visible="false">
+        <selection select="${pick}"/>
+        <ordering shuffle="true"/>
+        ${resolved.map(refXmlFor).join('\n        ')}
+      </assessmentSection>`;
+    };
+
+    sectionBodyXml = normalized.items
+      .map((item) => {
+        if (item.type === 'question') {
+          const it = itemByQid.get(item.questionId);
+          return it ? refXmlFor(it) : '';
+        }
+        if (item.type === 'group') {
+          return renderGroupSection(item);
+        }
+        const children = item.items
+          .map((child) => {
+            if (child.type === 'question') {
+              const it = itemByQid.get(child.questionId);
+              return it ? refXmlFor(it) : '';
+            }
+            return renderGroupSection(child);
+          })
+          .filter(Boolean)
+          .join('\n      ');
+        const rubric = item.description
+          ? `<rubricBlock view="candidate"><p>${escapeXml(item.description)}</p></rubricBlock>`
+          : '';
+        const ordering = item.shuffle ? `<ordering shuffle="true"/>` : '';
+        return `<assessmentSection identifier="${safeXmlId(item.id)}" title="${escapeXml(item.title)}" visible="true">
+        ${rubric}
+        ${ordering}
+        ${children}
+      </assessmentSection>`;
+      })
+      .filter(Boolean)
+      .join('\n      ');
+  }
 
   const assessmentTestXml = `<?xml version="1.0" encoding="UTF-8"?>
 <assessmentTest xmlns="http://www.imsglobal.org/xsd/imsqti_v2p1"
@@ -214,7 +364,7 @@ export function buildQti21PackageFiles(
   </outcomeDeclaration>
   <testPart identifier="part1" navigationMode="linear" submissionMode="individual">
     <assessmentSection identifier="section1" title="${escapeXml(title)}" visible="true">
-      ${itemRefsXml}
+      ${sectionBodyXml}
     </assessmentSection>
   </testPart>
 </assessmentTest>
@@ -255,8 +405,9 @@ export async function buildQti21Zip(
   title: string,
   questions: QuestionRecord[],
   customPoints: Record<string, number> = {},
+  structure?: QuizStructure,
 ): Promise<Blob> {
-  const pkg = buildQti21PackageFiles(title, questions, customPoints);
+  const pkg = buildQti21PackageFiles(title, questions, customPoints, structure);
   const zip = new JSZip();
   zip.file('imsmanifest.xml', pkg.manifestXml);
   zip.file('assessmentTest.xml', pkg.assessmentTestXml);

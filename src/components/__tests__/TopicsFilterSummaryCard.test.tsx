@@ -1,63 +1,22 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
 import { TopicsFilterSummaryCard } from '@/components/FilterSidebar';
 
 describe('TopicsFilterSummaryCard', () => {
-  beforeEach(() => {
-    vi.useFakeTimers();
-  });
-
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
-  it('fades out loadTimeMs after 3s at 0, fades back in when > 0, and repeats', () => {
-    const { rerender } = render(
+  it('renders total, loaded, and selected counts without load-time ms', () => {
+    render(
       <TopicsFilterSummaryCard
         totalQuestions={1000}
         loadedCount={500}
         selectedCount={250}
-        loadTimeMs={0}
       />,
     );
 
-    const msSpan = screen.getByText('0 ms');
-    expect(msSpan).toHaveClass('opacity-100');
-
-    act(() => {
-      vi.advanceTimersByTime(2999);
-    });
-    expect(msSpan).toHaveClass('opacity-100');
-
-    act(() => {
-      vi.advanceTimersByTime(1);
-    });
-    expect(msSpan).toHaveClass('opacity-0', 'transition-opacity');
-
-    rerender(
-      <TopicsFilterSummaryCard
-        totalQuestions={1000}
-        loadedCount={500}
-        selectedCount={250}
-        loadTimeMs={42}
-      />,
-    );
-    expect(screen.getByText('42 ms')).toHaveClass('opacity-100', 'transition-none');
-
-    rerender(
-      <TopicsFilterSummaryCard
-        totalQuestions={1000}
-        loadedCount={500}
-        selectedCount={250}
-        loadTimeMs={0}
-      />,
-    );
-    expect(screen.getByText('0 ms')).toHaveClass('opacity-100');
-
-    act(() => {
-      vi.advanceTimersByTime(3000);
-    });
-    expect(screen.getByText('0 ms')).toHaveClass('opacity-0');
+    expect(screen.getByText('1,000')).toBeInTheDocument();
+    expect(screen.getByText('500')).toBeInTheDocument();
+    expect(screen.getByText('250')).toBeInTheDocument();
+    expect(screen.getByText('50%')).toBeInTheDocument();
+    expect(screen.queryByText(/ms$/i)).not.toBeInTheDocument();
   });
 
   it('renders collapse button only when onCollapse is provided and calls it on click', () => {
@@ -67,7 +26,6 @@ describe('TopicsFilterSummaryCard', () => {
         totalQuestions={1000}
         loadedCount={500}
         selectedCount={250}
-        loadTimeMs={10}
       />,
     );
 
@@ -80,7 +38,6 @@ describe('TopicsFilterSummaryCard', () => {
         totalQuestions={1000}
         loadedCount={500}
         selectedCount={250}
-        loadTimeMs={10}
         onCollapse={onCollapse}
       />,
     );

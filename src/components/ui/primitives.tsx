@@ -69,12 +69,13 @@ export function Badge({
   );
 }
 
-export function Card({
-  className,
-  ...props
-}: React.HTMLAttributes<HTMLDivElement>): React.ReactElement {
+export const Card = React.forwardRef<
+  HTMLDivElement,
+  React.HTMLAttributes<HTMLDivElement>
+>(function Card({ className, ...props }, ref): React.ReactElement {
   return (
     <div
+      ref={ref}
       className={cn(
         'rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] shadow-2xs',
         className,
@@ -82,7 +83,7 @@ export function Card({
       {...props}
     />
   );
-}
+});
 
 export const Input = React.forwardRef<
   HTMLInputElement,
@@ -173,6 +174,7 @@ export interface CheckboxProps {
   checked: boolean;
   partial?: boolean;
   onChange: React.ChangeEventHandler<HTMLInputElement>;
+  onClick?: React.MouseEventHandler<HTMLInputElement>;
   disabled?: boolean;
   sizeClass?: string;
   className?: string;
@@ -183,6 +185,7 @@ export function Checkbox({
   checked,
   partial = false,
   onChange,
+  onClick,
   disabled = false,
   sizeClass = 'h-3.5 w-3.5',
   className,
@@ -197,6 +200,7 @@ export function Checkbox({
         checked={checked}
         disabled={disabled}
         onChange={onChange}
+        onClick={onClick}
         aria-label={ariaLabel}
         aria-checked={isPartial ? 'mixed' : checked}
         className={cn(
@@ -206,7 +210,7 @@ export function Checkbox({
           checked
             ? 'border-[#e5d3ba] bg-[#EFE1CE] dark:border-[var(--cream-border)] dark:bg-[#363945]'
             : isPartial
-              ? 'border-slate-400 bg-transparent dark:border-slate-500 dark:bg-transparent'
+              ? 'border-[#e5d3ba] bg-transparent dark:border-[var(--cream-border)] dark:bg-transparent'
               : 'border-slate-300 bg-transparent dark:border-slate-600 dark:bg-transparent',
         )}
       />

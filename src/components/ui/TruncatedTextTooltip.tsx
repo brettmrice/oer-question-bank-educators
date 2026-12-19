@@ -51,10 +51,18 @@ export function findTruncatedElement(startEl: Element | null): HTMLElement | nul
       if (current.hasAttribute('data-truncated-tooltip')) {
         return null;
       }
-      const text = (current.dataset.tooltipText ?? current.textContent)?.trim();
-      if (text) {
-        const hasNativeTitle = Boolean(current.getAttribute('title')?.trim());
-        if (!hasNativeTitle && isElementTextTruncated(current)) {
+      const hasTooltipAttr = Boolean(current.dataset.tooltipText);
+      if (!hasTooltipAttr && current.childElementCount > 6) {
+        current = current.parentElement;
+        continue;
+      }
+      if (current.hasAttribute('title') && current.getAttribute('title')?.trim()) {
+        current = current.parentElement;
+        continue;
+      }
+      if (isElementTextTruncated(current)) {
+        const text = (current.dataset.tooltipText ?? current.textContent)?.trim();
+        if (text) {
           return current;
         }
       }
@@ -74,6 +82,7 @@ export function TruncatedTextTooltip(): React.ReactElement | null {
   const activeTargetRef = useRef<HTMLElement | null>(null);
   const timerRef = useRef<number | null>(null);
   const tooltipRef = useRef<HTMLDivElement | null>(null);
+  const isTooltipVisibleRef = useRef(false);
 
   const clearHoverTimer = useCallback(() => {
     if (timerRef.current !== null) {
@@ -83,8 +92,16 @@ export function TruncatedTextTooltip(): React.ReactElement | null {
   }, []);
 
   const hideTooltip = useCallback(() => {
+    if (
+      timerRef.current === null &&
+      activeTargetRef.current === null &&
+      !isTooltipVisibleRef.current
+    ) {
+      return;
+    }
     clearHoverTimer();
     activeTargetRef.current = null;
+    isTooltipVisibleRef.current = false;
     setTooltip(null);
     setCoords(null);
   }, [clearHoverTimer]);
@@ -102,8 +119,11 @@ export function TruncatedTextTooltip(): React.ReactElement | null {
 
       if (!truncatedEl) {
         activeTargetRef.current = null;
-        setTooltip(null);
-        setCoords(null);
+        if (isTooltipVisibleRef.current) {
+          isTooltipVisibleRef.current = false;
+          setTooltip(null);
+          setCoords(null);
+        }
         return;
       }
 
@@ -119,6 +139,7 @@ export function TruncatedTextTooltip(): React.ReactElement | null {
         if (!truncatedEl.isConnected || activeTargetRef.current !== truncatedEl) {
           return;
         }
+        isTooltipVisibleRef.current = true;
         setTooltip({
           text: fullText,
           anchorRect: truncatedEl.getBoundingClientRect(),

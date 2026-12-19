@@ -2,9 +2,11 @@ import JSZip from 'jszip';
 import { describe, expect, it } from 'vitest';
 import { buildAikenText } from '@/lib/exporters/exportAiken';
 import { buildD2LCsv } from '@/lib/exporters/exportD2L';
+import { buildD2LPackageZip } from '@/lib/exporters/exportD2LPackage';
 import { buildDocxBlob } from '@/lib/exporters/exportDocx';
 import { buildPrintableHtml, buildPrintableMarkdown } from '@/lib/exporters/exportPrintable';
 import { buildQti12Zip, buildQti21Zip } from '@/lib/exporters/exportQTI';
+import type { QuizStructure } from '@/lib/quizStructure';
 import type { QuestionRecord } from '@/types/question';
 
 function blobToArrayBuffer(blob: Blob): Promise<ArrayBuffer> {
@@ -91,6 +93,8 @@ describe('exporters', () => {
     expect(test21).toContain('<assessmentTest');
     expect(item21).toContain('<assessmentItem');
     expect(item21).toContain('<value>opt_B</value>');
+    expect(item21).toContain('<modalFeedback outcomeIdentifier="FEEDBACK" identifier="opt_B" showHide="show">Correct: Bradycardia (&lt;50 bpm) in athletes requires medical director approval.</modalFeedback>');
+    expect(item21).not.toContain('B) Correct:');
   });
 
   it('generates strict Aiken format text', () => {
@@ -120,5 +124,143 @@ describe('exporters', () => {
     const html = buildPrintableHtml('Quiz One', SAMPLE_QUESTIONS, {}, false);
     expect(html).toContain('<title>Quiz One — MLS OER</title>');
     expect(html).not.toContain('Answer Key');
+  });
+
+  it('exports sections and random groups to D2L Package .zip, QTI 1.2/2.1, Word, HTML, MD, and D2L CSV', async () => {
+    const q1 = SAMPLE_QUESTIONS[0];
+    const q2: QuestionRecord = {
+      ...q1,
+      id: 'q_pool_1',
+      displayId: 'BB_01-AN-0002',
+      questionText: 'Pool Variant Alpha stem?',
+    };
+    const q3: QuestionRecord = {
+      ...q1,
+      id: 'q_pool_2',
+      displayId: 'BB_01-AN-0003',
+      questionText: 'Pool Variant Beta stem?',
+    };
+    const qs = [q1, q2, q3];
+    const structure: QuizStructure = {
+      items: [
+        {
+          type: 'section',
+          id: 'sec_1',
+          title: 'Blood Banking Section',
+          description: 'Answer carefully',
+          shuffle: true,
+          items: [
+            { type: 'question', questionId: q1.id },
+            {
+              type: 'group',
+              id: 'grp_1',
+              title: 'Donor Pool',
+              pickCount: 1,
+              points: 2,
+              questionIds: [q2.id, q3.id],
+            },
+          ],
+        },
+      ],
+    };
+
+    // D2L Brightspace Package (.zip)
+    const d2lBlob = await buildD2LPackageZip('BB Exam', 'Midterm', qs, { [q1.id]: 1 }, structure);
+    const d2lZip = await JSZip.loadAsync(await blobToArrayBuffer(d2lBlob));
+    const d2lManifest = await d2lZip.file('imsmanifest.xml')!.async('string');
+    const d2lQdb = await d2lZip.file('questiondb.xml')!.async('string');
+    const quizFileName = Object.keys(d2lZip.files).find((n) => n.startsWith('quiz_d2l_'))!;
+    expect(quizFileName).toBeDefined();
+    const d2lQuiz = await d2lZip.file(quizFileName)!.async('string');
+    expect(d2lManifest).toContain('d2lquestionlibrary');
+    expect(d2lManifest).toContain('d2lquiz');
+    expect(d2lQdb).toContain('Blood Banking Section');
+    expect(d2lQdb).toContain('Donor Pool');
+    expect(d2lQuiz).toContain('order_type="Random"');
+    expect(d2lQuiz).toContain('<fieldlabel>qmd_numberofitems</fieldlabel>');
+    expect(d2lQuiz).toContain('<fieldentry>1</fieldentry>');
+    expect(d2lQuiz).toContain('<fieldentry>2.000000000</fieldentry>');
+
+    // QTI 1.2 & QTI 2.1 sections + random pools
+    const blob12 = await buildQti12Zip('BB Exam', qs, {}, structure);
+    const zip12 = await JSZip.loadAsync(await blobToArrayBuffer(blob12));
+    const assess12 = await zip12.file('assessment.xml')!.async('string');
+    expect(assess12).toContain('title="Blood Banking Section"');
+    expect(assess12).toContain('<selection_number>1</selection_number>');
+
+    const blob21 = await buildQti21Zip('BB Exam', qs, {}, structure);
+    const zip21 = await JSZip.loadAsync(await blobToArrayBuffer(blob21));
+    const test21 = await zip21.file('assessmentTest.xml')!.async('string');
+    expect(test21).toContain('title="Blood Banking Section"');
+    expect(test21).toContain('<selection select="1"/>');
+    expect(test21).toContain('<ordering shuffle="true"/>');
+
+    // Printable Markdown & HTML: full_pool vs drawn_form
+    const mdFull = buildPrintableMarkdown('BB Exam', qs, {}, true, {
+      structure,
+      mode: 'full_pool',
+    });
+    expect(mdFull).toContain('## Blood Banking Section');
+    expect(mdFull).toContain('Random Pool: Pick 1 of 2');
+    expect(mdFull).toContain('**2a.**');
+    expect(mdFull).toContain('**2b.**');
+
+    const mdDrawn = buildPrintableMarkdown('BB Exam', qs, {}, true, {
+      structure,
+      mode: 'drawn_form',
+      rng: () => 0,
+    });
+    expect(mdDrawn).toContain('## Blood Banking Section');
+    expect(mdDrawn).not.toContain('**2b.**');
+    expect(mdDrawn).toContain('**Questions:** 2');
+
+    const htmlFull = buildPrintableHtml('BB Exam', qs, {}, false, {
+      structure,
+      mode: 'full_pool',
+    });
+    expect(htmlFull).toContain('Blood Banking Section');
+    expect(htmlFull).toContain('Donor Pool');
+
+    // Word .docx drawn_form
+    const docxBlob = await buildDocxBlob('BB Exam', 'Midterm', qs, {}, {
+      structure,
+      mode: 'drawn_form',
+      rng: () => 0,
+    });
+    const docxZip = await JSZip.loadAsync(await blobToArrayBuffer(docxBlob));
+    const docXml = await docxZip.file('word/document.xml')!.async('string');
+    expect(docXml).toContain('Blood Banking Section');
+
+    // D2L CSV structured mode
+    const csvDrawn = buildD2LCsv(qs, {}, { structure, mode: 'drawn_form', rng: () => 0 });
+    expect(csvDrawn).toContain('[Blood Banking Section | Donor Pool]');
+    expect(csvDrawn).toContain('Points,2,,,');
+  });
+
+  it('strips leading "Clinical " from disciplineName and ascpPath in DOCX and Printable exports', async () => {
+    const chQuestion: QuestionRecord = {
+      ...SAMPLE_QUESTIONS[0],
+      id: 'q_ch_001',
+      displayId: 'CH_01-RE-0001',
+      disciplineCode: 'CH',
+      disciplineName: 'Clinical Chemistry',
+      topicCode: 'CH_01',
+      topicName: 'Carbohydrates',
+      ascpPath: 'Clinical Chemistry > Carbohydrates > Glucose',
+    };
+
+    const md = buildPrintableMarkdown('Chem Quiz', [chQuestion], {}, true);
+    expect(md).toContain('Chemistry > Carbohydrates > Glucose');
+    expect(md).not.toContain('Clinical Chemistry');
+
+    const html = buildPrintableHtml('Chem Quiz', [chQuestion], {}, true);
+    expect(html).toContain('Chemistry &gt; Carbohydrates &gt; Glucose');
+    expect(html).not.toContain('Clinical Chemistry');
+
+    const docxBlob = await buildDocxBlob('Chem Quiz', 'Unit 1', [chQuestion], {});
+    const docxZip = await JSZip.loadAsync(await blobToArrayBuffer(docxBlob));
+    const docXml = await docxZip.file('word/document.xml')!.async('string');
+    expect(docXml).toContain('Chemistry');
+    expect(docXml).not.toContain('Clinical Chemistry');
   });
 });

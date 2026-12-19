@@ -97,8 +97,11 @@ describe('QuestionRemixModal', () => {
     await user.clear(stemInput);
     await user.type(stemInput, 'What is the maximum storage duration for CPDA-1 red blood cells?');
 
-    // Mark option A as correct
-    await user.click(screen.getByLabelText('Mark option A as correct'));
+    expect(screen.queryByText(/^A\.$/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/^B\.$/)).not.toBeInTheDocument();
+
+    // Mark option 1 as correct
+    await user.click(screen.getByLabelText('Mark option 1 as correct'));
 
     // Save locally first
     await user.click(screen.getByRole('button', { name: /Save Locally/i }));

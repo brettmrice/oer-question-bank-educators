@@ -1,14 +1,52 @@
 import {
   db,
+  getActiveWorkspaceScope,
+  getCurrentLocalSessionId,
   type QuestionRating,
   type QuizRemixProvenance,
   type QuizWorkspaceRecord,
   type SavedQuestionRecord,
   type SemanticSearchHistoryRecord,
 } from '@/lib/db';
+import {
+  addQuestionsToStructure,
+  bulkGroupQuestionsInStructure,
+  bulkMoveQuestionsToSectionInStructure,
+  cloneQuizStructure,
+  convertPoolGroupToFixedInStructure,
+  findQuestionLocation,
+  flattenStructureQuestionIds,
+  insertGroupInStructure,
+  insertSectionInStructure,
+  moveGroupInStructure,
+  moveQuestionInStructure,
+  moveSectionInStructure,
+  normalizeQuizStructure,
+  pruneStructureIfFlat,
+  removeGroupFromStructure,
+  removeQuestionFromStructure,
+  removeSectionFromStructure,
+  reorderContainerItemInStructure,
+  swapQuestionInStructure,
+  updateGroupInStructure,
+  updateSectionInStructure,
+  type QuizAddTarget,
+  type QuizContainerRef,
+  type QuizStructure,
+} from '@/lib/quizStructure';
 import type { MarkFilterTag, MarkQueryConstraint } from '@/types/question';
 
 export const NOTE_MAX_LENGTH = 280;
+
+function withLocalSessionStamp<T extends object>(record: T): T {
+  if (getActiveWorkspaceScope() !== 'local') {
+    return record;
+  }
+  return {
+    ...record,
+    localSessionId: getCurrentLocalSessionId(),
+  };
+}
 
 export function isQuestionMarked(record?: SavedQuestionRecord | null): boolean {
   if (!record) return false;
@@ -97,32 +135,135 @@ export async function setActiveQuizId(quizId: string | null): Promise<void> {
   }
 }
 
+export class DuplicateQuizNameError extends Error {
+  constructor(quizName: string, message?: string) {
+    super(message ?? `A quiz named "${quizName}" already exists.`);
+    this.name = 'DuplicateQuizNameError';
+  }
+}
+
+export function normalizeQuizName(name: string): string {
+  return name.trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+export function hasDuplicateQuizName(
+  quizzes: ReadonlyArray<Pick<QuizWorkspaceRecord, 'id' | 'name'>>,
+  candidateName: string,
+  excludeQuizId?: string,
+): boolean {
+  const normalized = normalizeQuizName(candidateName);
+  if (!normalized) return false;
+  return quizzes.some(
+    (q) => q.id !== excludeQuizId && normalizeQuizName(q.name) === normalized,
+  );
+}
+
+export function makeUniqueQuizName(
+  baseName: string,
+  existingNames: Iterable<string>,
+  options?: { suffixLabel?: string },
+): string {
+  const used = new Set<string>();
+  for (const existing of existingNames) {
+    const norm = normalizeQuizName(existing);
+    if (norm) used.add(norm);
+  }
+
+  const trimmedBase = baseName.trim() || 'Untitled Quiz';
+  const label = options?.suffixLabel?.trim();
+
+  if (label) {
+    const first = `${trimmedBase} (${label})`;
+    if (!used.has(normalizeQuizName(first))) {
+      return first;
+    }
+    let counter = 2;
+    while (true) {
+      const candidate = `${trimmedBase} (${label} ${counter})`;
+      if (!used.has(normalizeQuizName(candidate))) {
+        return candidate;
+      }
+      counter += 1;
+    }
+  }
+
+  if (!used.has(normalizeQuizName(trimmedBase))) {
+    return trimmedBase;
+  }
+  let counter = 2;
+  while (true) {
+    const candidate = `${trimmedBase} (${counter})`;
+    if (!used.has(normalizeQuizName(candidate))) {
+      return candidate;
+    }
+    counter += 1;
+  }
+}
+
+function mergeUniqueTopicCodes(
+  existing: string[] | undefined,
+  incoming: string[] | undefined,
+): string[] | undefined {
+  const merged = new Set<string>();
+  if (existing) {
+    for (const t of existing) {
+      if (t) merged.add(t);
+    }
+  }
+  if (incoming) {
+    for (const t of incoming) {
+      if (t) merged.add(t);
+    }
+  }
+  return merged.size > 0 ? Array.from(merged) : undefined;
+}
+
 export async function createQuiz(
   name: string,
   description = '',
   options: {
     questionIds?: string[];
+    topicCodes?: string[];
     customPoints?: Record<string, number>;
+    structure?: QuizStructure;
     tags?: string[];
     sourcePrebuiltId?: string;
     remixedFrom?: QuizRemixProvenance;
     activate?: boolean;
   } = {},
 ): Promise<QuizWorkspaceRecord> {
+  const finalName = name.trim() || 'Untitled Quiz';
+  const existingQuizzes = await db.quizzes.toArray();
+  if (hasDuplicateQuizName(existingQuizzes, finalName)) {
+    throw new DuplicateQuizNameError(finalName);
+  }
+
   const now = new Date().toISOString();
-  const dedupedIds = Array.from(new Set(options.questionIds ?? []));
-  const record: QuizWorkspaceRecord = {
+  const normalizedStructure = options.structure
+    ? normalizeQuizStructure(options.questionIds ?? [], options.structure)
+    : undefined;
+  const dedupedIds = normalizedStructure
+    ? flattenStructureQuestionIds(normalizedStructure)
+    : Array.from(new Set(options.questionIds ?? []));
+  const prunedStructure = normalizedStructure
+    ? pruneStructureIfFlat(normalizedStructure)
+    : undefined;
+
+  const mergedTopicCodes = mergeUniqueTopicCodes(undefined, options.topicCodes);
+  const record: QuizWorkspaceRecord = withLocalSessionStamp({
     id: createUuid(),
-    name: name.trim() || 'Untitled Quiz',
+    name: finalName,
     description: description.trim(),
     createdAt: now,
     updatedAt: now,
     questionIds: dedupedIds,
+    ...(mergedTopicCodes ? { topicCodes: mergedTopicCodes } : {}),
     customPoints: { ...(options.customPoints ?? {}) },
+    ...(prunedStructure ? { structure: prunedStructure } : {}),
     tags: options.tags ? [...options.tags] : undefined,
     sourcePrebuiltId: options.sourcePrebuiltId,
     remixedFrom: options.remixedFrom,
-  };
+  });
   await db.quizzes.put(record);
   if (options.activate !== false) {
     await setActiveQuizId(record.id);
@@ -137,12 +278,18 @@ export async function renameQuiz(
 ): Promise<QuizWorkspaceRecord | null> {
   const existing = await db.quizzes.get(quizId);
   if (!existing) return null;
-  const updated: QuizWorkspaceRecord = {
+  const nextName = name.trim() || existing.name;
+  const existingQuizzes = await db.quizzes.toArray();
+  if (hasDuplicateQuizName(existingQuizzes, nextName, quizId)) {
+    throw new DuplicateQuizNameError(nextName);
+  }
+
+  const updated: QuizWorkspaceRecord = withLocalSessionStamp({
     ...existing,
-    name: name.trim() || existing.name,
+    name: nextName,
     description: description !== undefined ? description.trim() : existing.description,
     updatedAt: new Date().toISOString(),
-  };
+  });
   await db.quizzes.put(updated);
   return updated;
 }
@@ -153,9 +300,19 @@ export async function duplicateQuiz(
 ): Promise<QuizWorkspaceRecord | null> {
   const existing = await db.quizzes.get(quizId);
   if (!existing) return null;
-  return createQuiz(newName ?? `${existing.name} (Copy)`, existing.description, {
+  let targetName = newName;
+  if (targetName === undefined) {
+    const existingQuizzes = await db.quizzes.toArray();
+    targetName = makeUniqueQuizName(
+      existing.name,
+      existingQuizzes.map((q) => q.name),
+      { suffixLabel: 'Copy' },
+    );
+  }
+  return createQuiz(targetName, existing.description, {
     questionIds: existing.questionIds,
     customPoints: existing.customPoints,
+    structure: cloneQuizStructure(existing.structure),
     tags: existing.tags,
     sourcePrebuiltId: existing.sourcePrebuiltId,
     remixedFrom: existing.remixedFrom,
@@ -171,7 +328,8 @@ export async function deleteQuiz(quizId: string): Promise<void> {
     await setActiveQuizId(remaining[0]?.id ?? null);
   }
   const linkedEntries = await db.semanticSearchHistory
-    .filter((entry) => Boolean(entry.linkedQuizIds?.includes(quizId)))
+    .where('linkedQuizIds')
+    .equals(quizId)
     .toArray();
   if (linkedEntries.length > 0) {
     await db.semanticSearchHistory.bulkPut(
@@ -186,23 +344,73 @@ export async function deleteQuiz(quizId: string): Promise<void> {
 export async function addQuestionsToQuiz(
   quizId: string,
   questionIds: string[],
+  target?: QuizAddTarget,
+  topicCodes?: string[],
 ): Promise<{ addedCount: number; quiz: QuizWorkspaceRecord | null }> {
   const existing = await db.quizzes.get(quizId);
   if (!existing) return { addedCount: 0, quiz: null };
 
   const currentSet = new Set(existing.questionIds);
-  const toAdd = Array.from(new Set(questionIds)).filter((id) => !currentSet.has(id));
-  if (toAdd.length === 0) {
+  const uniqueIncoming = Array.from(new Set(questionIds.filter(Boolean)));
+  const toAdd = uniqueIncoming.filter((id) => !currentSet.has(id));
+  const hasExplicitTarget = Boolean(target?.sectionId || target?.groupId || target?.index !== undefined);
+
+  if (toAdd.length === 0 && !hasExplicitTarget) {
     return { addedCount: 0, quiz: existing };
+  }
+
+  const mergedTopicCodes = mergeUniqueTopicCodes(existing.topicCodes, topicCodes);
+
+  if (existing.structure || hasExplicitTarget) {
+    const base = normalizeQuizStructure(existing.questionIds, existing.structure);
+    const nextStructure = addQuestionsToStructure(base, uniqueIncoming, target);
+    const nextQuestionIds = flattenStructureQuestionIds(nextStructure);
+    const prunedStructure = pruneStructureIfFlat(nextStructure);
+
+    const updated: QuizWorkspaceRecord = {
+      ...existing,
+      questionIds: nextQuestionIds,
+      ...(mergedTopicCodes ? { topicCodes: mergedTopicCodes } : {}),
+      updatedAt: new Date().toISOString(),
+    };
+    if (prunedStructure) {
+      updated.structure = prunedStructure;
+    } else {
+      delete updated.structure;
+    }
+    await db.quizzes.put(updated);
+    return { addedCount: toAdd.length, quiz: updated };
   }
 
   const updated: QuizWorkspaceRecord = {
     ...existing,
     questionIds: [...existing.questionIds, ...toAdd],
+    ...(mergedTopicCodes ? { topicCodes: mergedTopicCodes } : {}),
     updatedAt: new Date().toISOString(),
   };
   await db.quizzes.put(updated);
   return { addedCount: toAdd.length, quiz: updated };
+}
+
+/**
+ * Silently backfills `topicCodes` on legacy quiz records without bumping `updatedAt`
+ * so merely opening an older quiz does not create unsynced backup noise.
+ */
+export async function recordQuizTopicCodes(
+  quizId: string,
+  topicCodes: string[],
+): Promise<void> {
+  if (topicCodes.length === 0) return;
+  const existing = await db.quizzes.get(quizId);
+  if (!existing) return;
+  const merged = mergeUniqueTopicCodes(existing.topicCodes, topicCodes);
+  if (!merged) return;
+  const prevLen = existing.topicCodes?.length ?? 0;
+  if (merged.length === prevLen) return;
+  await db.quizzes.put({
+    ...existing,
+    topicCodes: merged,
+  });
 }
 
 export async function removeQuestionFromQuiz(
@@ -214,6 +422,26 @@ export async function removeQuestionFromQuiz(
 
   const nextPoints = { ...existing.customPoints };
   delete nextPoints[questionId];
+
+  if (existing.structure) {
+    const base = normalizeQuizStructure(existing.questionIds, existing.structure);
+    const nextStructure = removeQuestionFromStructure(base, questionId);
+    const pruned = pruneStructureIfFlat(nextStructure);
+    const updated: QuizWorkspaceRecord = {
+      ...existing,
+      questionIds: flattenStructureQuestionIds(nextStructure),
+      customPoints: nextPoints,
+      updatedAt: new Date().toISOString(),
+    };
+    if (pruned) {
+      updated.structure = pruned;
+    } else {
+      delete updated.structure;
+    }
+    await db.quizzes.put(updated);
+    return updated;
+  }
+
   const updated: QuizWorkspaceRecord = {
     ...existing,
     questionIds: existing.questionIds.filter((id) => id !== questionId),
@@ -241,6 +469,48 @@ export async function reorderQuizQuestion(
     return existing;
   }
 
+  if (existing.structure) {
+    const base = normalizeQuizStructure(existing.questionIds, existing.structure);
+    const fromId = existing.questionIds[fromIndex];
+    const toId = existing.questionIds[toIndex];
+    const fromLoc = findQuestionLocation(base, fromId);
+    const toLoc = findQuestionLocation(base, toId);
+    if (fromLoc && toLoc) {
+      let nextStructure = base;
+      const sameContainer =
+        fromLoc.container.type === toLoc.container.type &&
+        fromLoc.sectionId === toLoc.sectionId &&
+        fromLoc.groupId === toLoc.groupId;
+      if (sameContainer) {
+        nextStructure = reorderContainerItemInStructure(
+          base,
+          fromLoc.container,
+          fromLoc.index,
+          toLoc.index,
+        );
+      } else {
+        nextStructure = moveQuestionInStructure(base, fromId, {
+          sectionId: toLoc.sectionId,
+          groupId: toLoc.groupId,
+          index: toLoc.index,
+        });
+      }
+      const pruned = pruneStructureIfFlat(nextStructure);
+      const updated: QuizWorkspaceRecord = {
+        ...existing,
+        questionIds: flattenStructureQuestionIds(nextStructure),
+        updatedAt: new Date().toISOString(),
+      };
+      if (pruned) {
+        updated.structure = pruned;
+      } else {
+        delete updated.structure;
+      }
+      await db.quizzes.put(updated);
+      return updated;
+    }
+  }
+
   const nextIds = [...existing.questionIds];
   const [moved] = nextIds.splice(fromIndex, 1);
   nextIds.splice(toIndex, 0, moved);
@@ -264,18 +534,37 @@ export async function swapQuizQuestion(
   const idx = existing.questionIds.indexOf(oldQuestionId);
   if (idx === -1 || oldQuestionId === newQuestionId) return existing;
 
+  const nextPoints = { ...existing.customPoints };
+  if (nextPoints[oldQuestionId] !== undefined) {
+    nextPoints[newQuestionId] = nextPoints[oldQuestionId];
+    delete nextPoints[oldQuestionId];
+  }
+
+  if (existing.structure) {
+    const base = normalizeQuizStructure(existing.questionIds, existing.structure);
+    const nextStructure = swapQuestionInStructure(base, oldQuestionId, newQuestionId);
+    const pruned = pruneStructureIfFlat(nextStructure);
+    const updated: QuizWorkspaceRecord = {
+      ...existing,
+      questionIds: flattenStructureQuestionIds(nextStructure),
+      customPoints: nextPoints,
+      updatedAt: new Date().toISOString(),
+    };
+    if (pruned) {
+      updated.structure = pruned;
+    } else {
+      delete updated.structure;
+    }
+    await db.quizzes.put(updated);
+    return updated;
+  }
+
   const nextIds = existing.questionIds.filter(
     (id, i) => i === idx || id !== newQuestionId,
   );
   const replacedIdx = nextIds.indexOf(oldQuestionId);
   if (replacedIdx !== -1) {
     nextIds[replacedIdx] = newQuestionId;
-  }
-
-  const nextPoints = { ...existing.customPoints };
-  if (nextPoints[oldQuestionId] !== undefined) {
-    nextPoints[newQuestionId] = nextPoints[oldQuestionId];
-    delete nextPoints[oldQuestionId];
   }
 
   const updated: QuizWorkspaceRecord = {
@@ -288,6 +577,189 @@ export async function swapQuizQuestion(
   return updated;
 }
 
+async function applyQuizStructureUpdate(
+  quizId: string,
+  mutator: (structure: QuizStructure, existing: QuizWorkspaceRecord) => QuizStructure,
+): Promise<QuizWorkspaceRecord | null> {
+  const existing = await db.quizzes.get(quizId);
+  if (!existing) return null;
+
+  const base = normalizeQuizStructure(existing.questionIds, existing.structure);
+  const nextStructure = mutator(base, existing);
+  const nextQuestionIds = flattenStructureQuestionIds(nextStructure);
+  const nextQuestionIdSet = new Set(nextQuestionIds);
+  const removedIds = existing.questionIds.filter((id) => !nextQuestionIdSet.has(id));
+
+  const nextPoints = { ...existing.customPoints };
+  for (const rid of removedIds) {
+    delete nextPoints[rid];
+  }
+
+  const pruned = pruneStructureIfFlat(nextStructure);
+  const updated: QuizWorkspaceRecord = {
+    ...existing,
+    questionIds: nextQuestionIds,
+    customPoints: nextPoints,
+    updatedAt: new Date().toISOString(),
+  };
+  if (pruned) {
+    updated.structure = pruned;
+  } else {
+    delete updated.structure;
+  }
+  await db.quizzes.put(updated);
+  return updated;
+}
+
+export async function addQuizSection(
+  quizId: string,
+  options: { title?: string; description?: string; shuffle?: boolean; insertAt?: number } = {},
+): Promise<{ quiz: QuizWorkspaceRecord | null; sectionId: string | null }> {
+  let createdSectionId: string | null = null;
+  const quiz = await applyQuizStructureUpdate(quizId, (structure) => {
+    const res = insertSectionInStructure(structure, options);
+    createdSectionId = res.sectionId;
+    return res.structure;
+  });
+  return { quiz, sectionId: createdSectionId };
+}
+
+export async function updateQuizSection(
+  quizId: string,
+  sectionId: string,
+  patch: { title?: string; description?: string; shuffle?: boolean },
+): Promise<QuizWorkspaceRecord | null> {
+  return applyQuizStructureUpdate(quizId, (structure) =>
+    updateSectionInStructure(structure, sectionId, patch),
+  );
+}
+
+export async function deleteQuizSection(
+  quizId: string,
+  sectionId: string,
+  mode: 'keep_items' | 'delete_items' = 'keep_items',
+): Promise<QuizWorkspaceRecord | null> {
+  return applyQuizStructureUpdate(quizId, (structure) =>
+    removeSectionFromStructure(structure, sectionId, mode),
+  );
+}
+
+export async function addQuizGroup(
+  quizId: string,
+  options: {
+    sectionId?: string | null;
+    title?: string;
+    pickCount?: number;
+    points?: number;
+    questionIds?: string[];
+    insertAt?: number;
+  } = {},
+): Promise<{ quiz: QuizWorkspaceRecord | null; groupId: string | null }> {
+  let createdGroupId: string | null = null;
+  const quiz = await applyQuizStructureUpdate(quizId, (structure) => {
+    const res = insertGroupInStructure(structure, options);
+    createdGroupId = res.groupId;
+    return res.structure;
+  });
+  return { quiz, groupId: createdGroupId };
+}
+
+export async function updateQuizGroup(
+  quizId: string,
+  groupId: string,
+  patch: { title?: string; pickCount?: number; points?: number },
+): Promise<QuizWorkspaceRecord | null> {
+  return applyQuizStructureUpdate(quizId, (structure) =>
+    updateGroupInStructure(structure, groupId, patch),
+  );
+}
+
+export async function convertPoolGroupToFixed(
+  quizId: string,
+  groupId: string,
+  questionIds: ReadonlyArray<string>,
+): Promise<QuizWorkspaceRecord | null> {
+  return applyQuizStructureUpdate(quizId, (structure) =>
+    convertPoolGroupToFixedInStructure(structure, groupId, questionIds),
+  );
+}
+
+export async function deleteQuizGroup(
+  quizId: string,
+  groupId: string,
+  mode: 'keep_items' | 'delete_items' = 'keep_items',
+): Promise<QuizWorkspaceRecord | null> {
+  return applyQuizStructureUpdate(quizId, (structure) =>
+    removeGroupFromStructure(structure, groupId, mode),
+  );
+}
+
+export async function moveQuizQuestion(
+  quizId: string,
+  questionId: string,
+  target: { sectionId?: string | null; groupId?: string | null; index?: number },
+): Promise<QuizWorkspaceRecord | null> {
+  return applyQuizStructureUpdate(quizId, (structure) =>
+    moveQuestionInStructure(structure, questionId, target),
+  );
+}
+
+export async function moveQuizGroup(
+  quizId: string,
+  groupId: string,
+  targetSectionId: string | null,
+  targetIndex?: number,
+): Promise<QuizWorkspaceRecord | null> {
+  return applyQuizStructureUpdate(quizId, (structure) =>
+    moveGroupInStructure(structure, groupId, targetSectionId, targetIndex),
+  );
+}
+
+export async function moveQuizSection(
+  quizId: string,
+  sectionId: string,
+  toIndex: number,
+): Promise<QuizWorkspaceRecord | null> {
+  return applyQuizStructureUpdate(quizId, (structure) =>
+    moveSectionInStructure(structure, sectionId, toIndex),
+  );
+}
+
+export async function reorderQuizContainerItem(
+  quizId: string,
+  container: QuizContainerRef,
+  fromIndex: number,
+  toIndex: number,
+): Promise<QuizWorkspaceRecord | null> {
+  return applyQuizStructureUpdate(quizId, (structure) =>
+    reorderContainerItemInStructure(structure, container, fromIndex, toIndex),
+  );
+}
+
+export async function bulkGroupQuizQuestions(
+  quizId: string,
+  questionIds: string[],
+  options: { title?: string; pickCount?: number; points?: number; sectionId?: string | null } = {},
+): Promise<{ quiz: QuizWorkspaceRecord | null; groupId: string | null }> {
+  let createdGroupId: string | null = null;
+  const quiz = await applyQuizStructureUpdate(quizId, (structure) => {
+    const res = bulkGroupQuestionsInStructure(structure, questionIds, options);
+    createdGroupId = res.groupId;
+    return res.structure;
+  });
+  return { quiz, groupId: createdGroupId };
+}
+
+export async function bulkMoveQuizQuestionsToSection(
+  quizId: string,
+  questionIds: string[],
+  targetSectionId: string | null,
+): Promise<QuizWorkspaceRecord | null> {
+  return applyQuizStructureUpdate(quizId, (structure) =>
+    bulkMoveQuestionsToSectionInStructure(structure, questionIds, targetSectionId),
+  );
+}
+
 export async function setQuestionPoints(
   quizId: string,
   questionId: string,
@@ -297,11 +769,11 @@ export async function setQuestionPoints(
   if (!existing) return null;
   const clamped = Number.isFinite(points) && points > 0 ? Math.round(points * 100) / 100 : 1;
 
-  const updated: QuizWorkspaceRecord = {
+  const updated: QuizWorkspaceRecord = withLocalSessionStamp({
     ...existing,
     customPoints: { ...existing.customPoints, [questionId]: clamped },
     updatedAt: new Date().toISOString(),
-  };
+  });
   await db.quizzes.put(updated);
   return updated;
 }
@@ -316,11 +788,13 @@ export async function toggleSavedQuestion(questionId: string): Promise<boolean> 
     await db.savedQuestions.delete(questionId);
     return false;
   }
-  await db.savedQuestions.put({
-    questionId,
-    bookmarkedAt: new Date().toISOString(),
-    personalNote: '',
-  });
+  await db.savedQuestions.put(
+    withLocalSessionStamp({
+      questionId,
+      bookmarkedAt: new Date().toISOString(),
+      personalNote: '',
+    }),
+  );
   return true;
 }
 
@@ -329,12 +803,15 @@ export async function updateSavedNote(
   personalNote: string,
 ): Promise<void> {
   const existing = await db.savedQuestions.get(questionId);
-  await db.savedQuestions.put({
-    questionId,
-    bookmarkedAt: existing?.bookmarkedAt ?? new Date().toISOString(),
-    personalNote: personalNote.slice(0, NOTE_MAX_LENGTH),
-    rating: existing?.rating ?? null,
-  });
+  await db.savedQuestions.put(
+    withLocalSessionStamp({
+      ...(existing ?? {}),
+      questionId,
+      bookmarkedAt: existing?.bookmarkedAt ?? new Date().toISOString(),
+      personalNote: personalNote.slice(0, NOTE_MAX_LENGTH),
+      rating: existing?.rating ?? null,
+    }),
+  );
 }
 
 export async function updateQuestionMark(
@@ -345,7 +822,8 @@ export async function updateQuestionMark(
   },
 ): Promise<SavedQuestionRecord | null> {
   const existing = await db.savedQuestions.get(questionId);
-  const next: SavedQuestionRecord = {
+  const next: SavedQuestionRecord = withLocalSessionStamp({
+    ...(existing ?? {}),
     questionId,
     bookmarkedAt: existing?.bookmarkedAt ?? new Date().toISOString(),
     personalNote: (patch.personalNote !== undefined
@@ -353,7 +831,7 @@ export async function updateQuestionMark(
       : existing?.personalNote ?? ''
     ).slice(0, NOTE_MAX_LENGTH),
     rating: patch.rating !== undefined ? patch.rating : existing?.rating ?? null,
-  };
+  });
 
   if (!isQuestionMarked(next)) {
     await db.savedQuestions.delete(questionId);
@@ -364,10 +842,15 @@ export async function updateQuestionMark(
   return next;
 }
 
-export async function getBackupStatus(): Promise<BackupStatus> {
+export async function getBackupStatus(preloaded?: {
+  quizzes?: QuizWorkspaceRecord[];
+  savedQuestions?: SavedQuestionRecord[];
+}): Promise<BackupStatus> {
   const [quizzes, bookmarks, backupRow, gistRow] = await Promise.all([
-    db.quizzes.toArray(),
-    db.savedQuestions.toArray(),
+    preloaded?.quizzes !== undefined ? Promise.resolve(preloaded.quizzes) : db.quizzes.toArray(),
+    preloaded?.savedQuestions !== undefined
+      ? Promise.resolve(preloaded.savedQuestions)
+      : db.savedQuestions.toArray(),
     db.appState.get('lastBackupAt'),
     db.appState.get('lastGistSyncAt'),
   ]);
@@ -407,7 +890,10 @@ const MAX_UNLOCKED_SEARCH_HISTORY = 200;
 export async function upsertSemanticSearchHistory(
   entry: SemanticSearchHistoryRecord,
 ): Promise<void> {
-  await db.semanticSearchHistory.put(entry);
+  await db.semanticSearchHistory.put(withLocalSessionStamp(entry));
+  const totalCount = await db.semanticSearchHistory.count();
+  if (totalCount <= MAX_UNLOCKED_SEARCH_HISTORY) return;
+
   const unlockedUnlinked = await db.semanticSearchHistory
     .orderBy('timestamp')
     .reverse()
@@ -432,6 +918,18 @@ export async function clearUnlockedSemanticSearchHistory(): Promise<void> {
   if (unlocked.length > 0) {
     await db.semanticSearchHistory.bulkDelete(unlocked.map((item) => item.id));
   }
+}
+
+export function exportSingleQuizJson(quiz: QuizWorkspaceRecord): string {
+  const payload: WorkspaceBackupPayload = {
+    schemaVersion: 1,
+    exportedAt: new Date().toISOString(),
+    license: 'CC0-1.0',
+    activeQuizId: quiz.id,
+    quizzes: [quiz],
+    savedQuestions: [],
+  };
+  return JSON.stringify(payload, null, 2);
 }
 
 export async function exportWorkspaceBackupJson(): Promise<string> {
@@ -477,26 +975,100 @@ export async function importWorkspaceBackupJson(
     db.semanticSearchHistory,
     db.appState,
     async () => {
+      const quizzesToPut: QuizWorkspaceRecord[] = [];
       if (mode === 'replace') {
         await db.quizzes.clear();
         await db.savedQuestions.clear();
         await db.semanticSearchHistory.clear();
+        for (const quiz of parsed.quizzes!) {
+          if (!quiz?.id || !quiz?.name || !Array.isArray(quiz.questionIds)) continue;
+          const normalizedStructure = quiz.structure
+            ? pruneStructureIfFlat(normalizeQuizStructure(quiz.questionIds, quiz.structure))
+            : undefined;
+          const recordToPut: QuizWorkspaceRecord = {
+            ...quiz,
+            questionIds: normalizedStructure
+              ? flattenStructureQuestionIds(normalizedStructure)
+              : quiz.questionIds,
+            customPoints: quiz.customPoints ?? {},
+          };
+          if (normalizedStructure) {
+            recordToPut.structure = normalizedStructure;
+          } else {
+            delete recordToPut.structure;
+          }
+          quizzesToPut.push(recordToPut);
+        }
+      } else {
+        const existingQuizzes = await db.quizzes.toArray();
+        const existingById = new Map(existingQuizzes.map((q) => [q.id, q] as const));
+        const nameOwnerByNorm = new Map<string, string>();
+        const allNames: string[] = [];
+        for (const q of existingQuizzes) {
+          nameOwnerByNorm.set(normalizeQuizName(q.name), q.id);
+          allNames.push(q.name);
+        }
+
+        for (const quiz of parsed.quizzes!) {
+          if (!quiz?.id || !quiz?.name || !Array.isArray(quiz.questionIds)) continue;
+          const prevOwner = existingById.get(quiz.id);
+          if (prevOwner) {
+            const prevNorm = normalizeQuizName(prevOwner.name);
+            if (nameOwnerByNorm.get(prevNorm) === quiz.id) {
+              nameOwnerByNorm.delete(prevNorm);
+            }
+          }
+          const desiredNorm = normalizeQuizName(quiz.name);
+          const ownerId = nameOwnerByNorm.get(desiredNorm);
+          const resolvedName =
+            ownerId !== undefined && ownerId !== quiz.id
+              ? makeUniqueQuizName(quiz.name, allNames)
+              : quiz.name;
+
+          const normalizedStructure = quiz.structure
+            ? pruneStructureIfFlat(normalizeQuizStructure(quiz.questionIds, quiz.structure))
+            : undefined;
+          const recordToPut: QuizWorkspaceRecord = {
+            ...quiz,
+            name: resolvedName,
+            questionIds: normalizedStructure
+              ? flattenStructureQuestionIds(normalizedStructure)
+              : quiz.questionIds,
+            customPoints: quiz.customPoints ?? {},
+          };
+          if (normalizedStructure) {
+            recordToPut.structure = normalizedStructure;
+          } else {
+            delete recordToPut.structure;
+          }
+          quizzesToPut.push(recordToPut);
+          existingById.set(recordToPut.id, recordToPut);
+          nameOwnerByNorm.set(normalizeQuizName(resolvedName), recordToPut.id);
+          allNames.push(resolvedName);
+        }
       }
-      for (const quiz of parsed.quizzes!) {
-        if (!quiz?.id || !quiz?.name || !Array.isArray(quiz.questionIds)) continue;
-        await db.quizzes.put({
-          ...quiz,
-          customPoints: quiz.customPoints ?? {},
-        });
+      if (quizzesToPut.length > 0) {
+        await db.quizzes.bulkPut(quizzesToPut);
       }
+
+      const bookmarksToPut: SavedQuestionRecord[] = [];
       for (const bm of bookmarks) {
         if (!bm?.questionId) continue;
-        await db.savedQuestions.put(bm);
+        bookmarksToPut.push(bm);
       }
+      if (bookmarksToPut.length > 0) {
+        await db.savedQuestions.bulkPut(bookmarksToPut);
+      }
+
+      const historyToPut: SemanticSearchHistoryRecord[] = [];
       for (const entry of searchHistory) {
         if (!entry?.id || !entry?.prompt || !entry?.filters) continue;
-        await db.semanticSearchHistory.put(entry);
+        historyToPut.push(entry);
       }
+      if (historyToPut.length > 0) {
+        await db.semanticSearchHistory.bulkPut(historyToPut);
+      }
+
       if (parsed.activeQuizId) {
         await db.appState.put({ key: 'activeQuizId', value: parsed.activeQuizId });
       }

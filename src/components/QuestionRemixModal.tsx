@@ -21,8 +21,9 @@ import {
 } from '@/lib/githubApi';
 import { isEducatorContributor, type GitHubSession } from '@/lib/githubAuth';
 import { saveRemixedQuestion } from '@/lib/remixStore';
-import { formatAscpBreadcrumb } from '@/lib/utils';
+import { formatAscpBreadcrumb, formatDisciplineName } from '@/lib/utils';
 import type { ManifestData, QuestionOption, QuestionRecord } from '@/types/question';
+import { Select } from '@/components/ui/Select';
 import { Badge, Button, Input } from './ui/primitives';
 
 export interface QuestionRemixModalProps {
@@ -113,12 +114,12 @@ export function QuestionRemixModal({
     setBloomLevel(base.bloomLevel || 'RE');
     setQuestionType(base.questionType || 'MC');
     setDisciplineCode(base.disciplineCode);
-    setDisciplineName(base.disciplineName);
+    setDisciplineName(formatDisciplineName(base.disciplineName));
     setTopicCode(base.topicCode);
     setTopicName(base.topicName);
     setAscpSubtopic(base.ascpSubtopic);
     setLeafTopic(base.leafTopic);
-    setAscpPath(base.ascpPath);
+    setAscpPath(formatAscpBreadcrumb(base.ascpPath));
     setAscpPathManual(false);
     setMetadataOpen(false);
     setRationaleNote(editingRemix?.rationaleNote ?? '');
@@ -155,7 +156,7 @@ export function QuestionRemixModal({
     if (!manifest) return [];
     return Object.values(manifest.disciplines).map((d) => ({
       code: d.disciplineCode,
-      name: d.disciplineName,
+      name: formatDisciplineName(d.disciplineName),
     }));
   }, [manifest]);
 
@@ -174,15 +175,16 @@ export function QuestionRemixModal({
     return {
       ...base,
       disciplineCode: disciplineCode.trim() || base.disciplineCode,
-      disciplineName: disciplineName.trim() || base.disciplineName,
+      disciplineName: formatDisciplineName(disciplineName.trim() || base.disciplineName),
       topicCode: topicCode.trim() || base.topicCode,
       topicName: topicName.trim() || base.topicName,
       ascpSubtopic: ascpSubtopic.trim(),
       leafTopic: leafTopic.trim(),
-      ascpPath:
+      ascpPath: formatAscpBreadcrumb(
         ascpPath.trim() ||
-        composeAscpPath(disciplineName, topicName, ascpSubtopic, leafTopic) ||
-        base.ascpPath,
+          composeAscpPath(disciplineName, topicName, ascpSubtopic, leafTopic) ||
+          base.ascpPath,
+      ),
       bloomLevel: bloomLevel.trim() || base.bloomLevel,
       difficulty,
       difficultyRationale: difficultyRationale.trim(),
@@ -578,35 +580,44 @@ export function QuestionRemixModal({
 
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                   <div>
-                    <label className="mb-1 block text-xs font-medium text-[var(--text-primary)]">
+                    <label
+                      htmlFor="remix-bloom-level"
+                      className="mb-1 block text-xs font-medium text-[var(--text-primary)]"
+                    >
                       Bloom Level
                     </label>
-                    <select
+                    <Select
+                      id="remix-bloom-level"
+                      size="md"
                       value={bloomLevel}
-                      onChange={(e) => setBloomLevel(e.target.value)}
-                      className="h-9 w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-2.5 text-sm text-[var(--text-primary)] focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
-                    >
-                      <option value="RE">RE — Remember</option>
-                      <option value="UN">UN — Understand</option>
-                      <option value="AP">AP — Apply</option>
-                      <option value="AN">AN — Analyze</option>
-                    </select>
+                      onChange={setBloomLevel}
+                      className="w-full"
+                      options={[
+                        { value: 'RE', label: 'RE — Remember' },
+                        { value: 'UN', label: 'UN — Understand' },
+                        { value: 'AP', label: 'AP — Apply' },
+                        { value: 'AN', label: 'AN — Analyze' },
+                      ]}
+                    />
                   </div>
                   <div>
-                    <label className="mb-1 block text-xs font-medium text-[var(--text-primary)]">
+                    <label
+                      htmlFor="remix-difficulty"
+                      className="mb-1 block text-xs font-medium text-[var(--text-primary)]"
+                    >
                       Difficulty (1–10)
                     </label>
-                    <select
-                      value={difficulty}
-                      onChange={(e) => setDifficulty(Number(e.target.value))}
-                      className="h-9 w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-2.5 text-sm text-[var(--text-primary)] focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
-                    >
-                      {Array.from({ length: 10 }, (_, idx) => idx + 1).map((lvl) => (
-                        <option key={lvl} value={lvl}>
-                          {lvl} / 10
-                        </option>
-                      ))}
-                    </select>
+                    <Select
+                      id="remix-difficulty"
+                      size="md"
+                      value={String(difficulty)}
+                      onChange={(val) => setDifficulty(Number(val))}
+                      className="w-full"
+                      options={Array.from({ length: 10 }, (_, idx) => idx + 1).map((lvl) => ({
+                        value: String(lvl),
+                        label: `${lvl} / 10`,
+                      }))}
+                    />
                   </div>
                   <div>
                     <label className="mb-1 block text-xs font-medium text-[var(--text-primary)]">
@@ -687,7 +698,7 @@ export function QuestionRemixModal({
             <div className="space-y-3">
               {options.map((opt, idx) => {
                 const isCorrect = opt.weight === 100;
-                const label = OPTION_LABELS[idx] ?? String(idx + 1);
+                const optionNum = idx + 1;
                 return (
                   <div
                     key={`remix-opt-${idx}`}
@@ -703,14 +714,13 @@ export function QuestionRemixModal({
                         name="remix-correct-option"
                         checked={isCorrect}
                         onChange={() => handleSelectCorrectOption(idx)}
-                        aria-label={`Mark option ${label} as correct`}
+                        aria-label={`Mark option ${optionNum} as correct`}
                         className="h-4 w-4 cursor-pointer accent-emerald-600"
                       />
-                      <span className="w-5 text-xs font-bold text-[var(--text-primary)]">{label}.</span>
                       <Input
                         value={opt.text}
                         onChange={(e) => handleUpdateOptionField(idx, 'text', e.target.value)}
-                        aria-label={`Option ${label} text`}
+                        aria-label={`Option ${optionNum} text`}
                       />
                       {options.length > 2 && (
                         <Button
@@ -718,7 +728,7 @@ export function QuestionRemixModal({
                           variant="ghost"
                           size="sm"
                           onClick={() => handleRemoveOption(idx)}
-                          aria-label={`Remove option ${label}`}
+                          aria-label={`Remove option ${optionNum}`}
                           className="h-8 px-2 text-[var(--text-secondary)] hover:text-rose-600"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
@@ -730,7 +740,7 @@ export function QuestionRemixModal({
                         value={opt.feedback}
                         onChange={(e) => handleUpdateOptionField(idx, 'feedback', e.target.value)}
                         placeholder="Option feedback / rationale..."
-                        aria-label={`Option ${label} feedback`}
+                        aria-label={`Option ${optionNum} feedback`}
                         className="h-8 text-xs text-[var(--text-secondary)]"
                       />
                     </div>

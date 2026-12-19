@@ -1,5 +1,6 @@
 import { getGitHubConfig } from '@/config/github';
 import type { QuestionOption, QuestionRecord } from '@/types/question';
+import { formatAscpBreadcrumb, formatDisciplineName } from '@/lib/utils';
 import { db } from './db';
 import type { PrebuiltSharePayload } from './prebuiltShare';
 import { exportWorkspaceBackupJson, importWorkspaceBackupJson } from './quizStore';
@@ -419,7 +420,7 @@ export function buildErrataDiffMarkdown(input: ErrataProposalInput): ErrataDiffS
     `## Question Errata / Correction Proposal`,
     `- **Immutable UID:** \`${question.id}\``,
     `- **Display ID:** \`${question.displayId}\``,
-    `- **Topic Taxonomy:** ${question.ascpPath}`,
+    `- **Topic Taxonomy:** ${formatAscpBreadcrumb(question.ascpPath)}`,
     `- **Changed Fields:** ${changedFields.length > 0 ? changedFields.map((f) => `\`${f}\``).join(', ') : '_None (reviewer note only)_'}`,
     `- **Source Files:** ${question.sourceFiles.length > 0 ? question.sourceFiles.map((f) => `\`${f}\``).join(', ') : 'Unknown'}`,
     '',
@@ -484,8 +485,8 @@ export function buildVariantSubmissionMarkdown(
     '### Community Question Variant / Remix Contribution',
     `- **Parent Question ID:** \`${parentQuestionId}\``,
     `- **Remixed From:** \`${sourceQuestion.displayId}\` (\`${sourceQuestion.id}\`)`,
-    `- **Topic Path / Topic-Leaf:** ${remixedQuestion.ascpPath}`,
-    `- **Discipline / Topic:** ${remixedQuestion.disciplineCode} (${remixedQuestion.disciplineName}) / ${remixedQuestion.topicCode} (${remixedQuestion.topicName})`,
+    `- **Topic Path / Topic-Leaf:** ${formatAscpBreadcrumb(remixedQuestion.ascpPath)}`,
+    `- **Discipline / Topic:** ${remixedQuestion.disciplineCode} (${formatDisciplineName(remixedQuestion.disciplineName)}) / ${remixedQuestion.topicCode} (${remixedQuestion.topicName})`,
     `- **Subtopic / Leaf:** ${remixedQuestion.ascpSubtopic} > ${remixedQuestion.leafTopic}`,
     `- **Bloom Level / Difficulty:** ${remixedQuestion.bloomLevel} | ${remixedQuestion.difficulty} / 10`,
     `- **Question Type:** ${remixedQuestion.questionType}`,

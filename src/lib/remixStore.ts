@@ -1,5 +1,10 @@
 import type { QuestionRecord } from '@/types/question';
-import { db, type RemixedQuestionRecord } from './db';
+import {
+  db,
+  getActiveWorkspaceScope,
+  getCurrentLocalSessionId,
+  type RemixedQuestionRecord,
+} from './db';
 
 function generateRemixId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -58,6 +63,13 @@ export async function saveRemixedQuestion(
     displayId,
   };
 
+  const localSessionStamp =
+    getActiveWorkspaceScope() === 'local'
+      ? { localSessionId: getCurrentLocalSessionId() }
+      : existing?.localSessionId
+        ? { localSessionId: existing.localSessionId }
+        : {};
+
   const record: RemixedQuestionRecord = {
     id,
     parentQuestionId: input.parentQuestionId,
@@ -68,6 +80,11 @@ export async function saveRemixedQuestion(
     submittedIssueUrl: input.submittedIssueUrl ?? existing?.submittedIssueUrl,
     submittedIssueNumber: input.submittedIssueNumber ?? existing?.submittedIssueNumber,
     question,
+    ...localSessionStamp,
+    ...(existing?.importedFromLocalAt
+      ? { importedFromLocalAt: existing.importedFromLocalAt }
+      : {}),
+    ...(existing?.importBatchId ? { importBatchId: existing.importBatchId } : {}),
   };
 
   await db.remixedQuestions.put(record);

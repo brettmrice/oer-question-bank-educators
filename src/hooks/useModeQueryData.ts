@@ -21,19 +21,21 @@ import type {
   AscpPathFacet,
   FilterState,
   ManifestData,
+  MarkQueryConstraint,
   QuestionRecord,
+  ShardManifest,
 } from '@/types/question';
 
 export interface UseModeQueryDataOptions {
   mode: SidebarMode;
   manifest: ManifestData | null;
-  activeView: 'explore' | 'prebuilt' | 'practice';
+  activeView: 'explore' | 'practice' | 'adaptive';
   filters: FilterState;
   setModeFilters: React.Dispatch<React.SetStateAction<FilterState>>;
   savedMarksById: Map<string, SavedQuestionRecord>;
   relevantMarkedIds: string[];
   requestedTopicCodes: string[];
-  recordLoadTime: (ms: number) => void;
+  recordLoadTime?: (ms: number) => void;
   onInitialQueryStart?: () => void;
   onKeywordQuerySuccess?: (
     rawTotal: number,
@@ -46,12 +48,12 @@ export interface UseModeQueryDataOptions {
   semanticResults?: HybridRankedItem[];
   unfilteredSemanticRanges?: Record<string, QuestionRange>;
   scopedSemanticShards?: string[];
-  remixCountByParent?: Record<string, number>;
 }
 
 export interface ModeQueryData {
   questions: QuestionRecord[];
   questionRanges: Record<string, QuestionRange>;
+  selectedVariantIdsByRep: Record<string, string[]>;
   totalCount: number;
   rawTotalCount: number;
   loading: boolean;
@@ -74,7 +76,6 @@ export interface ModeQueryData {
 const EMPTY_SEMANTIC_RESULTS: HybridRankedItem[] = [];
 const EMPTY_SEMANTIC_RANGES: Record<string, QuestionRange> = {};
 const EMPTY_SHARDS: string[] = [];
-const EMPTY_REMIX_COUNTS: Record<string, number> = {};
 
 function areStringArraysEqual(a: string[], b: string[]): boolean {
   if (a.length !== b.length) return false;
@@ -82,6 +83,26 @@ function areStringArraysEqual(a: string[], b: string[]): boolean {
     if (a[i] !== b[i]) return false;
   }
   return true;
+}
+
+function areOptionalStringArraysEqual(a?: string[], b?: string[]): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return areStringArraysEqual(a, b);
+}
+
+function areMarkConstraintsEqual(
+  a: MarkQueryConstraint | undefined,
+  b: MarkQueryConstraint | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    Boolean(a.includeUnmarked) === Boolean(b.includeUnmarked) &&
+    areOptionalStringArraysEqual(a.includeIds, b.includeIds) &&
+    areOptionalStringArraysEqual(a.allMarkedIds, b.allMarkedIds) &&
+    areOptionalStringArraysEqual(a.excludeIds, b.excludeIds)
+  );
 }
 
 function withReconciledBloomLevels(prev: FilterState, nextBloomLevels: string[]): FilterState {
@@ -113,6 +134,37 @@ function reconcileBloomSelection(
   return withReconciledBloomLevels(prev, filtered);
 }
 
+const BLOOM_LEVEL_ORDER = ['RE', 'UN', 'AP', 'AN'] as const;
+
+function deriveSyncBloomLevelsFromShards(
+  shards: ShardManifest[],
+  guidelines: string[],
+): string[] | null {
+  if (shards.length === 0) return null;
+  const totals: Record<string, number> = {};
+  if (guidelines.length > 0) {
+    for (const shard of shards) {
+      if (!shard.guidelineStats) return null;
+      for (const g of guidelines) {
+        const hist = shard.guidelineStats[g]?.bloomHistogram;
+        if (!hist) continue;
+        for (const [code, cnt] of Object.entries(hist)) {
+          totals[code] = (totals[code] ?? 0) + cnt;
+        }
+      }
+    }
+  } else {
+    for (const shard of shards) {
+      const hist = shard.bloomHistogram;
+      if (!hist || Object.keys(hist).length === 0) return null;
+      for (const [code, cnt] of Object.entries(hist)) {
+        totals[code] = (totals[code] ?? 0) + cnt;
+      }
+    }
+  }
+  return BLOOM_LEVEL_ORDER.filter((code) => (totals[code] ?? 0) > 0);
+}
+
 /**
  * Manages independent query results, facets, counts, and Bloom availability
  * for a single sidebar mode ('explore' or 'search') so toggling between modes
@@ -136,10 +188,10 @@ export function useModeQueryData({
   semanticResults = EMPTY_SEMANTIC_RESULTS,
   unfilteredSemanticRanges = EMPTY_SEMANTIC_RANGES,
   scopedSemanticShards = EMPTY_SHARDS,
-  remixCountByParent = EMPTY_REMIX_COUNTS,
 }: UseModeQueryDataOptions): ModeQueryData {
   const [questions, setQuestions] = useState<QuestionRecord[]>([]);
   const [questionRanges, setQuestionRanges] = useState<Record<string, QuestionRange>>({});
+  const [selectedVariantIdsByRep, setSelectedVariantIdsByRep] = useState<Record<string, string[]>>({});
   const [totalCount, setTotalCount] = useState<number>(0);
   const [rawTotalCount, setRawTotalCount] = useState<number>(0);
   const [keywordLoadTimeMs, setKeywordLoadTimeMs] = useState<number | null>(null);
@@ -180,10 +232,15 @@ export function useModeQueryData({
   const showTopicSelectionPrompt =
     !hasSelectedTopics && !isSemanticActive && !hasSearchKeyword;
 
-  const markConstraint = useMemo(
-    () => buildMarkQueryConstraint(filters.marks, savedMarksById),
-    [filters.marks, savedMarksById],
-  );
+  const prevMarkConstraintRef = useRef<MarkQueryConstraint | undefined>(undefined);
+  const markConstraint = useMemo(() => {
+    const next = buildMarkQueryConstraint(filters.marks, savedMarksById);
+    if (areMarkConstraintsEqual(prevMarkConstraintRef.current, next)) {
+      return prevMarkConstraintRef.current;
+    }
+    prevMarkConstraintRef.current = next;
+    return next;
+  }, [filters.marks, savedMarksById]);
 
   const effectiveFilters = useMemo(
     () => ({ ...filters, markConstraint }),
@@ -265,6 +322,7 @@ export function useModeQueryData({
       querySeqRef.current += 1;
       setQuestions([]);
       setQuestionRanges({});
+      setSelectedVariantIdsByRep({});
       setTotalCount(0);
       setRawTotalCount(0);
       setKeywordLoadTimeMs(null);
@@ -279,6 +337,7 @@ export function useModeQueryData({
       if (hasSearchKeyword) {
         setQuestions([]);
         setQuestionRanges({});
+        setSelectedVariantIdsByRep({});
         setTotalCount(0);
         setRawTotalCount(0);
         setKeywordLoadTimeMs(null);
@@ -291,12 +350,13 @@ export function useModeQueryData({
     }
     setQueryError(null);
 
-    queryQuestions(manifest, effectiveFilters, remixCountByParent)
+    queryQuestions(manifest, effectiveFilters)
       .then((res) => {
         if (seq !== querySeqRef.current) return;
         if (isInitialPage) {
           setQuestions(res.items);
           setQuestionRanges(res.questionRanges);
+          setSelectedVariantIdsByRep(res.selectedVariantIdsByRep);
         } else {
           setQuestions((prev) => {
             const seen = new Set(prev.map((q) => q.id));
@@ -310,10 +370,11 @@ export function useModeQueryData({
             return next;
           });
           setQuestionRanges((prev) => ({ ...prev, ...res.questionRanges }));
+          setSelectedVariantIdsByRep((prev) => ({ ...prev, ...res.selectedVariantIdsByRep }));
         }
         setTotalCount(res.total);
         setRawTotalCount(res.rawTotal);
-        recordLoadTimeRef.current(res.elapsedMs);
+        recordLoadTimeRef.current?.(res.elapsedMs);
         if (isInitialPage) {
           setKeywordLoadTimeMs(hasSearchKeyword ? res.elapsedMs : null);
         }
@@ -363,7 +424,7 @@ export function useModeQueryData({
         setLoadingMore(false);
       });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [manifest, effectiveFilters, isSemanticActive, activeView, showTopicSelectionPrompt, remixCountByParent]);
+  }, [manifest, effectiveFilters, isSemanticActive, activeView, showTopicSelectionPrompt]);
 
   const facetKey = useMemo(
     () =>
@@ -509,6 +570,22 @@ export function useModeQueryData({
       return;
     }
 
+    if (
+      !hasSearchKeyword &&
+      filters.ascpPaths.length === 0 &&
+      filters.subtopics.length === 0 &&
+      filters.leafTopics.length === 0 &&
+      filters.marks.length === 0
+    ) {
+      const syncLevels = deriveSyncBloomLevelsFromShards(targetShards, filters.guidelines);
+      if (syncLevels !== null) {
+        bloomSeqRef.current += 1;
+        setAvailableBloomLevels(syncLevels);
+        setModeFilters((prev) => reconcileBloomSelection(prev, syncLevels, false));
+        return;
+      }
+    }
+
     const seq = ++bloomSeqRef.current;
     queryAvailableBloomLevels(targetShards, effectiveFilters, {
       includeKeyword: hasSearchKeyword,
@@ -526,6 +603,41 @@ export function useModeQueryData({
       });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [manifest, bloomScopeKey, isSemanticActive, semanticBankScopedResults, hasSearchKeyword]);
+
+  const bloomCountsKey = useMemo(
+    () =>
+      JSON.stringify({
+        disciplines: filters.disciplines,
+        topicCodes: filters.topicCodes,
+        ascpPaths: filters.ascpPaths,
+        subtopics: filters.subtopics,
+        leafTopics: filters.leafTopics,
+        guidelines: filters.guidelines,
+        difficultyMin: filters.difficultyMin,
+        difficultyMax: filters.difficultyMax,
+        subsetTags: filters.subsetTags,
+        questionTypes: filters.questionTypes,
+        keyword: mode === 'search' ? filters.keyword : '',
+        marks: filters.marks,
+        markConstraint,
+      }),
+    [
+      filters.disciplines,
+      filters.topicCodes,
+      filters.ascpPaths,
+      filters.subtopics,
+      filters.leafTopics,
+      filters.guidelines,
+      filters.difficultyMin,
+      filters.difficultyMax,
+      filters.subsetTags,
+      filters.questionTypes,
+      filters.keyword,
+      filters.marks,
+      markConstraint,
+      mode,
+    ],
+  );
 
   useEffect(() => {
     if (!manifest || showTopicSelectionPrompt) {
@@ -573,7 +685,7 @@ export function useModeQueryData({
     isSemanticActive,
     semanticBankScopedResults,
     unfilteredSemanticRanges,
-    effectiveFilters,
+    bloomCountsKey,
   ]);
 
   const loadedQuestionCount = useMemo(() => {
@@ -593,6 +705,7 @@ export function useModeQueryData({
   return {
     questions,
     questionRanges,
+    selectedVariantIdsByRep,
     totalCount,
     rawTotalCount,
     loading,

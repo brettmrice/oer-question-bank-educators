@@ -19,6 +19,7 @@ import {
 import { isEducatorContributor, type GitHubSession } from '@/lib/githubAuth';
 import { formatAscpBreadcrumb } from '@/lib/utils';
 import type { QuestionOption, QuestionRecord } from '@/types/question';
+import { Select } from '@/components/ui/Select';
 import { Badge, Button, Input } from './ui/primitives';
 
 export interface QuestionErrataModalProps {
@@ -292,6 +293,7 @@ export function QuestionErrataModal({
 
             {proposedOptions.map((opt, idx) => {
               const isCorrect = opt.weight > 0;
+              const optionNum = idx + 1;
               return (
                 <div
                   key={opt.label}
@@ -307,14 +309,13 @@ export function QuestionErrataModal({
                       name="errata-correct-option"
                       checked={isCorrect}
                       onChange={() => handleSelectCorrectOption(idx)}
-                      aria-label={`Mark option ${opt.label} as correct`}
+                      aria-label={`Mark option ${optionNum} as correct`}
                       className="h-4 w-4 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
                     />
-                    <span className="text-xs font-bold text-[var(--text-primary)] w-5">{opt.label})</span>
                     <Input
                       value={opt.text}
                       onChange={(e) => handleUpdateOptionField(idx, 'text', e.target.value)}
-                      aria-label={`Option ${opt.label} text`}
+                      aria-label={`Option ${optionNum} text`}
                       className="h-8 text-xs"
                     />
                     {isCorrect && (
@@ -326,8 +327,8 @@ export function QuestionErrataModal({
                   <Input
                     value={opt.feedback}
                     onChange={(e) => handleUpdateOptionField(idx, 'feedback', e.target.value)}
-                    placeholder={`Feedback / explanation for option ${opt.label} (optional)`}
-                    aria-label={`Option ${opt.label} feedback`}
+                    placeholder="Feedback / explanation for this option (optional)"
+                    aria-label={`Option ${optionNum} feedback`}
                     className="h-8 text-xs bg-[var(--bg-surface)]"
                   />
                 </div>
@@ -358,23 +359,25 @@ export function QuestionErrataModal({
               >
                 Difficulty (1–10)
               </label>
-              <select
+              <Select
                 id="errata-difficulty"
-                value={proposedDifficulty}
-                onChange={(e) => setProposedDifficulty(Number(e.target.value))}
-                className="h-9 w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-3 text-sm text-[var(--text-primary)] focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
-              >
-                <option value={1}>1 — Very Easy</option>
-                <option value={2}>2 — Foundational Recall</option>
-                <option value={3}>3 — Basic Concept</option>
-                <option value={4}>4 — Standard Knowledge</option>
-                <option value={5}>5 — Intermediate</option>
-                <option value={6}>6 — Applied Clinical</option>
-                <option value={7}>7 — Challenging Analysis</option>
-                <option value={8}>8 — Complex Case</option>
-                <option value={9}>9 — Advanced Edge Case</option>
-                <option value={10}>10 — Expert Synthesis</option>
-              </select>
+                size="md"
+                value={String(proposedDifficulty)}
+                onChange={(val) => setProposedDifficulty(Number(val))}
+                className="w-full"
+                options={[
+                  { value: '1', label: '1 — Very Easy' },
+                  { value: '2', label: '2 — Foundational Recall' },
+                  { value: '3', label: '3 — Basic Concept' },
+                  { value: '4', label: '4 — Standard Knowledge' },
+                  { value: '5', label: '5 — Intermediate' },
+                  { value: '6', label: '6 — Applied Clinical' },
+                  { value: '7', label: '7 — Challenging Analysis' },
+                  { value: '8', label: '8 — Complex Case' },
+                  { value: '9', label: '9 — Advanced Edge Case' },
+                  { value: '10', label: '10 — Expert Synthesis' },
+                ]}
+              />
             </div>
           </div>
 

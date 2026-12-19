@@ -1,7 +1,9 @@
 export interface VariantGroupEntry<T> {
   item: T;
-  /** Number of variants represented by this entry (1 + unique similarIds excluding self). */
+  /** Number of variants represented by this entry (1 + claimed in-selection similarIds). */
   count: number;
+  /** Claimed in-selection similarIds represented by this entry. */
+  variantIds: string[];
 }
 
 export interface QuestionRange {
@@ -43,6 +45,7 @@ export function groupVariantItemsWithCounts<T>(
   getId: (item: T) => string,
   getSimilarIds: (item: T) => readonly string[],
 ): VariantGroupEntry<T>[] {
+  const availableIds = new Set<string>(items.map((item) => getId(item)));
   const excluded = new Set<string>();
   const grouped: VariantGroupEntry<T>[] = [];
 
@@ -52,16 +55,15 @@ export function groupVariantItemsWithCounts<T>(
       continue;
     }
     excluded.add(id);
-    const seenForCard = new Set<string>([id]);
-    let count = 1;
+    const variantIds: string[] = [];
     for (const simId of getSimilarIds(item)) {
-      if (!seenForCard.has(simId)) {
-        seenForCard.add(simId);
-        count += 1;
+      if (!availableIds.has(simId) || excluded.has(simId)) {
+        continue;
       }
       excluded.add(simId);
+      variantIds.push(simId);
     }
-    grouped.push({ item, count });
+    grouped.push({ item, count: 1 + variantIds.length, variantIds });
   }
 
   return grouped;

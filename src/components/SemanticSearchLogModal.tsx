@@ -12,6 +12,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { Select } from '@/components/ui/Select';
 import { Badge, Button, Input, Separator } from '@/components/ui/primitives';
 import type { QuizWorkspaceRecord, SemanticSearchHistoryRecord } from '@/lib/db';
 import { cn } from '@/lib/utils';
@@ -219,19 +220,19 @@ export function SemanticSearchLogModal({
             </div>
 
             {quizzes.length > 0 && (
-              <select
+              <Select
                 aria-label="Filter by linked quiz"
                 value={quizFilterId}
-                onChange={(e) => setQuizFilterId(e.target.value)}
-                className="h-8 rounded-md border border-[var(--border-color)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)]"
-              >
-                <option value="">All Quizzes</option>
-                {quizzes.map((qz) => (
-                  <option key={qz.id} value={qz.id}>
-                    {qz.name}
-                  </option>
-                ))}
-              </select>
+                onChange={setQuizFilterId}
+                triggerClassName="whitespace-nowrap"
+                options={[
+                  { value: '', label: 'All Quizzes' },
+                  ...quizzes.map((qz) => ({
+                    value: qz.id,
+                    label: qz.name,
+                  })),
+                ]}
+              />
             )}
           </div>
         </div>

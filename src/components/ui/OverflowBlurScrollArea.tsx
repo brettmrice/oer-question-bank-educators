@@ -7,7 +7,9 @@ export interface OverflowBlurScrollAreaProps {
   scrollClassName?: string;
   contentClassName?: string;
   fadeClassName?: string;
+  fadeSurface?: 'primary' | 'surface';
   scrollRef?: React.RefObject<HTMLDivElement | null>;
+  onScrollAreaClick?: React.MouseEventHandler<HTMLDivElement>;
 }
 
 /**
@@ -20,11 +22,14 @@ export function OverflowBlurScrollArea({
   scrollClassName,
   contentClassName,
   fadeClassName = 'h-8',
+  fadeSurface = 'primary',
   scrollRef: externalScrollRef,
+  onScrollAreaClick,
 }: OverflowBlurScrollAreaProps) {
   const internalScrollRef = useRef<HTMLDivElement>(null);
   const scrollRef = externalScrollRef ?? internalScrollRef;
   const contentRef = useRef<HTMLDivElement>(null);
+  const scrollRafRef = useRef<number | null>(null);
   const [canScrollUp, setCanScrollUp] = useState(false);
   const [canScrollDown, setCanScrollDown] = useState(false);
 
@@ -32,9 +37,19 @@ export function OverflowBlurScrollArea({
     const el = scrollRef.current;
     if (!el) return;
     const { scrollTop, scrollHeight, clientHeight } = el;
-    setCanScrollUp(scrollTop > 1);
-    setCanScrollDown(scrollTop + clientHeight < scrollHeight - 1);
-  }, []);
+    const nextUp = scrollTop > 1;
+    const nextDown = scrollTop + clientHeight < scrollHeight - 1;
+    setCanScrollUp((prev) => (prev === nextUp ? prev : nextUp));
+    setCanScrollDown((prev) => (prev === nextDown ? prev : nextDown));
+  }, [scrollRef]);
+
+  const handleScroll = useCallback(() => {
+    if (scrollRafRef.current !== null) return;
+    scrollRafRef.current = window.requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      updateOverflow();
+    });
+  }, [updateOverflow]);
 
   useEffect(() => {
     updateOverflow();
@@ -43,7 +58,13 @@ export function OverflowBlurScrollArea({
 
     if (typeof ResizeObserver === 'undefined') {
       window.addEventListener('resize', updateOverflow);
-      return () => window.removeEventListener('resize', updateOverflow);
+      return () => {
+        window.removeEventListener('resize', updateOverflow);
+        if (scrollRafRef.current !== null) {
+          window.cancelAnimationFrame(scrollRafRef.current);
+          scrollRafRef.current = null;
+        }
+      };
     }
 
     const observer = new ResizeObserver(() => {
@@ -52,14 +73,30 @@ export function OverflowBlurScrollArea({
     if (scrollEl) observer.observe(scrollEl);
     if (contentEl) observer.observe(contentEl);
 
-    return () => observer.disconnect();
-  }, [updateOverflow]);
+    return () => {
+      observer.disconnect();
+      if (scrollRafRef.current !== null) {
+        window.cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = null;
+      }
+    };
+  }, [updateOverflow, scrollRef]);
+
+  const topFadeSurfaceClass =
+    fadeSurface === 'surface'
+      ? 'from-[var(--bg-surface)] via-[var(--bg-surface)]/70 to-transparent'
+      : 'from-[var(--bg-primary)] via-[var(--bg-primary)]/70 to-transparent';
+  const bottomFadeSurfaceClass =
+    fadeSurface === 'surface'
+      ? 'from-[var(--bg-surface)] via-[var(--bg-surface)]/70 to-transparent'
+      : 'from-[var(--bg-primary)] via-[var(--bg-primary)]/70 to-transparent';
 
   return (
     <div className={cn('relative min-h-0', className)}>
       <div
         ref={scrollRef}
-        onScroll={updateOverflow}
+        onScroll={handleScroll}
+        onClick={onScrollAreaClick}
         className={cn('h-full w-full overflow-y-auto', scrollClassName)}
       >
         <div ref={contentRef} className={contentClassName}>
@@ -71,7 +108,8 @@ export function OverflowBlurScrollArea({
         <div
           aria-hidden="true"
           className={cn(
-            'pointer-events-none absolute inset-x-0 top-0 z-10 bg-gradient-to-b from-[var(--bg-primary)] via-[var(--bg-primary)]/70 to-transparent',
+            'pointer-events-none absolute inset-x-0 top-0 z-10 bg-gradient-to-b',
+            topFadeSurfaceClass,
             fadeClassName,
           )}
         />
@@ -80,7 +118,8 @@ export function OverflowBlurScrollArea({
         <div
           aria-hidden="true"
           className={cn(
-            'pointer-events-none absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-[var(--bg-primary)] via-[var(--bg-primary)]/70 to-transparent',
+            'pointer-events-none absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t',
+            bottomFadeSurfaceClass,
             fadeClassName,
           )}
         />

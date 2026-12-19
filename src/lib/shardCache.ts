@@ -1,5 +1,5 @@
 import { getAssetUrl } from '@/config/dataSource';
-import { db, type DownloadedShardRecord } from '@/lib/db';
+import { localDb, type DownloadedShardRecord } from '@/lib/db';
 import type { ManifestData, ShardManifest } from '@/types/question';
 
 export const SHARD_CACHE_NAME = 'mls-oer-semantic-shards-v1';
@@ -75,8 +75,15 @@ export async function fetchWithProgress(
 
 export async function loadCachedShard(
   shard: ShardManifest,
+  options?: {
+    cache?: Cache | null;
+    meta?: DownloadedShardRecord | null;
+  },
 ): Promise<{ vecBuffer: ArrayBuffer; ids: string[] } | null> {
-  const record = await db.downloadedShards.get(shard.shardId);
+  const record =
+    options?.meta !== undefined
+      ? options.meta
+      : await localDb.downloadedShards.get(shard.shardId);
   if (getShardCacheStatus(shard, record) !== 'cached') {
     return null;
   }
@@ -84,7 +91,7 @@ export async function loadCachedShard(
     return null;
   }
 
-  const cache = await caches.open(SHARD_CACHE_NAME);
+  const cache = options?.cache ?? (await caches.open(SHARD_CACHE_NAME));
   const vecKey = buildVersionedCacheKey(shard.vectors.path, shard.vectors.sha256);
   const idsKey = buildVersionedCacheKey(shard.ids.path, shard.ids.sha256);
 
@@ -103,23 +110,65 @@ export async function downloadAndCacheShard(
   onProgress: (loadedBytes: number, totalBytes: number) => void,
   signal?: AbortSignal,
 ): Promise<{ vecBuffer: ArrayBuffer; ids: string[] }> {
+  const useGzip = Boolean(shard.vectorsGzip && typeof DecompressionStream === 'function');
+  const vecAsset = useGzip ? shard.vectorsGzip! : shard.vectors;
+  const wireTotalBytes = vecAsset.bytes + shard.ids.bytes;
+
+  let vecLoaded = 0;
+  let idsLoaded = 0;
+  const emitProgress = () => {
+    onProgress(Math.min(vecLoaded + idsLoaded, wireTotalBytes), wireTotalBytes);
+  };
+
+  const [downloadedVecBuf, idsBuffer] = await Promise.all([
+    fetchWithProgress(
+      getAssetUrl(vecAsset.path),
+      vecAsset.bytes,
+      (loaded) => {
+        vecLoaded = loaded;
+        emitProgress();
+      },
+      signal,
+    ),
+    fetchWithProgress(
+      getAssetUrl(shard.ids.path),
+      shard.ids.bytes,
+      (loaded) => {
+        idsLoaded = loaded;
+        emitProgress();
+      },
+      signal,
+    ),
+  ]);
+
+  let vecBuffer = downloadedVecBuf;
+  if (useGzip) {
+    try {
+      const ds = new DecompressionStream('gzip');
+      const writer = ds.writable.getWriter();
+      void writer.write(new Uint8Array(downloadedVecBuf)).then(() => writer.close());
+      const decompressed = await new Response(ds.readable).arrayBuffer();
+      if (decompressed.byteLength === shard.vectors.bytes) {
+        vecBuffer = decompressed;
+      } else {
+        vecBuffer = await fetchWithProgress(
+          getAssetUrl(shard.vectors.path),
+          shard.vectors.bytes,
+          () => {},
+          signal,
+        );
+      }
+    } catch {
+      vecBuffer = await fetchWithProgress(
+        getAssetUrl(shard.vectors.path),
+        shard.vectors.bytes,
+        () => {},
+        signal,
+      );
+    }
+  }
+
   const totalBytes = shard.vectors.bytes + shard.ids.bytes;
-
-  const vecBuffer = await fetchWithProgress(
-    getAssetUrl(shard.vectors.path),
-    shard.vectors.bytes,
-    (loaded) => onProgress(Math.min(loaded, totalBytes), totalBytes),
-    signal,
-  );
-
-  const idsBuffer = await fetchWithProgress(
-    getAssetUrl(shard.ids.path),
-    shard.ids.bytes,
-    (loaded) =>
-      onProgress(Math.min(shard.vectors.bytes + loaded, totalBytes), totalBytes),
-    signal,
-  );
-
   const idsText = new TextDecoder().decode(idsBuffer);
   const ids = JSON.parse(idsText) as string[];
 
@@ -143,7 +192,7 @@ export async function downloadAndCacheShard(
     ]);
   }
 
-  await db.downloadedShards.put({
+  await localDb.downloadedShards.put({
     shardId: shard.shardId,
     topicCode: shard.topicCode,
     vecSha256: shard.vectors.sha256,
@@ -152,7 +201,7 @@ export async function downloadAndCacheShard(
     cachedAt: new Date().toISOString(),
   });
 
-  onProgress(totalBytes, totalBytes);
+  onProgress(wireTotalBytes, wireTotalBytes);
   return { vecBuffer, ids };
 }
 
@@ -193,12 +242,12 @@ export async function downloadOrLoadCentroids(
 }
 
 export async function getDownloadedShardsMap(): Promise<Map<string, DownloadedShardRecord>> {
-  const rows = await db.downloadedShards.toArray();
+  const rows = await localDb.downloadedShards.toArray();
   return new Map(rows.map((r) => [r.shardId, r]));
 }
 
 export async function isSemanticModelPreviouslyCached(): Promise<boolean> {
-  const state = await db.appState.get('semanticModelReady');
+  const state = await localDb.appState.get('semanticModelReady');
   if (!state) return false;
   if ('caches' in globalThis) {
     try {
@@ -230,7 +279,7 @@ export async function getAutoUnlockCachedShardIds(manifest: ManifestData): Promi
 }
 
 export async function markSemanticModelCached(modelId: string): Promise<void> {
-  await db.appState.put({
+  await localDb.appState.put({
     key: 'semanticModelReady',
     value: { modelId, cachedAt: new Date().toISOString() },
   });
@@ -260,17 +309,20 @@ export async function loadOrFetchParquetShard(shard: ShardManifest): Promise<Uin
   const buffer = await response.arrayBuffer();
 
   if ('caches' in globalThis) {
-    try {
-      const cache = await caches.open(PARQUET_SHARD_CACHE_NAME);
-      await cache.put(
-        cacheKey,
-        new Response(buffer, {
-          headers: { 'Content-Type': 'application/octet-stream' },
-        }),
-      );
-    } catch {
-      // Ignore Cache API write errors (e.g. quota exceeded)
-    }
+    const cacheCopy = buffer.slice(0);
+    void caches
+      .open(PARQUET_SHARD_CACHE_NAME)
+      .then((cache) =>
+        cache.put(
+          cacheKey,
+          new Response(cacheCopy, {
+            headers: { 'Content-Type': 'application/octet-stream' },
+          }),
+        ),
+      )
+      .catch(() => {
+        // Ignore Cache API write errors (e.g. quota exceeded)
+      });
   }
 
   return new Uint8Array(buffer);
@@ -282,6 +334,6 @@ export async function clearAllCachedShards(): Promise<void> {
     await caches.delete(PARQUET_SHARD_CACHE_NAME);
     await caches.delete('transformers-cache');
   }
-  await db.downloadedShards.clear();
-  await db.appState.delete('semanticModelReady');
+  await localDb.downloadedShards.clear();
+  await localDb.appState.delete('semanticModelReady');
 }
