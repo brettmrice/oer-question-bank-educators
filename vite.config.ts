@@ -1,6 +1,7 @@
 import path from 'node:path';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import { loadEnv } from 'vite';
 import { defineConfig } from 'vitest/config';
 
 function extractOrigin(rawUrl: string | undefined): string | null {
@@ -12,7 +13,7 @@ function extractOrigin(rawUrl: string | undefined): string | null {
   }
 }
 
-function buildProductionCsp(): string {
+function buildProductionCsp(isLearner: boolean, env: Record<string, string>): string {
   const connectOrigins = new Set<string>([
     "'self'",
     'https://api.github.com',
@@ -24,9 +25,9 @@ function buildProductionCsp(): string {
     'https://*.mlsascp.prof',
   ]);
   for (const envUrl of [
-    process.env.VITE_DATA_BASE_URL,
-    process.env.VITE_OAUTH_RELAY_URL,
-    process.env.VITE_LEARNER_API_URL,
+    env.VITE_DATA_BASE_URL,
+    env.VITE_OAUTH_RELAY_URL,
+    env.VITE_LEARNER_API_URL,
   ]) {
     const origin = extractOrigin(envUrl);
     if (origin) connectOrigins.add(origin);
@@ -34,12 +35,12 @@ function buildProductionCsp(): string {
 
   return [
     "default-src 'self'",
-    "script-src 'self' 'wasm-unsafe-eval' https://giscus.app",
+    "script-src 'self' 'wasm-unsafe-eval'",
     "worker-src 'self' blob:",
-    "style-src 'self' 'unsafe-inline' https://giscus.app",
+    "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob: https://avatars.githubusercontent.com https://*.githubusercontent.com",
     "font-src 'self' data:",
-    'frame-src https://giscus.app',
+    isLearner ? "frame-src 'none'" : 'frame-src https://giscus.app',
     `connect-src ${Array.from(connectOrigins).join(' ')}`,
     "object-src 'none'",
     "base-uri 'self'",
@@ -48,7 +49,8 @@ function buildProductionCsp(): string {
 }
 
 export default defineConfig(({ mode }) => {
-  const isLearner = mode === 'learner' || process.env.VITE_APP_MODE === 'learner';
+  const env = loadEnv(mode, process.cwd(), '');
+  const isLearner = mode === 'learner' || env.VITE_APP_MODE === 'learner';
   const pageTitle = isLearner ? 'OER QB | Learners' : 'OER QB | Educators';
 
   return {
@@ -57,17 +59,20 @@ export default defineConfig(({ mode }) => {
       tailwindcss(),
       {
         name: 'html-title-and-csp-by-mode',
-        transformIndexHtml(html, ctx) {
-          let nextHtml = html.replace(/<title>.*?<\/title>/, `<title>${pageTitle}</title>`);
-          if (!ctx.server) {
-            const cspMeta = `    <meta http-equiv="Content-Security-Policy" content="${buildProductionCsp()}" />\n`;
-            nextHtml = nextHtml.replace('</head>', `${cspMeta}  </head>`);
-          }
-          return nextHtml;
+        transformIndexHtml: {
+          order: 'post',
+          handler(html, ctx) {
+            let nextHtml = html.replace(/<title>.*?<\/title>/, `<title>${pageTitle}</title>`);
+            if (!ctx.server) {
+              const cspMeta = `\n    <meta http-equiv="Content-Security-Policy" content="${buildProductionCsp(isLearner, env)}" />`;
+              nextHtml = nextHtml.replace('<meta charset="UTF-8" />', `<meta charset="UTF-8" />${cspMeta}`);
+            }
+            return nextHtml;
+          },
         },
       },
     ],
-    base: process.env.VITE_BASE_PATH || './',
+    base: env.VITE_BASE_PATH || './',
     resolve: {
       alias: {
         '@': path.resolve(__dirname, './src'),
@@ -100,10 +105,10 @@ export default defineConfig(({ mode }) => {
             ) {
               return 'duckdb-vendor';
             }
-            if (norm.includes('/node_modules/docx/')) {
+            if (!isLearner && norm.includes('/node_modules/docx/')) {
               return 'docx-vendor';
             }
-            if (norm.includes('/node_modules/jszip/')) {
+            if (!isLearner && norm.includes('/node_modules/jszip/')) {
               return 'zip-vendor';
             }
             return undefined;

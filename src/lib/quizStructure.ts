@@ -182,13 +182,19 @@ function clonePoolQuery(poolQuery?: QuizGroupPoolQuery | null): QuizGroupPoolQue
     poolQuery.cachedPoolCount >= 0
       ? Math.floor(poolQuery.cachedPoolCount)
       : undefined;
-  const snapshotProfile = poolQuery.snapshotProfile
-    ? {
-        bloomWeights: { ...poolQuery.snapshotProfile.bloomWeights },
-        difficultyMu: poolQuery.snapshotProfile.difficultyMu,
-        difficultySigma: poolQuery.snapshotProfile.difficultySigma,
-      }
-    : undefined;
+  const snapshotProfile =
+    poolQuery.snapshotProfile &&
+    typeof poolQuery.snapshotProfile.difficultyMu === 'number' &&
+    Number.isFinite(poolQuery.snapshotProfile.difficultyMu) &&
+    typeof poolQuery.snapshotProfile.difficultySigma === 'number' &&
+    Number.isFinite(poolQuery.snapshotProfile.difficultySigma) &&
+    poolQuery.snapshotProfile.difficultySigma > 0
+      ? {
+          bloomWeights: { ...poolQuery.snapshotProfile.bloomWeights },
+          difficultyMu: poolQuery.snapshotProfile.difficultyMu,
+          difficultySigma: poolQuery.snapshotProfile.difficultySigma,
+        }
+      : undefined;
 
   return {
     disciplineCode,
@@ -730,7 +736,7 @@ export function getQuestionEffectivePoints(
       }
     }
   }
-  return customPoints[questionId] ?? 1;
+  return Object.hasOwn(customPoints, questionId) ? customPoints[questionId] : 1;
 }
 
 export function listQuizSections(structure: QuizStructure): QuizSectionNode[] {
@@ -1539,7 +1545,7 @@ export function sampleQuizForDelivery(
       question: q,
       displayNumber: num,
       displayLabel: String(num),
-      points: customPoints[qid] ?? 1,
+      points: Object.hasOwn(customPoints, qid) ? customPoints[qid] : 1,
     };
     flatQuestions.push(item);
     return item;
@@ -1655,7 +1661,7 @@ export function buildFullPoolDelivery(
       question: q,
       displayNumber: qNum?.start ?? flatQuestions.length + 1,
       displayLabel: qNum?.label ?? String(flatQuestions.length + 1),
-      points: customPoints[qid] ?? 1,
+      points: Object.hasOwn(customPoints, qid) ? customPoints[qid] : 1,
     };
     flatQuestions.push(item);
     return item;

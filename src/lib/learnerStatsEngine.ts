@@ -1,4 +1,5 @@
 import type { LearnerAttemptRecord } from '@/lib/db';
+import { escapeCsvCell } from '@/lib/formattedText';
 import type { GlobalBenchmarkSummary } from '@/lib/learnerApi';
 import type { ManifestData } from '@/types/question';
 
@@ -320,14 +321,6 @@ export function computeLearnerStats(
   };
 }
 
-function csvEscape(value: string | number | null | undefined): string {
-  const str = value === null || value === undefined ? '' : String(value);
-  if (/[",\n\r]/.test(str)) {
-    return `"${str.replace(/"/g, '""')}"`;
-  }
-  return str;
-}
-
 export function exportLearnerTranscriptCsv(attempts: LearnerAttemptRecord[]): string {
   const headers = [
     'Attempt ID',
@@ -359,7 +352,7 @@ export function exportLearnerTranscriptCsv(attempts: LearnerAttemptRecord[]): st
         a.elapsedSeconds,
         shared ? 'Shared' : 'Private',
       ]
-        .map(csvEscape)
+        .map(escapeCsvCell)
         .join(',');
     });
   return [headers.join(','), ...rows].join('\r\n');

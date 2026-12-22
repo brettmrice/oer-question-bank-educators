@@ -139,7 +139,11 @@ async function githubFetch<T>(
 
 async function findExistingWorkspaceSyncGistId(token: string): Promise<string | null> {
   const saved = await db.appState.get(SYNC_GIST_ID_KEY);
-  if (saved && typeof saved.value === 'string' && saved.value.trim().length > 0) {
+  if (
+    saved &&
+    typeof saved.value === 'string' &&
+    /^[a-zA-Z0-9_-]{8,80}$/.test(saved.value.trim())
+  ) {
     return saved.value.trim();
   }
 

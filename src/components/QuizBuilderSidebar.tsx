@@ -62,6 +62,7 @@ import {
   type QuizContainerRef,
   type QuizGroupNode,
   type QuizSectionNode,
+  type QuizStructure,
 } from '@/lib/quizStructure';
 import {
   formatCreatedTimestamp,
@@ -4484,7 +4485,12 @@ export function QuizBuilderSidebar({
                                   name: renderedManagedPrebuilt.title,
                                   description: renderedManagedPrebuilt.description,
                                   questionIds: renderedManagedPrebuilt.questionIds,
-                                  customPoints: {},
+                                  customPoints: renderedManagedPrebuilt.customPoints ?? {},
+                                  ...(renderedManagedPrebuilt.structure &&
+                                  typeof renderedManagedPrebuilt.structure === 'object' &&
+                                  Array.isArray((renderedManagedPrebuilt.structure as QuizStructure).items)
+                                    ? { structure: renderedManagedPrebuilt.structure as QuizStructure }
+                                    : {}),
                                   tags: renderedManagedPrebuilt.tags,
                                   createdAt: new Date().toISOString(),
                                   updatedAt: new Date().toISOString(),

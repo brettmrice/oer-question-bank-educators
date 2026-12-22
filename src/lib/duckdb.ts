@@ -39,7 +39,7 @@ import type {
 } from '@/types/question';
 
 let dbInitPromise: Promise<{ db: duckdb.AsyncDuckDB; conn: duckdb.AsyncDuckDBConnection }> | null = null;
-export const MAX_REGISTERED_PARQUET_SHARDS = 32;
+export const MAX_REGISTERED_PARQUET_SHARDS = 64;
 const registeredShards = new Map<string, string>();
 const inFlightRegistrations = new Map<string, Promise<void>>();
 
@@ -72,7 +72,10 @@ export async function getDuckDB(): Promise<{
       await db.instantiate(bundle.mainModule, bundle.pthreadWorker);
       const conn = await db.connect();
       return { db, conn };
-    })();
+    })().catch((err) => {
+      dbInitPromise = null;
+      throw err;
+    });
   }
   return dbInitPromise;
 }

@@ -11,6 +11,7 @@
     "EDUCATOR_AUTO_ALLOW_EDU": "true",
     "EDUCATOR_REQUIRE_APPROVAL": "false",
     "ALLOW_NON_INSTITUTIONAL_LEARNERS": "false",
+    "REQUIRE_TIMED_ATTEMPT_START": "true",
     "MIN_BENCHMARK_SAMPLE": "10"
   },
   "placement": {

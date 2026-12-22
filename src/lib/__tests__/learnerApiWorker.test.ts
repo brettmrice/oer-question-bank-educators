@@ -205,6 +205,7 @@ describe('learner-api worker (real SQLite + migrations)', () => {
           feedbackPolicy: 'after_due_date',
           payload: {
             questionIds: ['q_1', 'remix_local1'],
+            answerKey: { q_1: 'A', remix_local1: 'A' },
             questionOverrides: {
               remix_local1: {
                 id: 'remix_local1',
@@ -750,7 +751,11 @@ describe('learner-api worker (real SQLite + migrations)', () => {
           Authorization: 'Bearer tok_educator',
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ title: 'Expired Quiz', dueAt: pastDue, payload: { questionIds: ['q_1'] } }),
+        body: JSON.stringify({
+          title: 'Expired Quiz',
+          dueAt: pastDue,
+          payload: { questionIds: ['q_1'], answerKey: { q_1: 'A' } },
+        }),
       }),
       env,
       fetchFn,
@@ -1474,5 +1479,102 @@ describe('learner-api worker (real SQLite + migrations)', () => {
     expect(res2.status).toBe(401);
     // Only the first request should call api.github.com/user (and /user/emails).
     expect(spyFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects unmaterialized pool groups and incomplete answer keys on assignment creation', async () => {
+    const courseRes = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/educator/courses', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://educators.mlsascp.prof',
+          Authorization: 'Bearer tok_educator',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ title: 'Validation Course' }),
+      }),
+      env,
+      fetchFn,
+    );
+    const { course } = await courseRes.json();
+
+    const poolRes = await handleLearnerApiRequest(
+      new Request(`https://api.example.com/api/educator/courses/${course.id}/assignments`, {
+        method: 'POST',
+        headers: {
+          Origin: 'https://educators.mlsascp.prof',
+          Authorization: 'Bearer tok_educator',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          title: 'Unmaterialized Pool',
+          payload: {
+            questionIds: [],
+            structure: {
+              items: [
+                {
+                  type: 'group',
+                  id: 'g1',
+                  pickCount: 1,
+                  questionIds: [],
+                  poolQuery: { disciplineCode: 'CH' },
+                },
+              ],
+            },
+          },
+        }),
+      }),
+      env,
+      fetchFn,
+    );
+    expect(poolRes.status).toBe(400);
+    expect((await poolRes.json()).error).toBe('unmaterialized_pool_group');
+
+    const missingKeyRes = await handleLearnerApiRequest(
+      new Request(`https://api.example.com/api/educator/courses/${course.id}/assignments`, {
+        method: 'POST',
+        headers: {
+          Origin: 'https://educators.mlsascp.prof',
+          Authorization: 'Bearer tok_educator',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          title: 'Missing Answer Key',
+          payload: { questionIds: ['q_1', 'q_2'], answerKey: { q_1: 'A' } },
+        }),
+      }),
+      env,
+      fetchFn,
+    );
+    expect(missingKeyRes.status).toBe(400);
+    expect((await missingKeyRes.json()).error).toBe('incomplete_answer_key');
+  });
+
+  it('preserves revoked educator_overrides rows across DELETE /api/me', async () => {
+    await env.DB.prepare(
+      `INSERT INTO educator_overrides (github_id, status, note, updated_at)
+       VALUES (?, 'revoked', 'Abuse ban', ?)`,
+    )
+      .bind(300, new Date().toISOString())
+      .run();
+
+    const delRes = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/me', {
+        method: 'DELETE',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          Authorization: 'Bearer tok_anon',
+        },
+      }),
+      env,
+      fetchFn,
+    );
+    expect(delRes.status).toBe(200);
+
+    const row = await env.DB.prepare(
+      `SELECT status, note FROM educator_overrides WHERE github_id = ?`,
+    )
+      .bind(300)
+      .first<{ status: string; note: string | null }>();
+    expect(row).toEqual({ status: 'revoked', note: null });
   });
 });

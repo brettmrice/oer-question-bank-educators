@@ -19,6 +19,14 @@ export function clearAuthCacheForTests(): void {
   negativeAuthCache.clear();
 }
 
+export function evictUserFromAuthCache(githubId: number): void {
+  for (const [k, entry] of authCache.entries()) {
+    if (entry.user.githubId === githubId) {
+      authCache.delete(k);
+    }
+  }
+}
+
 function recordNegativeAuth(tokenHash: string): void {
   const now = Date.now();
   if (negativeAuthCache.size >= NEGATIVE_AUTH_MAX_ENTRIES) {
@@ -107,6 +115,8 @@ export async function authenticateGitHub(
     return { ok: false, reason: 'unauthorized' };
   }
 
+  const emailsDegraded =
+    !emailsRes || emailsRes.status >= 500 || emailsRes.status === 429;
   const verifiedEmails: string[] = [];
   if (emailsRes && emailsRes.ok) {
     try {
@@ -161,8 +171,12 @@ export async function authenticateGitHub(
         verifiedEmails[0] ??
         `${userData.login}@users.noreply.github.com`;
     }
-  } catch {
-    // Allow graceful fallback if migration 0003 has not been applied yet.
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (!/no such table/i.test(msg)) {
+      throw err;
+    }
+    // Allow graceful fallback only if migration 0003 has not been applied yet.
   }
 
   const verified: VerifiedGitHubUser = {
@@ -175,13 +189,15 @@ export async function authenticateGitHub(
     educatorEmail: resolvedEducatorEmail,
   };
 
-  if (authCache.size >= AUTH_CACHE_MAX_ENTRIES) {
-    const oldestKey = authCache.keys().next().value;
-    if (oldestKey !== undefined) {
-      authCache.delete(oldestKey);
+  if (!emailsDegraded) {
+    if (authCache.size >= AUTH_CACHE_MAX_ENTRIES) {
+      const oldestKey = authCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        authCache.delete(oldestKey);
+      }
     }
+    authCache.set(cacheKey, { expiresAt: Date.now() + AUTH_CACHE_TTL_MS, user: verified });
   }
-  authCache.set(cacheKey, { expiresAt: Date.now() + AUTH_CACHE_TTL_MS, user: verified });
   return { ok: true, user: verified };
 }
 

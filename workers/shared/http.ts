@@ -85,11 +85,12 @@ export function resolveOriginCorsHeaders(
 ): Record<string, string> | null {
   const origin = request.headers.get('Origin')?.replace(/\/+$/, '') ?? '';
   const { allowAny, origins } = parseAllowedOrigins(rawAllowedOrigins);
-  const allowed = allowAny || (origin.length > 0 && origins.has(origin));
-  if (!allowed) {
+  const explicitMatch = origin.length > 0 && origins.has(origin);
+  if (!allowAny && !explicitMatch) {
     return null;
   }
-  const useOrigin = origin || '*';
+  // Never reflect an arbitrary Origin alongside Access-Control-Allow-Credentials: true.
+  const useOrigin = explicitMatch ? origin : '*';
   const headers: Record<string, string> = {
     'Access-Control-Allow-Origin': useOrigin,
     'Access-Control-Allow-Methods': options.allowMethods,
@@ -97,7 +98,7 @@ export function resolveOriginCorsHeaders(
     'Access-Control-Max-Age': '86400',
     Vary: 'Origin',
   };
-  if (options.allowCredentials && useOrigin !== '*') {
+  if (options.allowCredentials && explicitMatch) {
     headers['Access-Control-Allow-Credentials'] = 'true';
   }
   return headers;

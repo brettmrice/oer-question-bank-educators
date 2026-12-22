@@ -887,7 +887,7 @@ export function App(): React.ReactElement {
 
   const handleClearLocalData = useCallback(async () => {
     try {
-      await clearLocalGuestWorkspace();
+      await clearLocalGuestWorkspace({ includeLearnerData: true });
       setLocalImportModalOpen(false);
       await refreshWorkspace();
       showNotice('Cleared Local Only workspace data from this browser.');

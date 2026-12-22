@@ -19,6 +19,9 @@ export function sanitizeExternalHttpsUrl(
   if (!trimmed) return undefined;
   try {
     const parsed = new URL(trimmed);
+    if (parsed.username || parsed.password) {
+      return undefined;
+    }
     const host = parsed.hostname.toLowerCase();
     const isLocalhost = host === 'localhost' || host === '127.0.0.1';
     if (parsed.protocol === 'https:') {

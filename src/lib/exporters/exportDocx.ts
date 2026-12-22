@@ -10,10 +10,10 @@ import {
   TextRun,
   WidthType,
 } from 'docx';
-import { flattenFormattedRuns } from '@/lib/formattedText';
+import { flattenFormattedRuns, stripXmlIllegalChars } from '@/lib/formattedText';
 
 function buildFormattedTextRuns(text: string): TextRun[] {
-  const tokens = flattenFormattedRuns(text);
+  const tokens = flattenFormattedRuns(stripXmlIllegalChars(text));
   if (tokens.length === 0) return [new TextRun({ text: '' })];
   const runs: TextRun[] = [];
   for (const tok of tokens) {
@@ -21,7 +21,7 @@ function buildFormattedTextRuns(text: string): TextRun[] {
     lines.forEach((line, idx) => {
       runs.push(
         new TextRun({
-          text: line,
+          text: stripXmlIllegalChars(line),
           bold: tok.bold,
           italics: tok.italic,
           font: tok.code ? 'Consolas' : undefined,

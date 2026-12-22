@@ -28,6 +28,8 @@ import { LearnerStatsView } from '@/learner/LearnerStatsView';
 import { MyEducatorsView } from '@/learner/MyEducatorsView';
 import {
   db,
+  getActiveDb,
+  getActiveWorkspaceScope,
   setActiveWorkspaceScope,
   type AdaptiveAttemptRecord,
   type LearnerAttemptRecord,
@@ -142,6 +144,37 @@ interface PreparingAssessmentState {
   retry: () => void;
 }
 
+const FORBIDDEN_OVERRIDE_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'toString',
+  'valueOf',
+  'hasOwnProperty',
+]);
+
+function isValidQuestionOverrideRecord(value: unknown): value is QuestionRecord {
+  if (!value || typeof value !== 'object') return false;
+  const rec = value as Record<string, unknown>;
+  return typeof rec.questionText === 'string' && Array.isArray(rec.options);
+}
+
+function redactQuestionsIfFeedbackLocked(
+  questions: QuestionRecord[],
+  feedbackPolicy?: 'immediate' | 'after_due_date' | 'score_only',
+  dueAt?: string | null,
+): QuestionRecord[] {
+  if (canRevealAttemptFeedback(feedbackPolicy, dueAt)) {
+    return questions;
+  }
+  return questions.map((q) => ({
+    ...q,
+    hint: '',
+    difficultyRationale: '',
+    options: q.options.map((opt) => ({ ...opt, weight: 0, feedback: '' })),
+  }));
+}
+
 export function LearnerApp(): React.ReactElement {
   const { theme, toggleTheme } = useThemePreference({
     storageKey: 'oer_theme',
@@ -158,6 +191,7 @@ export function LearnerApp(): React.ReactElement {
   const [initError, setInitError] = useState<string | null>(null);
 
   const [githubSession, setGithubSession] = useState<GitHubSession | null>(null);
+  const [remoteInstitutionalAllowed, setRemoteInstitutionalAllowed] = useState(false);
   const [githubAuthBusy, setGithubAuthBusy] = useState(false);
   const [localOnlyOpen, setLocalOnlyOpen] = useState(false);
   const [contributeBenchmarks, setContributeBenchmarks] = useState(true);
@@ -205,7 +239,10 @@ export function LearnerApp(): React.ReactElement {
     return consumePendingJoinCode();
   });
 
-  const canAccessEducators = useMemo(() => isInstitutionalLearnerSession(githubSession), [githubSession]);
+  const canAccessEducators = useMemo(
+    () => isInstitutionalLearnerSession(githubSession) || remoteInstitutionalAllowed,
+    [githubSession, remoteInstitutionalAllowed],
+  );
 
   useEffect(() => {
     if (activeTab === 'educators' && !canAccessEducators) {
@@ -214,7 +251,9 @@ export function LearnerApp(): React.ReactElement {
   }, [activeTab, canAccessEducators]);
 
   const refreshLocalState = useCallback(async () => {
+    const scopeAtStart = getActiveWorkspaceScope();
     const [att, mas] = await Promise.all([listLearnerAttempts(), listQuestionMastery()]);
+    if (getActiveWorkspaceScope() !== scopeAtStart) return;
     setAttempts(att);
     setMastery(mas);
   }, []);
@@ -229,6 +268,7 @@ export function LearnerApp(): React.ReactElement {
           fetchEnrollments(session.accessToken),
           syncAttemptsFromRemote(session.accessToken),
         ]);
+        setRemoteInstitutionalAllowed(Boolean(profile.isInstitutionalLearner));
         setContributeBenchmarks(profile.contributeBenchmarks);
         setDailyGoalQuestions(profile.dailyGoal?.questionsPerDay ?? 20);
         setEnrollments(enrRes.enrollments);
@@ -437,7 +477,8 @@ export function LearnerApp(): React.ReactElement {
       const byId = new Map(fetched.map((q) => [q.id, q]));
       if (overrides) {
         for (const [id, rec] of Object.entries(overrides)) {
-          if (rec && rec.questionText) byId.set(id, rec);
+          if (FORBIDDEN_OVERRIDE_KEYS.has(id)) continue;
+          if (isValidQuestionOverrideRecord(rec)) byId.set(id, rec);
         }
       }
       const ordered = questionIds.map((id) => byId.get(id)).filter((q): q is QuestionRecord => Boolean(q));
@@ -470,7 +511,8 @@ export function LearnerApp(): React.ReactElement {
         const byId = new Map(mat.questions.map((q) => [q.id, q]));
         if (overrides) {
           for (const [id, rec] of Object.entries(overrides)) {
-            if (rec && rec.questionText) byId.set(id, rec);
+            if (FORBIDDEN_OVERRIDE_KEYS.has(id)) continue;
+            if (isValidQuestionOverrideRecord(rec)) byId.set(id, rec);
           }
         }
         const allIds = flattenStructureQuestionIds(mat.structure);
@@ -533,13 +575,11 @@ export function LearnerApp(): React.ReactElement {
         }
         // Strip answer weights, rationales, and hints from in-memory React state
         // when feedback is locked (score_only or pre-due after_due_date).
-        if (!canRevealAttemptFeedback(assignment.feedbackPolicy, assignment.dueAt)) {
-          questions = questions.map((q) => ({
-            ...q,
-            hint: '',
-            options: q.options.map((opt) => ({ ...opt, weight: 0, feedback: '' })),
-          }));
-        }
+        questions = redactQuestionsIfFeedbackLocked(
+          questions,
+          assignment.feedbackPolicy,
+          assignment.dueAt,
+        );
         setProgress(85);
         const attemptId = `att_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
         const nowIso = new Date().toISOString();
@@ -769,6 +809,9 @@ export function LearnerApp(): React.ReactElement {
   };
 
   const handleRetakeAttempt = async (attempt: LearnerAttemptRecord, missedOnly: boolean) => {
+    if (attempt.assignmentId || !canRevealAttemptFeedback(attempt.feedbackPolicy, attempt.dueAt)) {
+      return;
+    }
     const ids = attempt.items
       .filter((i) => (missedOnly ? i.isCorrect === false : true))
       .map((i) => i.questionId);
@@ -907,16 +950,11 @@ export function LearnerApp(): React.ReactElement {
         if (orderedQuestions.length === 0) {
           throw new Error('Could not load questions for this saved attempt.');
         }
-        if (
-          attempt.sourceType === 'assigned' &&
-          !canRevealAttemptFeedback(attempt.feedbackPolicy, attempt.dueAt)
-        ) {
-          orderedQuestions = orderedQuestions.map((q) => ({
-            ...q,
-            hint: '',
-            options: q.options.map((opt) => ({ ...opt, weight: 0, feedback: '' })),
-          }));
-        }
+        orderedQuestions = redactQuestionsIfFeedbackLocked(
+          orderedQuestions,
+          attempt.feedbackPolicy,
+          attempt.dueAt,
+        );
         setProgress(85);
         return {
           attemptId: attempt.id,
@@ -977,9 +1015,13 @@ export function LearnerApp(): React.ReactElement {
         setProgress(35);
         const loaded = await loadQuestionsWithBenchmarks(ids, overrides);
         const byId = new Map(loaded.map((q) => [q.id, q]));
-        const orderedQuestions = ids
-          .map((id) => byId.get(id))
-          .filter((q): q is QuestionRecord => Boolean(q));
+        const orderedQuestions = redactQuestionsIfFeedbackLocked(
+          ids
+            .map((id) => byId.get(id))
+            .filter((q): q is QuestionRecord => Boolean(q)),
+          attempt.feedbackPolicy,
+          attempt.dueAt,
+        );
         if (orderedQuestions.length === 0) {
           throw new Error('Could not load questions for this assessment review.');
         }
@@ -1209,19 +1251,27 @@ export function LearnerApp(): React.ReactElement {
               );
             }}
             onComplete={async (record) => {
-              const saved = await saveLearnerAttempt(
-                { ...record, title: activeRunner.historyTitle ?? record.title },
-                { githubToken: githubSession?.accessToken },
-              );
-              await refreshLocalState();
-              if (githubSession) void refreshRemoteState(githubSession);
-              showNotice(
-                record.assignmentId
-                  ? 'Assignment submitted and shared with your course!'
-                  : 'Assessment saved to your history.',
-                'success',
-              );
-              return saved;
+              try {
+                const saved = await saveLearnerAttempt(
+                  { ...record, title: activeRunner.historyTitle ?? record.title },
+                  { githubToken: githubSession?.accessToken },
+                );
+                await refreshLocalState();
+                if (githubSession) void refreshRemoteState(githubSession);
+                showNotice(
+                  record.assignmentId
+                    ? 'Assignment submitted and shared with your course!'
+                    : 'Assessment saved to your history.',
+                  'success',
+                );
+                return saved;
+              } catch (err) {
+                await refreshLocalState();
+                const msg =
+                  err instanceof Error ? err.message : 'Failed to submit assessment.';
+                showNotice(msg, 'error');
+                throw err;
+              }
             }}
             onExit={(info) => {
               const exitingRunner = activeRunner;
@@ -1410,11 +1460,12 @@ export function LearnerApp(): React.ReactElement {
               githubSession && isLearnerApiConfigured()
                 ? async () => {
                     try {
-                      await db.learnerSyncQueue.clear();
+                      const userDb = getActiveDb();
+                      await userDb.learnerSyncQueue.clear();
                       await deleteLearnerAccount(githubSession.accessToken);
                       await signOutGitHub({ clearUserCache: true });
-                      await db.learnerSyncQueue.clear();
                       setGithubSession(null);
+                      setRemoteInstitutionalAllowed(false);
                       setEnrollments([]);
                       setSyncStatusLabel(null);
                       await refreshLocalState();

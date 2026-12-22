@@ -265,22 +265,37 @@ export function buildQti21PackageFiles(
         suffix += 1;
       }
       usedItemIds.add(itemId);
-      const pts = groupPointsByQid.get(q.id) ?? customPoints[q.id] ?? 1;
-      const correctOpt = q.options.find((o) => o.weight === 100) ?? q.options[0];
-      const correctId = safeXmlId(`opt_${correctOpt?.label ?? 'A'}`);
+      const pts = toSafePoints(
+        groupPointsByQid.get(q.id) ??
+          (Object.prototype.hasOwnProperty.call(customPoints, q.id) ? customPoints[q.id] : undefined),
+        1,
+      );
+      const usedOptIds = new Set<string>();
+      const optIds = q.options.map((opt, oIdx) => {
+        const rawLabel =
+          typeof opt.label === 'string' && opt.label.trim() ? opt.label.trim() : String(oIdx + 1);
+        const baseOptId = safeXmlId(`opt_${rawLabel}`);
+        let optId = baseOptId;
+        if (usedOptIds.has(optId)) {
+          optId = safeXmlId(`opt_${rawLabel}_${oIdx + 1}`);
+        }
+        usedOptIds.add(optId);
+        return optId;
+      });
+      const correctIdx = Math.max(0, q.options.findIndex((o) => o.weight === 100));
+      const correctId = optIds[correctIdx] ?? safeXmlId('opt_A');
 
       const choicesXml = q.options
-        .map((opt) => {
-          const optId = safeXmlId(`opt_${opt.label}`);
-          return `<simpleChoice identifier="${optId}">${formatMarkdownToHtml(opt.text)}</simpleChoice>`;
+        .map((opt, oIdx) => {
+          return `<simpleChoice identifier="${optIds[oIdx]}">${formatMarkdownToHtml(opt.text)}</simpleChoice>`;
         })
         .join('\n        ');
 
       const feedbackBlocks = q.options
-        .filter((o) => o.feedback)
-        .map((opt) => {
-          const optId = safeXmlId(`opt_${opt.label}`);
-          return `<modalFeedback outcomeIdentifier="FEEDBACK" identifier="${optId}" showHide="show">${escapeXml(opt.feedback)}</modalFeedback>`;
+        .map((opt, oIdx) => ({ opt, oIdx }))
+        .filter(({ opt }) => Boolean(opt.feedback))
+        .map(({ opt, oIdx }) => {
+          return `<modalFeedback outcomeIdentifier="FEEDBACK" identifier="${optIds[oIdx]}" showHide="show">${escapeXml(opt.feedback)}</modalFeedback>`;
         })
         .join('\n  ');
 

@@ -1,6 +1,8 @@
+import { evictUserFromAuthCache } from './auth';
 import type { D1PreparedStatementLike, LearnerApiEnv, VerifiedGitHubUser } from './types';
 import {
   D1_IN_CHUNK_SIZE,
+  DUE_DATE_GRACE_MS,
   checkRateLimit,
   extractEmailDomain,
   json,
@@ -76,42 +78,42 @@ export async function handleEnrollmentsAndProfileRoute(
     if (!(await checkRateLimit(env, request, 'account-delete', `u:${user.githubId}`, 5, 60_000))) {
       return json({ error: 'rate_limited' }, 429, corsHeaders);
     }
-    const { results: ownedCourses } = await env.DB.prepare(
-      `SELECT id FROM courses WHERE educator_github_id = ?`,
-    )
-      .bind(user.githubId)
-      .all<{ id: string }>();
-
-    const statements: D1PreparedStatementLike[] = [];
-    for (const c of ownedCourses) {
-      statements.push(
-        env.DB.prepare(`DELETE FROM shared_attempts WHERE course_id = ?`).bind(c.id),
-        env.DB.prepare(
-          `UPDATE learner_attempts SET assignment_id = NULL
-           WHERE assignment_id IN (SELECT id FROM assignments WHERE course_id = ?)`,
-        ).bind(c.id),
-        env.DB.prepare(`DELETE FROM assignments WHERE course_id = ?`).bind(c.id),
-        env.DB.prepare(`DELETE FROM enrollments WHERE course_id = ?`).bind(c.id),
-        env.DB.prepare(`DELETE FROM courses WHERE id = ?`).bind(c.id),
-      );
-    }
-    statements.push(
+    const ownedSubquery = `SELECT id FROM courses WHERE educator_github_id = ?`;
+    await env.DB.batch([
+      env.DB.prepare(`DELETE FROM shared_attempts WHERE course_id IN (${ownedSubquery})`).bind(user.githubId),
+      env.DB.prepare(
+        `UPDATE learner_attempts SET assignment_id = NULL
+         WHERE assignment_id IN (SELECT id FROM assignments WHERE course_id IN (${ownedSubquery}))`,
+      ).bind(user.githubId),
+      env.DB.prepare(`DELETE FROM assignments WHERE course_id IN (${ownedSubquery})`).bind(user.githubId),
+      env.DB.prepare(`DELETE FROM enrollments WHERE course_id IN (${ownedSubquery})`).bind(user.githubId),
+      env.DB.prepare(`DELETE FROM courses WHERE educator_github_id = ?`).bind(user.githubId),
       env.DB.prepare(`DELETE FROM shared_attempts WHERE learner_github_id = ?`).bind(user.githubId),
       env.DB.prepare(`DELETE FROM learner_attempts WHERE learner_github_id = ?`).bind(user.githubId),
       env.DB.prepare(`DELETE FROM enrollments WHERE learner_github_id = ?`).bind(user.githubId),
       env.DB.prepare(`DELETE FROM learners WHERE github_id = ?`).bind(user.githubId),
-    );
-    await env.DB.batch(statements);
+    ]);
 
-    // Best-effort cleanup of migration 0003/0004 tables (safe if not yet applied).
-    await env.DB.prepare(`DELETE FROM benchmark_voter_dedup WHERE learner_github_id = ?`)
-      .bind(user.githubId)
-      .run()
-      .catch(() => undefined);
-    await env.DB.prepare(`DELETE FROM educator_overrides WHERE github_id = ?`)
-      .bind(user.githubId)
-      .run()
-      .catch(() => undefined);
+    // Preserve administrative 'revoked' bans (clearing optional note) so DELETE /api/me cannot evade revocation.
+    // benchmark_voter_dedup stores non-PII keyed hashes and is intentionally retained to prevent repeat-vote poisoning.
+    try {
+      await env.DB.prepare(
+        `DELETE FROM educator_overrides WHERE github_id = ? AND status != 'revoked'`,
+      )
+        .bind(user.githubId)
+        .run();
+      await env.DB.prepare(
+        `UPDATE educator_overrides SET note = NULL WHERE github_id = ? AND status = 'revoked'`,
+      )
+        .bind(user.githubId)
+        .run();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!/no such table/i.test(msg)) {
+        throw err;
+      }
+    }
+    evictUserFromAuthCache(user.githubId);
 
     return json({ ok: true }, 200, corsHeaders);
   }
@@ -179,6 +181,20 @@ export async function handleEnrollmentsAndProfileRoute(
     if (!(await checkRateLimit(env, request, 'preview', `u:${user.githubId}`, 20, 60_000))) {
       return json({ error: 'rate_limited' }, 429, corsHeaders);
     }
+    if (
+      env.ALLOW_NON_INSTITUTIONAL_LEARNERS !== 'true' &&
+      !user.isInstitutionalLearner &&
+      !user.isVerifiedEducator
+    ) {
+      return json(
+        {
+          error: 'institutional_email_required',
+          message: 'Course enrollment requires a verified institutional email on your GitHub account.',
+        },
+        403,
+        corsHeaders,
+      );
+    }
     const code = (url.searchParams.get('code') ?? '').trim().toUpperCase().slice(0, 32);
     if (!code) return json({ error: 'missing_invite_code' }, 400, corsHeaders);
     const course = await env.DB.prepare(
@@ -216,7 +232,11 @@ export async function handleEnrollmentsAndProfileRoute(
     if (!(await checkRateLimit(env, request, 'join', `u:${user.githubId}`, 20, 60_000))) {
       return json({ error: 'rate_limited' }, 429, corsHeaders);
     }
-    if (env.ALLOW_NON_INSTITUTIONAL_LEARNERS !== 'true' && !user.isInstitutionalLearner) {
+    if (
+      env.ALLOW_NON_INSTITUTIONAL_LEARNERS !== 'true' &&
+      !user.isInstitutionalLearner &&
+      !user.isVerifiedEducator
+    ) {
       return json(
         {
           error: 'institutional_email_required',
@@ -393,11 +413,21 @@ export async function handleEnrollmentsAndProfileRoute(
             safeParseJson<Record<string, unknown>>(a.payload_json, {}),
             a.feedback_policy,
             a.due_at,
-            {
-              mode: a.mode,
-              hasCompletedAttempt: (completedCountByAsg.get(String(a.id)) ?? 0) > 0,
-              hasActiveAttempt: activeInProgressAsgIds.has(String(a.id)),
-            },
+            (() => {
+              const completedCount = completedCountByAsg.get(String(a.id)) ?? 0;
+              const maxAtt =
+                typeof a.max_attempts === 'number' && a.max_attempts > 0 ? a.max_attempts : null;
+              const duePassed =
+                typeof a.due_at === 'string' &&
+                Number.isFinite(Date.parse(a.due_at)) &&
+                Date.now() > Date.parse(a.due_at) + DUE_DATE_GRACE_MS;
+              return {
+                mode: a.mode,
+                hasCompletedAttempt: completedCount > 0,
+                hasActiveAttempt: activeInProgressAsgIds.has(String(a.id)),
+                hasRemainingAttempts: !duePassed && maxAtt !== null && completedCount < maxAtt,
+              };
+            })(),
           ),
           createdAt: a.created_at,
         })),
@@ -430,11 +460,18 @@ export async function handleEnrollmentsAndProfileRoute(
     }>(request, corsHeaders, 65_536);
     if (!parsed.ok) return parsed.response;
     const body = parsed.data ?? {};
-    const row = await env.DB.prepare(`SELECT learner_github_id FROM enrollments WHERE id = ?`)
+    const row = await env.DB.prepare(
+      `SELECT e.learner_github_id, e.status, c.archived
+       FROM enrollments e
+       JOIN courses c ON c.id = e.course_id
+       WHERE e.id = ?`,
+    )
       .bind(enrollmentId)
-      .first<{ learner_github_id: number }>();
+      .first<{ learner_github_id: number; status: string; archived: number }>();
     if (!row) return json({ error: 'not_found' }, 404, corsHeaders);
     if (row.learner_github_id !== user.githubId) return json({ error: 'forbidden' }, 403, corsHeaders);
+    if (row.archived === 1) return json({ error: 'course_archived' }, 409, corsHeaders);
+    if (row.status !== 'active') return json({ error: 'enrollment_inactive' }, 409, corsHeaders);
 
     await env.DB.prepare(
       `UPDATE enrollments SET course_display_name = ?, student_identifier = ? WHERE id = ?`,
@@ -504,8 +541,9 @@ export async function handleEnrollmentsAndProfileRoute(
         .bind(...attemptIds, user.githubId)
         .all<{ id: string; assignment_id: string | null }>(),
       env.DB.prepare(
-        `SELECT course_id FROM enrollments
-         WHERE course_id IN (${crsPlaceholders}) AND learner_github_id = ? AND status = 'active'`,
+        `SELECT e.course_id FROM enrollments e
+         JOIN courses c ON c.id = e.course_id
+         WHERE e.course_id IN (${crsPlaceholders}) AND e.learner_github_id = ? AND e.status = 'active' AND c.archived = 0`,
       )
         .bind(...courseIds, user.githubId)
         .all<{ course_id: string }>(),
@@ -518,16 +556,18 @@ export async function handleEnrollmentsAndProfileRoute(
         statements.push(
           env.DB.prepare(
             `INSERT INTO shared_attempts (id, attempt_id, course_id, learner_github_id, assignment_id, shared_at, share_source)
-             VALUES (?, ?, ?, ?, ?, ?, 'manual')
+             VALUES (?, ?, ?, ?, NULL, ?, 'manual')
              ON CONFLICT(attempt_id, course_id) DO NOTHING`,
-          ).bind(randomId('shr'), attempt.id, enr.course_id, user.githubId, attempt.assignment_id, now),
+          ).bind(randomId('shr'), attempt.id, enr.course_id, user.githubId, now),
         );
       }
     }
 
     let created = 0;
-    if (statements.length > 0) {
-      const batchResults = (await env.DB.batch(statements)) as Array<{ meta?: { changes?: number } }>;
+    for (let i = 0; i < statements.length; i += 50) {
+      const batchResults = (await env.DB.batch(
+        statements.slice(i, i + 50),
+      )) as Array<{ meta?: { changes?: number } }>;
       for (const r of batchResults) {
         created += r?.meta?.changes ?? 0;
       }

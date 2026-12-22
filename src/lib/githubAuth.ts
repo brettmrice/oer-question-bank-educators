@@ -1,6 +1,7 @@
 import { getAppMode } from '@/config/appMode';
 import { isInstitutionalEmail, isVerifiedEducatorEmail } from '@/config/allowedEducatorDomains';
 import { getGitHubConfig } from '@/config/github';
+import { sanitizeExternalHttpsUrl } from '@/lib/urlSafety';
 import {
   clearUserWorkspaceDb,
   localDb,
@@ -251,7 +252,7 @@ function normalizeStoredSession(raw: unknown): GitHubSession | null {
     githubId: typeof session.githubId === 'number' ? session.githubId : undefined,
     username: session.username,
     name: session.name ?? null,
-    avatarUrl: session.avatarUrl ?? null,
+    avatarUrl: sanitizeExternalHttpsUrl(session.avatarUrl) ?? null,
     authMethod: session.authMethod === 'oauth' ? 'oauth' : 'pat',
     scopes: Array.isArray(session.scopes) ? session.scopes : [],
     verifiedEmails: Array.isArray(session.verifiedEmails)
@@ -386,8 +387,11 @@ export async function hydrateSharedGitHubSession(): Promise<GitHubSession | null
   let viewer: Awaited<ReturnType<typeof fetchGitHubViewer>>;
   try {
     viewer = await fetchGitHubViewer(accessToken);
-  } catch {
-    await clearSharedSsoCookie();
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    if (/\b401\b/.test(msg) || /unauthorized|invalid|expired/i.test(msg)) {
+      await clearSharedSsoCookie();
+    }
     return null;
   }
   const parsedScopes =
@@ -439,8 +443,9 @@ export async function signOutGitHub(
       window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
       window.sessionStorage.removeItem(LEARNER_SESSION_STORAGE_KEY);
       window.sessionStorage.removeItem(OAUTH_SHARED_DEVICE_KEY);
+      window.localStorage.removeItem('giscus-session');
     } catch {
-      // ignore sessionStorage errors
+      // ignore storage errors
     }
   }
   await Promise.all([

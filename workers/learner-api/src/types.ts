@@ -30,6 +30,7 @@ export interface LearnerApiEnv {
   EDUCATOR_REQUIRE_APPROVAL?: string;
   ALLOW_NON_INSTITUTIONAL_LEARNERS?: string;
   REQUIRE_TIMED_ATTEMPT_START?: string;
+  BENCHMARK_DEDUP_SALT?: string;
   MIN_BENCHMARK_SAMPLE?: string;
   RATE_LIMITER?: RateLimiterBinding;
 }

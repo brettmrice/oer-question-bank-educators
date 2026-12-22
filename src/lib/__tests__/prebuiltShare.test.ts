@@ -45,4 +45,14 @@ describe('prebuiltShare & dataSource security bounds', () => {
     expect(parsed?.payload?.structure).toBeUndefined();
     expect(parsed?.payload?.customPoints).toEqual({ q_2: 3 });
   });
+
+  it('blocks prototype-pollution keys in customPoints payloads', () => {
+    const raw =
+      '{"title":"Proto Test","questionIds":["q_1"],"customPoints":{"__proto__":99,"constructor":5,"prototype":2,"toString":7,"q_1":4}}';
+    const encoded = LZString.compressToEncodedURIComponent(raw);
+    const parsed = parsePrebuiltLocationHash(`#prebuilt=lz:${encoded}&mode=exam`);
+    expect(parsed?.payload?.customPoints).toEqual({ q_1: 4 });
+    expect(Object.prototype.hasOwnProperty.call(parsed?.payload?.customPoints ?? {}, '__proto__')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(parsed?.payload?.customPoints ?? {}, 'constructor')).toBe(false);
+  });
 });

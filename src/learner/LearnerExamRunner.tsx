@@ -291,8 +291,36 @@ export function LearnerExamRunner({
     const rawItems: LearnerAttemptItemRecord[] = activeQuestionsList.map((q, idx) => {
       const k = itemKey(idx, q);
       const selectedOption = answers[k] ?? null;
-      const correctOpt = q.options.find((o) => o.weight === 100)?.label ?? '';
-      const isCorrect = selectedOption !== null ? selectedOption === correctOpt : null;
+      const hasLocalAnswerKey = q.options.some((o) => o.weight > 0);
+      const correctOpt = hasLocalAnswerKey
+        ? Array.from(
+            new Set(
+              q.options
+                .filter((o) => o.weight > 0)
+                .map((o) => o.label.trim().toUpperCase())
+                .filter(Boolean),
+            ),
+          )
+            .sort()
+            .join(',')
+        : '';
+      const normSelected =
+        selectedOption !== null
+          ? Array.from(
+              new Set(
+                selectedOption
+                  .split(',')
+                  .map((s) => s.trim().toUpperCase())
+                  .filter(Boolean),
+              ),
+            )
+              .sort()
+              .join(',')
+          : null;
+      const isCorrect =
+        hasLocalAnswerKey && normSelected !== null && correctOpt !== ''
+          ? normSelected === correctOpt
+          : null;
       return {
         index: idx,
         questionId: q.id,
@@ -316,10 +344,11 @@ export function LearnerExamRunner({
             .filter((item) => item.selectedOption !== null)
             .map((item, idx) => ({ ...item, index: idx }))
         : rawItems;
+    const anyLocalKey = activeQuestionsList.some((q) => q.options.some((o) => o.weight > 0));
     const correctCount = items.filter((i) => i.isCorrect === true).length;
     const totalQuestions = items.length;
     const scorePct =
-      status === 'completed' && totalQuestions > 0
+      status === 'completed' && totalQuestions > 0 && anyLocalKey
         ? Number(((correctCount / totalQuestions) * 100).toFixed(1))
         : null;
 

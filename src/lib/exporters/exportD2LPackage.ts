@@ -147,11 +147,25 @@ function buildD2LQuestionItemXml(
     </item>`;
 }
 
+function toSafePoints(points: unknown, fallback = 1): number {
+  return typeof points === 'number' && Number.isFinite(points) && points > 0 && points <= 1000
+    ? points
+    : fallback;
+}
+
+function toSafeDifficulty(difficulty: unknown, fallback = 5): number {
+  return typeof difficulty === 'number' && Number.isFinite(difficulty)
+    ? Math.min(10, Math.max(1, Math.round(difficulty)))
+    : fallback;
+}
+
 function buildItemRefXml(qLabel: string, points: number, difficulty: number): string {
+  const safePts = toSafePoints(points, 1);
+  const safeDiff = toSafeDifficulty(difficulty, 5);
   return `<itemref linkrefid="${escapeXml(qLabel)}" d2l_2p0:page="1">
         <d2l_2p0:file href="questiondb.xml" />
-        <d2l_2p0:points>${points.toFixed(9)}</d2l_2p0:points>
-        <d2l_2p0:difficulty>${difficulty}</d2l_2p0:difficulty>
+        <d2l_2p0:points>${safePts.toFixed(9)}</d2l_2p0:points>
+        <d2l_2p0:difficulty>${safeDiff}</d2l_2p0:difficulty>
         <d2l_2p0:isbonus>no</d2l_2p0:isbonus>
         <d2l_2p0:ismandatory>no</d2l_2p0:ismandatory>
       </itemref>`;

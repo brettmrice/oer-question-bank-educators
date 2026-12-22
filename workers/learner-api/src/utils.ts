@@ -11,9 +11,22 @@ export { PayloadTooLargeError, readJsonBounded };
 export const DEFAULT_MIN_BENCHMARK_SAMPLE = 10;
 export const D1_IN_CHUNK_SIZE = 90;
 export const DEFAULT_MAX_JSON_BYTES = 524_288;
+export const DUE_DATE_GRACE_MS = 60_000;
 
 const RATE_LIMIT_MAX_KEYS = 2_000;
-const rateBuckets = new Map<string, { count: number; resetAt: number }>();
+const ipRateBuckets = new Map<string, { count: number; resetAt: number }>();
+const userRateBuckets = new Map<string, { count: number; resetAt: number }>();
+
+function normalizeClientIp(rawIp: string | null): string {
+  const ip = (rawIp ?? '').trim().toLowerCase();
+  if (!ip) return 'unknown-ip';
+  if (ip.includes(':')) {
+    const parts = ip.split(':').slice(0, 4);
+    while (parts.length < 4) parts.push('0');
+    return `${parts.join(':')}/64`;
+  }
+  return ip;
+}
 
 export async function parseJsonBodyOrError<T = unknown>(
   request: Request,
@@ -32,7 +45,8 @@ export async function parseJsonBodyOrError<T = unknown>(
 }
 
 export function clearRateLimitsForTests(): void {
-  rateBuckets.clear();
+  ipRateBuckets.clear();
+  userRateBuckets.clear();
 }
 
 export function getMinBenchmarkSample(env: LearnerApiEnv): number {
@@ -148,39 +162,39 @@ export async function checkRateLimit(
   limit: number,
   windowMs: number,
 ): Promise<boolean> {
-  const ip = request.headers.get('CF-Connecting-IP')?.trim();
-  const keySubject = subject || ip;
-  if (!keySubject) return true;
+  const isUserScoped = Boolean(subject);
+  const keySubject = subject || normalizeClientIp(request.headers.get('CF-Connecting-IP'));
   const key = `${bucket}:${keySubject}`;
+  const targetMap = isUserScoped ? userRateBuckets : ipRateBuckets;
+
+  const now = Date.now();
+  const entry = targetMap.get(key);
+  if (!entry || entry.resetAt <= now) {
+    if (targetMap.size >= RATE_LIMIT_MAX_KEYS) {
+      for (const [k, v] of targetMap.entries()) {
+        if (v.resetAt <= now) {
+          targetMap.delete(k);
+        }
+      }
+      if (targetMap.size >= RATE_LIMIT_MAX_KEYS) {
+        const oldestKey = targetMap.keys().next().value;
+        if (oldestKey !== undefined) {
+          targetMap.delete(oldestKey);
+        }
+      }
+    }
+    targetMap.set(key, { count: 1, resetAt: now + windowMs });
+  } else {
+    if (entry.count >= limit) {
+      return false;
+    }
+    entry.count += 1;
+  }
 
   if (env?.RATE_LIMITER && typeof env.RATE_LIMITER.limit === 'function') {
     const { success } = await env.RATE_LIMITER.limit({ key });
     return success;
   }
-
-  const now = Date.now();
-  const entry = rateBuckets.get(key);
-  if (!entry || entry.resetAt <= now) {
-    if (rateBuckets.size >= RATE_LIMIT_MAX_KEYS) {
-      for (const [k, v] of rateBuckets.entries()) {
-        if (v.resetAt <= now) {
-          rateBuckets.delete(k);
-        }
-      }
-      if (rateBuckets.size >= RATE_LIMIT_MAX_KEYS) {
-        const oldestKey = rateBuckets.keys().next().value;
-        if (oldestKey !== undefined) {
-          rateBuckets.delete(oldestKey);
-        }
-      }
-    }
-    rateBuckets.set(key, { count: 1, resetAt: now + windowMs });
-    return true;
-  }
-  if (entry.count >= limit) {
-    return false;
-  }
-  entry.count += 1;
   return true;
 }
 
@@ -193,7 +207,7 @@ export function canRevealFeedback(
   if (feedbackPolicy === 'after_due_date') {
     if (typeof dueAt !== 'string' || !dueAt.trim()) return false;
     const dueMs = Date.parse(dueAt);
-    return Number.isFinite(dueMs) && nowMs >= dueMs;
+    return Number.isFinite(dueMs) && nowMs > dueMs + DUE_DATE_GRACE_MS;
   }
   return feedbackPolicy === 'immediate';
 }
@@ -202,11 +216,18 @@ export function redactAssignmentPayloadIfNeeded(
   rawPayload: Record<string, unknown>,
   feedbackPolicy: unknown,
   dueAt: unknown,
-  options?: { mode?: unknown; hasCompletedAttempt?: boolean; hasActiveAttempt?: boolean },
+  options?: {
+    mode?: unknown;
+    hasCompletedAttempt?: boolean;
+    hasActiveAttempt?: boolean;
+    hasRemainingAttempts?: boolean;
+  },
 ): Record<string, unknown> {
   const hideForExam =
     options?.mode === 'exam' &&
-    (options?.hasCompletedAttempt === false || options?.hasActiveAttempt === true);
+    (options?.hasCompletedAttempt === false ||
+      options?.hasActiveAttempt === true ||
+      options?.hasRemainingAttempts === true);
   const shouldRedact = !canRevealFeedback(feedbackPolicy, dueAt) || hideForExam;
   if (!shouldRedact) return rawPayload;
 
@@ -226,7 +247,12 @@ export function redactAssignmentPayloadIfNeeded(
             : opt,
         )
       : q.options;
-    redactedOverrides[qid] = { ...q, hint: '', options: optionsArr };
+    redactedOverrides[qid] = {
+      ...q,
+      hint: '',
+      difficultyRationale: '',
+      options: optionsArr,
+    };
   }
   return { ...cleaned, questionOverrides: redactedOverrides };
 }

@@ -76,6 +76,7 @@ type WorkerOutMessage =
 
 let workerInstance: Worker | null = null;
 let workerModelReady = false;
+let initModelPromise: Promise<void> | null = null;
 let workerCentroidsLoaded = false;
 const workerLoadedShards = new Set<string>();
 let activeAbortController: AbortController | null = null;
@@ -169,8 +170,11 @@ function initWorkerModel(
     onProgress({ status: 'cached', loaded: 1, total: 1, percent: 100 });
     return Promise.resolve();
   }
+  if (initModelPromise) {
+    return initModelPromise;
+  }
   const w = getOrCreateWorker();
-  return new Promise((resolve, reject) => {
+  initModelPromise = new Promise<void>((resolve, reject) => {
     const cleanup = () => {
       w.removeEventListener('message', handler);
       w.removeEventListener('error', onError);
@@ -203,7 +207,10 @@ function initWorkerModel(
     w.addEventListener('message', handler);
     w.addEventListener('error', onError);
     w.postMessage({ type: 'INIT_MODEL', modelId });
+  }).finally(() => {
+    initModelPromise = null;
   });
+  return initModelPromise;
 }
 
 export async function downloadAndActivateShards(

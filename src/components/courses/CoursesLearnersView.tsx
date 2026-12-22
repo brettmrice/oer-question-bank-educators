@@ -64,17 +64,22 @@ export function CoursesLearnersView({
     }
   }, [githubToken, activeCourseId]);
 
+  const detailReqSeqRef = React.useRef(0);
+
   const loadCourseDetail = useCallback(async () => {
     if (!githubToken || !activeCourseId || !isLearnerApiConfigured()) return;
+    const seq = ++detailReqSeqRef.current;
     try {
       const [rosterRes, attRes] = await Promise.all([
         fetchCourseRoster(githubToken, activeCourseId),
         fetchCourseSharedAttempts(githubToken, activeCourseId),
       ]);
+      if (seq !== detailReqSeqRef.current) return;
       setRoster(rosterRes.learners);
       setAssignments(rosterRes.assignments);
       setSharedAttempts(attRes.attempts);
     } catch (err) {
+      if (seq !== detailReqSeqRef.current) return;
       setError(err instanceof Error ? err.message : 'Failed to load course details.');
     }
   }, [githubToken, activeCourseId]);

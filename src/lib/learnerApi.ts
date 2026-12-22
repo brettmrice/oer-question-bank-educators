@@ -7,6 +7,7 @@ export interface LearnerProfileResponse {
   displayName: string | null;
   contributeBenchmarks: boolean;
   dailyGoal: { questionsPerDay: number };
+  isInstitutionalLearner?: boolean;
   isVerifiedEducator: boolean;
   educatorEmail: string | null;
 }

@@ -405,6 +405,13 @@ export async function clearLocalGuestWorkspace(
       'lastLocalImportBatch',
     ]),
   ];
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.removeItem('giscus-session');
+    } catch {
+      // Ignore storage errors in restricted contexts
+    }
+  }
   if (options.includeLearnerData) {
     tasks.push(
       localDb.learnerAttempts.clear(),

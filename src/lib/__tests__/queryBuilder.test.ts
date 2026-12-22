@@ -83,8 +83,9 @@ const MOCK_MANIFEST: ManifestData = {
 };
 
 describe('queryBuilder', () => {
-  it('escapes SQL single quotes', () => {
+  it('escapes SQL single quotes and strips null bytes', () => {
     expect(escapeSqlString("patient's hgb")).toBe("patient''s hgb");
+    expect(escapeSqlString("bad\0input's")).toBe("badinput''s");
   });
 
   it('prunes target shards by topicCodes first, then disciplines, else all', () => {

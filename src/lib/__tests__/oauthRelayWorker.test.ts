@@ -648,4 +648,53 @@ describe('github-oauth-relay worker', () => {
     expect(limitedLogout.status).toBe(429);
     await expect(limitedLogout.json()).resolves.toEqual({ error: 'rate_limited' });
   });
+
+  it('never reflects arbitrary origins with Allow-Credentials when ALLOWED_ORIGINS is wildcard', async () => {
+    const wildcardEnv: Env = {
+      ...BASE_ENV,
+      ALLOWED_ORIGINS: '*',
+      SESSION_COOKIE_SECRET: 'super-secret-32-byte-encryption-key!',
+    };
+    const res = await worker.fetch(
+      new Request('https://relay.example.com/oauth/session', {
+        method: 'GET',
+        headers: { Origin: 'https://untrusted.example.com' },
+      }),
+      wildcardEnv,
+    );
+    expect(res.headers.get('Access-Control-Allow-Origin')).toBe('*');
+    expect(res.headers.get('Access-Control-Allow-Credentials')).toBeNull();
+  });
+
+  it('rate-limits GET /oauth/session after 60 requests per minute per IP', async () => {
+    const ssoEnv: Env = {
+      ...BASE_ENV,
+      SESSION_COOKIE_SECRET: 'super-secret-32-byte-encryption-key!',
+    };
+    for (let i = 0; i < 60; i += 1) {
+      const okRes = await worker.fetch(
+        new Request('https://relay.example.com/oauth/session', {
+          method: 'GET',
+          headers: {
+            Origin: 'https://educators.mlsascp.prof',
+            'CF-Connecting-IP': '203.0.113.55',
+          },
+        }),
+        ssoEnv,
+      );
+      expect(okRes.status).toBe(200);
+    }
+    const limited = await worker.fetch(
+      new Request('https://relay.example.com/oauth/session', {
+        method: 'GET',
+        headers: {
+          Origin: 'https://educators.mlsascp.prof',
+          'CF-Connecting-IP': '203.0.113.55',
+        },
+      }),
+      ssoEnv,
+    );
+    expect(limited.status).toBe(429);
+    await expect(limited.json()).resolves.toEqual({ error: 'rate_limited' });
+  });
 });

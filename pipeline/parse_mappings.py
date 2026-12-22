@@ -239,7 +239,8 @@ def load_guideline_mappings(mappings_dir: Path) -> GuidelineMappings:
                 )
                 result.entries.append(entry)
                 result.by_folder[input_folder] = entry
-                result.by_code[tax_code] = entry
+                if tax_code:
+                    result.by_code[tax_code] = entry
 
         if disc_code == "UABF":
             for split_code, (min_pct, max_pct, raw_value) in UABF_SPLIT_WEIGHTS.items():

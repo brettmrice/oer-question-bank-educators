@@ -9,6 +9,7 @@ import type {
   VerifiedGitHubUser,
 } from './types';
 import {
+  DUE_DATE_GRACE_MS,
   canRevealFeedback,
   checkRateLimit,
   json,
@@ -23,7 +24,6 @@ const MAX_PAYLOAD_JSON_BYTES = 262_144;
 const MAX_TOTAL_QUESTIONS = 500;
 const MAX_TITLE_LENGTH = 200;
 const MAX_BULK_BENCHMARKS = 5;
-const DUE_DATE_GRACE_MS = 60_000;
 const TIME_LIMIT_GRACE_SECONDS = 120;
 
 interface GroupExpectation {
@@ -84,6 +84,7 @@ function computeAssignmentDeliveryExpectation(
   let expectedDeliveredCount = 0;
   let expectedMaxPoints = 0;
   const seenStandalone = new Set<string>();
+  const seenStructuredQids = new Set<string>();
   const groupExpectations: GroupExpectation[] = [];
   let syntheticGroupSeq = 0;
 
@@ -93,7 +94,8 @@ function computeAssignmentDeliveryExpectation(
       if (typeof rawQ !== 'string' || !rawQ.trim()) continue;
       const qid = rawQ.trim();
       allowedQuestionIds.add(qid);
-      if (!seenStandalone.has(qid)) {
+      if (!seenStructuredQids.has(qid)) {
+        seenStructuredQids.add(qid);
         seenStandalone.add(qid);
         const pts = toPositivePoints(customPoints[qid], 1);
         pointWeights.set(qid, pts);
@@ -108,15 +110,23 @@ function computeAssignmentDeliveryExpectation(
     for (const rawG of groups) {
       if (!rawG || typeof rawG !== 'object') continue;
       const g = rawG as Record<string, unknown>;
-      const gIds = Array.isArray(g.questionIds)
-        ? g.questionIds.filter((q): q is string => typeof q === 'string' && q.trim().length > 0).map((q) => q.trim())
+      const rawGIds = Array.isArray(g.questionIds)
+        ? g.questionIds
+            .filter((q): q is string => typeof q === 'string' && q.trim().length > 0)
+            .map((q) => q.trim())
         : [];
-      for (const qid of gIds) allowedQuestionIds.add(qid);
+      const gIds: string[] = [];
+      for (const qid of rawGIds) {
+        allowedQuestionIds.add(qid);
+        if (!seenStructuredQids.has(qid)) {
+          seenStructuredQids.add(qid);
+          gIds.push(qid);
+        }
+      }
+      // Match frontend getQuestionEffectivePoints: group.points always overrides customPoints[qid].
       const ptsPerQ = toPositivePoints(g.points, 1);
       for (const qid of gIds) {
-        if (!pointWeights.has(qid)) {
-          pointWeights.set(qid, toPositivePoints(customPoints[qid], ptsPerQ));
-        }
+        pointWeights.set(qid, ptsPerQ);
       }
       if (gIds.length > 0) {
         hasStructuredContent = true;
@@ -240,12 +250,71 @@ export function isValidAttemptBody(body: AttemptUpsertBody | null): body is Atte
   ) {
     return false;
   }
-  if (typeof body.startedAt !== 'string' || !body.startedAt.trim()) return false;
+  if (typeof body.startedAt !== 'string' || !body.startedAt.trim() || body.startedAt.length > 64) {
+    return false;
+  }
+  if (
+    body.completedAt !== undefined &&
+    body.completedAt !== null &&
+    (typeof body.completedAt !== 'string' || body.completedAt.length > 64)
+  ) {
+    return false;
+  }
+  if (
+    body.sourceId !== undefined &&
+    body.sourceId !== null &&
+    (typeof body.sourceId !== 'string' || body.sourceId.length > 120)
+  ) {
+    return false;
+  }
+  if (
+    body.assignmentId !== undefined &&
+    body.assignmentId !== null &&
+    (typeof body.assignmentId !== 'string' || body.assignmentId.length > 120)
+  ) {
+    return false;
+  }
+  if (
+    body.elapsedSeconds !== undefined &&
+    (typeof body.elapsedSeconds !== 'number' ||
+      !Number.isFinite(body.elapsedSeconds) ||
+      body.elapsedSeconds < 0 ||
+      body.elapsedSeconds > 864_000)
+  ) {
+    return false;
+  }
+  if (
+    body.adaptiveScore !== undefined &&
+    body.adaptiveScore !== null &&
+    (typeof body.adaptiveScore !== 'number' || !Number.isFinite(body.adaptiveScore))
+  ) {
+    return false;
+  }
+  if (
+    body.adaptiveTheta !== undefined &&
+    body.adaptiveTheta !== null &&
+    (typeof body.adaptiveTheta !== 'number' || !Number.isFinite(body.adaptiveTheta))
+  ) {
+    return false;
+  }
+  if (!body.payload || typeof body.payload !== 'object' || Array.isArray(body.payload)) {
+    return false;
+  }
   if (Array.isArray(body.items) && body.items.length > MAX_ATTEMPT_ITEMS) return false;
   if (Array.isArray(body.payload?.items) && body.payload.items.length > MAX_ATTEMPT_ITEMS) {
     return false;
   }
   return true;
+}
+
+function normalizeSelectedOption(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const parts = raw
+    .split(',')
+    .map((s) => s.trim().toUpperCase())
+    .filter((s) => /^[A-H]$/.test(s));
+  if (parts.length === 0) return null;
+  return Array.from(new Set(parts)).sort().join(',');
 }
 
 function extractAnswerKeyFromOverrides(rawPayload: Record<string, unknown>): AssignmentAnswerKeyMap {
@@ -256,11 +325,21 @@ function extractAnswerKeyFromOverrides(rawPayload: Record<string, unknown>): Ass
     if (!rec || typeof rec !== 'object') continue;
     const options = (rec as { options?: unknown }).options;
     if (!Array.isArray(options)) continue;
-    const correctOpt = options.find(
-      (opt) => opt && typeof opt === 'object' && (opt as { weight?: unknown }).weight === 100,
-    ) as { label?: unknown } | undefined;
-    if (typeof correctOpt?.label === 'string' && correctOpt.label.trim()) {
-      key[qid] = correctOpt.label.trim();
+    const labels = options
+      .filter(
+        (opt): opt is { label: string; weight: number } =>
+          Boolean(
+            opt &&
+              typeof opt === 'object' &&
+              typeof (opt as { label?: unknown }).label === 'string' &&
+              typeof (opt as { weight?: unknown }).weight === 'number' &&
+              (opt as { weight: number }).weight > 0,
+          ),
+      )
+      .map((opt) => opt.label.trim().toUpperCase())
+      .filter((lbl) => /^[A-H]$/.test(lbl));
+    if (labels.length > 0) {
+      key[qid] = Array.from(new Set(labels)).sort().join(',');
     }
   }
   return key;
@@ -287,7 +366,7 @@ export async function upsertAttemptRecord(
 
   const existing = await db
     .prepare(
-      `SELECT learner_github_id, assignment_id, status, benchmark_recorded, started_at,
+      `SELECT learner_github_id, assignment_id, status, benchmark_recorded, started_at, completed_at,
               total_questions, correct_count, score_pct, payload_json
        FROM learner_attempts WHERE id = ?`,
     )
@@ -298,6 +377,7 @@ export async function upsertAttemptRecord(
       status: string;
       benchmark_recorded: number;
       started_at: string;
+      completed_at: string | null;
       total_questions: number;
       correct_count: number;
       score_pct: number | null;
@@ -343,7 +423,8 @@ export async function upsertAttemptRecord(
   }
 
   let effectiveTotal = body.totalQuestions;
-  let effectiveCorrect = body.correctCount;
+  let effectiveCorrect =
+    targetAssignmentId && body.status === 'in_progress' ? 0 : body.correctCount;
   let effectiveScorePct: number | null =
     body.status === 'in_progress'
       ? null
@@ -352,6 +433,12 @@ export async function upsertAttemptRecord(
         : effectiveTotal > 0
           ? Number(((effectiveCorrect / effectiveTotal) * 100).toFixed(2))
           : null;
+  const effectiveCompletedAt =
+    body.status === 'completed'
+      ? existing?.status === 'completed' && existing.completed_at
+        ? existing.completed_at
+        : now
+      : null;
   const parsedClientStart = Date.parse(body.startedAt);
   let effectiveStartedAt = existing?.started_at
     ? existing.started_at
@@ -374,7 +461,7 @@ export async function upsertAttemptRecord(
       .prepare(
         `SELECT a.id, a.course_id, a.max_attempts, a.due_at, a.time_limit_seconds,
                 a.feedback_policy, a.mode, a.answer_key_json, a.payload_json,
-                c.educator_github_id
+                c.educator_github_id, c.archived
          FROM assignments a
          JOIN courses c ON c.id = a.course_id
          WHERE a.id = ?`,
@@ -391,9 +478,13 @@ export async function upsertAttemptRecord(
         answer_key_json: string | null;
         payload_json: string;
         educator_github_id: number;
+        archived: number;
       }>();
     if (!asg) {
       return { ok: false, error: 'assignment_not_found', status: 404 };
+    }
+    if (asg.archived === 1) {
+      return { ok: false, error: 'course_archived', status: 409 };
     }
 
     if (asg.educator_github_id !== user.githubId) {
@@ -430,31 +521,39 @@ export async function upsertAttemptRecord(
         asg.time_limit_seconds > 0 &&
         otherElapsed > asg.time_limit_seconds + TIME_LIMIT_GRACE_SECONDS;
       if (isExpiredTimed) {
-        await db
-          .prepare(
-            `UPDATE learner_attempts
-             SET status = 'completed', score_pct = COALESCE(score_pct, 0),
-                 elapsed_seconds = ?, completed_at = ?, updated_at = ?
-             WHERE id = ? AND status = 'in_progress'`,
-          )
-          .bind(otherElapsed, now, now, other.id)
-          .run();
+        await db.batch([
+          db
+            .prepare(
+              `UPDATE learner_attempts
+               SET status = 'completed', correct_count = 0, score_pct = 0,
+                   elapsed_seconds = ?, completed_at = ?, updated_at = ?
+               WHERE id = ? AND status = 'in_progress'`,
+            )
+            .bind(otherElapsed, now, now, other.id),
+          db
+            .prepare(
+              `INSERT INTO shared_attempts (id, attempt_id, course_id, learner_github_id, assignment_id, shared_at, share_source)
+               VALUES (?, ?, ?, ?, ?, ?, 'assignment')
+               ON CONFLICT(attempt_id, course_id) DO NOTHING`,
+            )
+            .bind(randomId('shr'), other.id, asg.course_id, user.githubId, asg.id, now),
+        ]);
       } else {
         return { ok: false, error: 'active_attempt_in_progress', status: 409 };
       }
     }
 
-    if (asgMaxAttempts !== null) {
-      const countRow = await db
-        .prepare(
-          `SELECT COUNT(*) AS cnt FROM learner_attempts
-           WHERE assignment_id = ? AND learner_github_id = ? AND status = 'completed' AND id != ?`,
-        )
-        .bind(targetAssignmentId, user.githubId, attemptId)
-        .first<{ cnt: number }>();
-      if ((countRow?.cnt ?? 0) >= asgMaxAttempts) {
-        return { ok: false, error: 'max_attempts_reached', status: 409 };
-      }
+    const completedCountRow = await db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM learner_attempts
+         WHERE assignment_id = ? AND learner_github_id = ? AND status = 'completed' AND id != ?`,
+      )
+      .bind(targetAssignmentId, user.githubId, attemptId)
+      .first<{ cnt: number }>();
+    const completedCountBeforeThis = completedCountRow?.cnt ?? 0;
+
+    if (asgMaxAttempts !== null && completedCountBeforeThis >= asgMaxAttempts) {
+      return { ok: false, error: 'max_attempts_reached', status: 409 };
     }
 
     if (asg.due_at && Number.isFinite(Date.parse(asg.due_at))) {
@@ -516,7 +615,17 @@ export async function upsertAttemptRecord(
         expectation.allowedQuestionIds.size > 0;
 
       if (hasAnyGradingKey) {
-        const revealKey = canRevealFeedback(asg.feedback_policy, asg.due_at);
+        const duePassed =
+          asg.due_at !== null &&
+          Number.isFinite(Date.parse(asg.due_at)) &&
+          nowMs > Date.parse(asg.due_at) + DUE_DATE_GRACE_MS;
+        const hasMoreExamAttempts =
+          asg.mode === 'exam' &&
+          !duePassed &&
+          asgMaxAttempts !== null &&
+          completedCountBeforeThis + 1 < asgMaxAttempts;
+        const revealKey =
+          canRevealFeedback(asg.feedback_policy, asg.due_at, nowMs) && !hasMoreExamAttempts;
         const submittedItems = effectiveItems ?? [];
         const seenQids = new Set<string>();
         const groupPickedCounts = new Map<string, number>();
@@ -548,20 +657,19 @@ export async function upsertAttemptRecord(
                 matchedGroup.id,
                 (groupPickedCounts.get(matchedGroup.id) ?? 0) + 1,
               );
-              weight = expectation.pointWeights.get(qid) ?? matchedGroup.pointsPerQuestion;
+              // Match frontend getQuestionEffectivePoints: group.points always overrides customPoints[qid].
+              weight = matchedGroup.pointsPerQuestion;
             }
           }
 
           seenQids.add(qid);
 
-          const selected =
-            typeof item.selectedOption === 'string' && item.selectedOption.trim()
-              ? item.selectedOption.trim().toUpperCase()
-              : null;
+          const selected = normalizeSelectedOption(item.selectedOption);
           const expected = answerKey[qid];
           let isCorrect: boolean;
           if (expected) {
-            isCorrect = selected !== null && selected === expected.trim().toUpperCase();
+            const normExpected = normalizeSelectedOption(expected) ?? expected.trim().toUpperCase();
+            isCorrect = selected !== null && selected === normExpected;
           } else if (hasExplicitAnswerKey) {
             isCorrect = false;
           } else {
@@ -598,7 +706,7 @@ export async function upsertAttemptRecord(
         effectiveCorrect = Math.min(gradedCorrect, effectiveTotal);
         effectiveScorePct =
           effectiveTotal > 0 && denomPoints > 0
-            ? Number(((earnedPoints / denomPoints) * 100).toFixed(2))
+            ? Math.max(0, Math.min(100, Number(((earnedPoints / denomPoints) * 100).toFixed(2))))
             : 0;
       }
     }
@@ -640,7 +748,7 @@ export async function upsertAttemptRecord(
           body.adaptiveTheta ?? null,
           effectiveElapsed,
           effectiveStartedAt,
-          body.completedAt ?? null,
+          effectiveCompletedAt,
           updatedAt,
           payloadJson,
           targetAssignmentId,
@@ -678,7 +786,8 @@ export async function upsertAttemptRecord(
              completed_at = excluded.completed_at,
              updated_at = excluded.updated_at,
              payload_json = excluded.payload_json
-           WHERE learner_attempts.learner_github_id = excluded.learner_github_id`,
+           WHERE learner_attempts.learner_github_id = excluded.learner_github_id
+             AND (learner_attempts.assignment_id IS NULL OR learner_attempts.status != 'completed')`,
         )
         .bind(
           attemptId,
@@ -697,7 +806,7 @@ export async function upsertAttemptRecord(
           body.adaptiveTheta ?? null,
           effectiveElapsed,
           effectiveStartedAt,
-          body.completedAt ?? null,
+          effectiveCompletedAt,
           updatedAt,
           payloadJson,
         )
@@ -770,7 +879,13 @@ export async function upsertAttemptRecord(
             benchmarkTask: benchmarkBody,
           };
         }
-        const task = recordBenchmarksForCompletedAttempt(db, attemptId, benchmarkBody, user.githubId);
+        const task = recordBenchmarksForCompletedAttempt(
+          db,
+          attemptId,
+          benchmarkBody,
+          user.githubId,
+          env.BENCHMARK_DEDUP_SALT,
+        );
         if (ctx?.waitUntil) {
           ctx.waitUntil(task);
         } else {
@@ -810,7 +925,7 @@ export async function handleAttemptsRoute(
          FROM learner_attempts
          WHERE learner_github_id = ?
          ORDER BY updated_at DESC
-         LIMIT 500`,
+         LIMIT 200`,
       )
       .bind(user.githubId)
       .all<Record<string, unknown>>();
@@ -955,7 +1070,13 @@ export async function handleAttemptsRoute(
     if (benchmarkQueue.length > 0) {
       const runBatch = async () => {
         for (const job of benchmarkQueue) {
-          await recordBenchmarksForCompletedAttempt(db, job.attemptId, job.body, user.githubId);
+          await recordBenchmarksForCompletedAttempt(
+            db,
+            job.attemptId,
+            job.body,
+            user.githubId,
+            env.BENCHMARK_DEDUP_SALT,
+          );
         }
       };
       if (ctx?.waitUntil) {

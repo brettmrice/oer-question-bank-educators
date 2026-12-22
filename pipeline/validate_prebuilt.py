@@ -26,32 +26,65 @@ MAX_GROUPS = 200
 MAX_CUSTOM_POINTS = 1000
 
 
+MAX_SUBMISSION_BODY_LEN = 262_144
+_QUIZ_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,79}$")
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]+")
+
+
+def _strip_control_chars(value: str) -> str:
+    return _CONTROL_CHARS_RE.sub("", value)
+
+
+def _iter_fenced_json_blocks(text: str) -> list[str]:
+    """Extract fenced code block bodies in O(N) without regex backtracking."""
+    blocks: list[str] = []
+    in_fence = False
+    fence_lines: list[str] = []
+    for raw_line in text.splitlines():
+        stripped = raw_line.strip()
+        if not in_fence:
+            if stripped.startswith("```"):
+                lang = stripped[3:].strip().lower()
+                if lang in ("", "json"):
+                    in_fence = True
+                    fence_lines = []
+        else:
+            if stripped == "```":
+                candidate = "\n".join(fence_lines).strip()
+                if candidate.startswith("{"):
+                    blocks.append(candidate)
+                in_fence = False
+                fence_lines = []
+            else:
+                fence_lines.append(raw_line)
+    return blocks
+
+
 class PrebuiltValidationError(ValueError):
     """Raised when a community Pre-Built quiz submission fails schema or UID validation."""
 
 
 def extract_json_payload_from_markdown(text: str) -> dict[str, Any]:
     """Extract JSON payload from a GitHub Issue markdown body or raw JSON text."""
+    if len(text) > MAX_SUBMISSION_BODY_LEN:
+        raise PrebuiltValidationError(
+            f"Submission body exceeds maximum allowed size ({MAX_SUBMISSION_BODY_LEN} chars)."
+        )
     stripped = text.strip()
     if stripped.startswith("{"):
         try:
             data = json.loads(stripped)
             if isinstance(data, dict):
                 return data
-        except json.JSONDecodeError as exc:
-            raise PrebuiltValidationError(f"Invalid raw JSON payload: {exc}") from exc
+        except (json.JSONDecodeError, RecursionError):
+            pass
 
-    fence_matches = re.findall(
-        r"```(?:json)?\s*\r?\n(\{[\s\S]*?\})\s*\r?\n```",
-        text,
-        flags=re.IGNORECASE,
-    )
-    for candidate in fence_matches:
+    for candidate in _iter_fenced_json_blocks(text):
         try:
             data = json.loads(candidate)
             if isinstance(data, dict):
                 return data
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, RecursionError):
             continue
 
     raise PrebuiltValidationError(
@@ -81,7 +114,12 @@ def load_question_index_from_data_dir(data_dir: Path) -> dict[str, dict[str, Any
     if q_index_path.is_file():
         q_index_bytes = q_index_path.read_bytes()
         if manifest is not None:
-            expected_qi_sha = str(manifest.get("questionIndex", {}).get("sha256", "")).strip().lower()
+            qi_meta = manifest.get("questionIndex")
+            expected_qi_sha = (
+                str(qi_meta.get("sha256", "")).strip().lower()
+                if isinstance(qi_meta, dict)
+                else ""
+            )
             if expected_qi_sha:
                 actual_qi_sha = hashlib.sha256(q_index_bytes).hexdigest().lower()
                 if actual_qi_sha != expected_qi_sha:
@@ -105,7 +143,8 @@ def load_question_index_from_data_dir(data_dir: Path) -> dict[str, dict[str, Any
     parquet_files: list[Path] = []
     if manifest is not None:
         for shard in manifest.get("shards", []):
-            pq_meta = shard.get("parquet", {}) if isinstance(shard, dict) else {}
+            raw_pq = shard.get("parquet") if isinstance(shard, dict) else None
+            pq_meta = raw_pq if isinstance(raw_pq, dict) else {}
             rel = pq_meta.get("path")
             if isinstance(rel, str) and rel.strip():
                 candidate = (base_dir / rel).resolve()
@@ -273,16 +312,25 @@ def _validate_and_normalize_structure(
                         raise PrebuiltValidationError(
                             f"Unknown poolQuery.topicCode in group {gid!r}: {tc!r}."
                         )
-                    clean_topics.append(tc.strip())
+                    tc_clean = tc.strip()
+                    if tc_clean.split("_", 1)[0] != disc.strip():
+                        raise PrebuiltValidationError(
+                            f"poolQuery.topicCode {tc_clean!r} does not match disciplineCode {disc.strip()!r} in group {gid!r}."
+                        )
+                    clean_topics.append(tc_clean)
                 if clean_topics:
                     clean_pq["topicCodes"] = clean_topics
             g_code = pq_raw.get("guidelineCode")
             if isinstance(g_code, str) and g_code.strip():
-                clean_pq["guidelineCode"] = g_code.strip()[:120]
+                clean_pq["guidelineCode"] = _strip_control_chars(g_code.strip())[:120]
             clean_group["poolQuery"] = clean_pq
 
         if not clean_gids and "poolQuery" not in clean_group:
             raise PrebuiltValidationError(f"Group {gid!r} must contain questionIds or a valid poolQuery.")
+        if "poolQuery" not in clean_group and pick_raw > len(clean_gids):
+            raise PrebuiltValidationError(
+                f"Invalid pickCount in group {gid!r}: {pick_raw} exceeds group questionIds length ({len(clean_gids)})."
+            )
         return clean_group
 
     def _validate_child_node(node: Any, allow_section: bool) -> dict[str, Any]:
@@ -339,7 +387,7 @@ def validate_prebuilt_submission(
     title = raw_payload.get("title")
     if not isinstance(title, str) or not title.strip():
         raise PrebuiltValidationError('Field "title" must be a non-empty string.')
-    clean_title = title.strip()[:MAX_TITLE_LEN]
+    clean_title = _strip_control_chars(title.strip())[:MAX_TITLE_LEN]
 
     structure = raw_payload.get("structure")
     normalized_structure: dict[str, Any] | None = None
@@ -412,23 +460,37 @@ def validate_prebuilt_submission(
         diff_sum += float(meta["difficulty"])
         minutes_sum += 1.5 if bloom_code in ("AP", "AN") else 1.0
 
-    tags_raw = raw_payload.get("tags") or []
+    tags_raw = raw_payload.get("tags")
+    if tags_raw is None:
+        tags_raw = []
+    if not isinstance(tags_raw, list):
+        raise PrebuiltValidationError('Field "tags" must be an array of strings.')
     tags = [
-        str(t).strip()[:MAX_TAG_LEN]
+        _strip_control_chars(t.strip())[:MAX_TAG_LEN]
         for t in tags_raw[:MAX_TAGS]
         if isinstance(t, str) and t.strip()
     ]
 
-    author = str(raw_payload.get("author") or "Community Contributor").strip()[:MAX_AUTHOR_LEN]
+    author = _strip_control_chars(str(raw_payload.get("author") or "Community Contributor").strip())[:MAX_AUTHOR_LEN]
     institution_raw = raw_payload.get("institution")
     institution = (
-        str(institution_raw).strip()[:MAX_INSTITUTION_LEN]
+        _strip_control_chars(institution_raw.strip())[:MAX_INSTITUTION_LEN]
         if isinstance(institution_raw, str) and institution_raw.strip()
         else None
     )
-    description = str(raw_payload.get("description") or "").strip()[:MAX_DESCRIPTION_LEN]
+    description = _strip_control_chars(str(raw_payload.get("description") or "").strip())[:MAX_DESCRIPTION_LEN]
 
-    resolved_id = quiz_id or str(raw_payload.get("id") or f"community_{_slugify(clean_title)}").strip()[:80]
+    if quiz_id is not None:
+        resolved_id = quiz_id.strip()
+    elif raw_payload.get("id") is not None:
+        raw_id = str(raw_payload.get("id")).strip()
+        if not _QUIZ_ID_RE.fullmatch(raw_id) or raw_id.startswith("prebuilt_"):
+            raise PrebuiltValidationError(
+                f"Invalid community quiz id {raw_id!r}: must match ^[a-z0-9][a-z0-9_-]{{0,79}}$ and cannot use reserved 'prebuilt_' prefix."
+            )
+        resolved_id = raw_id
+    else:
+        resolved_id = f"community_{_slugify(clean_title)}"
 
     entry: dict[str, Any] = {
         "id": resolved_id,
@@ -486,7 +548,9 @@ def apply_prebuilt_entry_to_data_dir(data_dir: Path, entry: dict[str, Any]) -> N
         existing.append(entry)
 
     prebuilt_bytes = json.dumps(existing, indent=2).encode("utf-8")
-    prebuilt_path.write_bytes(prebuilt_bytes)
+    tmp_pb = data_dir / f"prebuilt_quizzes.{os.getpid()}.tmp"
+    tmp_pb.write_bytes(prebuilt_bytes)
+    os.replace(tmp_pb, prebuilt_path)
 
     manifest_path = data_dir / "manifest.json"
     if manifest_path.exists():
@@ -497,7 +561,9 @@ def apply_prebuilt_entry_to_data_dir(data_dir: Path, entry: dict[str, Any]) -> N
             "sha256": hashlib.sha256(prebuilt_bytes).hexdigest(),
             "count": len(existing),
         }
-        manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        tmp_manifest = data_dir / f"manifest.{os.getpid()}.tmp"
+        tmp_manifest.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        os.replace(tmp_manifest, manifest_path)
 
 
 def _sanitize_md_inline(value: Any, max_len: int = 120) -> str:
@@ -569,6 +635,15 @@ def main() -> int:
         return 0
     except PrebuiltValidationError as exc:
         err_report = f"<!-- prebuilt-validation-bot -->\n### Pre-Built Quiz Validation Failed\n\n- **Reason:** {_sanitize_md_inline(str(exc), 400)}"
+        if args.report_md is not None:
+            args.report_md.write_text(err_report, encoding="utf-8")
+        print(err_report)
+        return 1
+    except Exception as exc:
+        err_report = (
+            "<!-- prebuilt-validation-bot -->\n### Pre-Built Quiz Validation Failed\n\n"
+            f"- **Reason:** Internal validation error ({_sanitize_md_inline(type(exc).__name__, 80)})."
+        )
         if args.report_md is not None:
             args.report_md.write_text(err_report, encoding="utf-8")
         print(err_report)

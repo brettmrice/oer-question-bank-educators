@@ -1059,8 +1059,12 @@ export const QuestionCard = React.memo(function QuestionCard({
     }
   };
 
+  const latestQuestionIdRef = useRef(question.id);
+  latestQuestionIdRef.current = question.id;
+
   const loadSiblingVariants = async () => {
     if (variantsLoaded || variantsLoading || effectiveSimilarIds.length === 0) return;
+    const targetId = question.id;
     setVariantsLoading(true);
     try {
       let siblings: QuestionRecord[] = [];
@@ -1072,6 +1076,7 @@ export const QuestionCard = React.memo(function QuestionCard({
         );
         siblings = await fetchQuestionsByIds(manifest, effectiveSimilarIds, sameTopicShards);
       }
+      if (latestQuestionIdRef.current !== targetId) return;
       const byId = new Map(siblings.map((s) => [s.id, s]));
       const orderedSiblings = effectiveSimilarIds
         .map((id) => byId.get(id))
@@ -1079,9 +1084,13 @@ export const QuestionCard = React.memo(function QuestionCard({
       setVariants([question, ...orderedSiblings]);
       setVariantsLoaded(true);
     } catch {
-      setVariantsLoaded(true);
+      if (latestQuestionIdRef.current === targetId) {
+        setVariantsLoaded(true);
+      }
     } finally {
-      setVariantsLoading(false);
+      if (latestQuestionIdRef.current === targetId) {
+        setVariantsLoading(false);
+      }
     }
   };
 

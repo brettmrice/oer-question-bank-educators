@@ -13,9 +13,10 @@ const ALLOWED_EMBEDDING_MODELS = new Set(['Xenova/bge-small-en-v1.5']);
 const PINNED_MODEL_REVISIONS: Record<string, string> = {
   'Xenova/bge-small-en-v1.5': 'ea104dacec62c0de699686887e3f920caeb4f3e3',
 };
-const MAX_LOADED_VECTOR_SHARDS = 32;
+const MAX_LOADED_VECTOR_SHARDS = 64;
 
 let extractor: FeatureExtractionPipeline | null = null;
+let extractorInitPromise: Promise<FeatureExtractionPipeline> | null = null;
 let loadedModelId: string | null = null;
 const loadedShards = new Map<string, LoadedVectorShard>();
 let centroidsState: {
@@ -70,49 +71,68 @@ self.onmessage = async (event: MessageEvent<WorkerInMessage>) => {
 
       const fileBytes = new Map<string, { loaded: number; total: number }>();
 
-      const pipe = await pipeline('feature-extraction', msg.modelId, {
-        dtype: 'q8',
-        revision: PINNED_MODEL_REVISIONS[msg.modelId],
-        progress_callback: (info: Record<string, unknown>) => {
-          const status = String(info.status ?? '');
-          const file = String(info.file ?? '');
-          const loaded = Number(info.loaded ?? 0);
-          const total = Number(info.total ?? 0);
+      if (!extractorInitPromise || loadedModelId !== msg.modelId) {
+        loadedModelId = msg.modelId;
+        extractorInitPromise = (
+          pipeline('feature-extraction', msg.modelId, {
+            dtype: 'q8',
+            revision: PINNED_MODEL_REVISIONS[msg.modelId],
+            progress_callback: (info: Record<string, unknown>) => {
+              const status = String(info.status ?? '');
+              const file = String(info.file ?? '');
+              const loaded = Number(info.loaded ?? 0);
+              const total = Number(info.total ?? 0);
 
-          if (file && total > 0) {
-            fileBytes.set(file, { loaded, total });
-          }
+              if (file && total > 0) {
+                fileBytes.set(file, { loaded, total });
+              }
 
-          let aggLoaded = 0;
-          let aggTotal = 0;
-          for (const entry of fileBytes.values()) {
-            aggLoaded += entry.loaded;
-            aggTotal += entry.total;
-          }
+              let aggLoaded = 0;
+              let aggTotal = 0;
+              for (const entry of fileBytes.values()) {
+                aggLoaded += entry.loaded;
+                aggTotal += entry.total;
+              }
 
-          const percent =
-            aggTotal > 0
-              ? Math.min(100, Math.round((aggLoaded / aggTotal) * 100))
-              : Number(info.progress ?? 0);
+              const percent =
+                aggTotal > 0
+                  ? Math.min(100, Math.round((aggLoaded / aggTotal) * 100))
+                  : Number(info.progress ?? 0);
 
-          self.postMessage({
-            type: 'MODEL_PROGRESS',
-            file,
-            status,
-            loaded: aggLoaded || loaded,
-            total: aggTotal || total || 33 * 1024 * 1024,
-            percent,
-          });
-        },
-      });
+              self.postMessage({
+                type: 'MODEL_PROGRESS',
+                file,
+                status,
+                loaded: aggLoaded || loaded,
+                total: aggTotal || total || 33 * 1024 * 1024,
+                percent,
+              });
+            },
+          }) as unknown as Promise<FeatureExtractionPipeline>
+        ).catch((err) => {
+          extractorInitPromise = null;
+          loadedModelId = null;
+          throw err;
+        });
+      }
 
-      extractor = pipe as unknown as FeatureExtractionPipeline;
-      loadedModelId = msg.modelId;
+      extractor = await extractorInitPromise;
       self.postMessage({ type: 'MODEL_READY', modelId: msg.modelId });
       return;
     }
 
     if (msg.type === 'LOAD_SHARD') {
+      if (
+        !Number.isInteger(msg.dim) ||
+        msg.dim <= 0 ||
+        msg.vecBuffer.byteLength !== msg.ids.length * msg.dim
+      ) {
+        self.postMessage({
+          type: 'WORKER_ERROR',
+          error: `Invalid vector buffer dimensions for shard ${msg.shardId}.`,
+        });
+        return;
+      }
       if (loadedShards.has(msg.shardId)) {
         loadedShards.delete(msg.shardId);
       }

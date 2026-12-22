@@ -31,6 +31,18 @@ function isValidMaxAttempts(val: unknown): val is number {
   return typeof val === 'number' && Number.isInteger(val) && val >= 1 && val <= 100;
 }
 
+const ANSWER_KEY_VALUE_RE = /^[A-H](?:,[A-H])*$/i;
+
+function normalizeAnswerKeyLabel(raw: string): string | null {
+  const parts = raw
+    .split(',')
+    .map((s) => s.trim().toUpperCase())
+    .filter(Boolean);
+  if (parts.length === 0) return null;
+  if (parts.some((p) => !/^[A-H]$/.test(p))) return null;
+  return Array.from(new Set(parts)).sort().join(',');
+}
+
 function extractAnswerKey(
   explicitKey: unknown,
   payload: Record<string, unknown>,
@@ -42,22 +54,85 @@ function extractAnswerKey(
       if (!rec || typeof rec !== 'object') continue;
       const options = (rec as { options?: unknown }).options;
       if (!Array.isArray(options)) continue;
-      const correctOpt = options.find(
-        (opt) => opt && typeof opt === 'object' && (opt as { weight?: unknown }).weight === 100,
-      ) as { label?: unknown } | undefined;
-      if (typeof correctOpt?.label === 'string' && /^[A-F]$/i.test(correctOpt.label.trim())) {
-        answerKey[qid] = correctOpt.label.trim().toUpperCase();
+      const correctLabels = options
+        .filter(
+          (opt): opt is { label: string; weight: number } =>
+            Boolean(
+              opt &&
+                typeof opt === 'object' &&
+                typeof (opt as { label?: unknown }).label === 'string' &&
+                typeof (opt as { weight?: unknown }).weight === 'number' &&
+                (opt as { weight: number }).weight > 0,
+            ),
+        )
+        .map((opt) => opt.label.trim().toUpperCase())
+        .filter((lbl) => /^[A-H]$/.test(lbl));
+      if (correctLabels.length > 0) {
+        answerKey[qid] = Array.from(new Set(correctLabels)).sort().join(',');
       }
     }
   }
   if (explicitKey && typeof explicitKey === 'object') {
     for (const [qid, label] of Object.entries(explicitKey as Record<string, unknown>)) {
-      if (typeof label === 'string' && /^[A-F]$/i.test(label.trim())) {
-        answerKey[qid] = label.trim().toUpperCase();
+      if (typeof label === 'string' && ANSWER_KEY_VALUE_RE.test(label.trim())) {
+        const normalized = normalizeAnswerKeyLabel(label);
+        if (normalized) {
+          answerKey[qid] = normalized;
+        }
       }
     }
   }
   return answerKey;
+}
+
+function inspectAssignmentStructure(payload: Record<string, unknown>): {
+  hasUnmaterializedPool: boolean;
+  deliverableQids: Set<string>;
+} {
+  const deliverableQids = new Set<string>();
+  let hasUnmaterializedPool = false;
+
+  if (Array.isArray(payload.questionIds)) {
+    for (const q of payload.questionIds) {
+      if (typeof q === 'string' && q.trim()) deliverableQids.add(q.trim());
+    }
+  }
+
+  const visitGroup = (node: Record<string, unknown>) => {
+    const gIds = Array.isArray(node.questionIds)
+      ? node.questionIds.filter((q): q is string => typeof q === 'string' && q.trim().length > 0)
+      : [];
+    if (node.poolQuery || gIds.length === 0) {
+      hasUnmaterializedPool = true;
+      return;
+    }
+    for (const q of gIds) deliverableQids.add(q.trim());
+  };
+
+  const structure = payload.structure;
+  if (structure && typeof structure === 'object' && Array.isArray((structure as Record<string, unknown>).items)) {
+    for (const rawNode of (structure as { items: unknown[] }).items) {
+      if (!rawNode || typeof rawNode !== 'object') continue;
+      const node = rawNode as Record<string, unknown>;
+      if (node.type === 'question' && typeof node.questionId === 'string' && node.questionId.trim()) {
+        deliverableQids.add(node.questionId.trim());
+      } else if (node.type === 'group') {
+        visitGroup(node);
+      } else if (node.type === 'section' && Array.isArray(node.items)) {
+        for (const rawChild of node.items) {
+          if (!rawChild || typeof rawChild !== 'object') continue;
+          const child = rawChild as Record<string, unknown>;
+          if (child.type === 'question' && typeof child.questionId === 'string' && child.questionId.trim()) {
+            deliverableQids.add(child.questionId.trim());
+          } else if (child.type === 'group') {
+            visitGroup(child);
+          }
+        }
+      }
+    }
+  }
+
+  return { hasUnmaterializedPool, deliverableQids };
 }
 
 export async function handleEducatorRoute(
@@ -300,7 +375,7 @@ export async function handleEducatorRoute(
           enrollmentId: l.enrollment_id,
           githubId: l.learner_github_id,
           githubLogin: l.github_login,
-          courseDisplayName: l.course_display_name || l.display_name || l.github_login,
+          courseDisplayName: l.course_display_name || l.github_login,
           studentIdentifier: l.student_identifier || '',
           joinedAt: l.joined_at,
         })),
@@ -384,8 +459,20 @@ export async function handleEducatorRoute(
     }
 
     const payload: Record<string, unknown> = { ...body?.payload };
+    const { hasUnmaterializedPool, deliverableQids } = inspectAssignmentStructure(payload);
+    if (hasUnmaterializedPool) {
+      return json({ error: 'unmaterialized_pool_group' }, 400, corsHeaders);
+    }
     const answerKey = extractAnswerKey(body?.answerKey ?? payload.answerKey, payload);
     delete payload.answerKey;
+    if (deliverableQids.size === 0) {
+      return json({ error: 'empty_assignment_questions' }, 400, corsHeaders);
+    }
+    for (const qid of deliverableQids) {
+      if (!Object.prototype.hasOwnProperty.call(answerKey, qid)) {
+        return json({ error: 'incomplete_answer_key' }, 400, corsHeaders);
+      }
+    }
 
     const payloadJson = JSON.stringify(payload);
     if (payloadJson.length > MAX_ASSIGNMENT_PAYLOAD_BYTES) {
@@ -447,15 +534,18 @@ export async function handleEducatorRoute(
   if (singleAssignMatch && (request.method === 'PATCH' || request.method === 'DELETE')) {
     const assignmentId = decodeURIComponent(singleAssignMatch[1]);
     const row = await env.DB.prepare(
-      `SELECT a.id, c.educator_github_id
+      `SELECT a.id, c.educator_github_id, c.archived
        FROM assignments a JOIN courses c ON c.id = a.course_id
        WHERE a.id = ?`,
     )
       .bind(assignmentId)
-      .first<{ id: string; educator_github_id: number }>();
+      .first<{ id: string; educator_github_id: number; archived: number }>();
     if (!row) return json({ error: 'not_found' }, 404, corsHeaders);
     if (row.educator_github_id !== user.githubId) {
       return json({ error: 'forbidden' }, 403, corsHeaders);
+    }
+    if (row.archived === 1) {
+      return json({ error: 'course_archived' }, 409, corsHeaders);
     }
     if (request.method === 'DELETE') {
       await env.DB.batch([
@@ -568,36 +658,51 @@ export async function handleEducatorRoute(
        LEFT JOIN enrollments e ON e.course_id = s.course_id AND e.learner_github_id = a.learner_github_id
        WHERE s.course_id = ?
          AND (s.share_source = 'assignment' OR e.status = 'active')
-       ORDER BY s.shared_at DESC`,
+       ORDER BY s.shared_at DESC
+       LIMIT 500`,
     )
       .bind(courseId)
       .all<Record<string, unknown>>();
 
     return json(
       {
-        attempts: results.map((r) => ({
-          shareId: r.share_id,
-          shareSource: r.share_source,
-          sharedAt: r.shared_at,
-          assignmentId: r.assignment_id,
-          attemptId: r.attempt_id,
-          learnerGithubId: r.learner_github_id,
-          githubLogin: r.github_login,
-          courseDisplayName: r.course_display_name || r.display_name || r.github_login,
-          studentIdentifier: r.student_identifier || '',
-          kind: r.kind,
-          sourceType: r.source_type,
-          title: r.title,
-          mode: r.mode,
-          status: r.status,
-          totalQuestions: r.total_questions,
-          correctCount: r.correct_count,
-          scorePct: r.score_pct,
-          adaptiveScore: r.adaptive_score,
-          elapsedSeconds: r.elapsed_seconds,
-          completedAt: r.completed_at,
-          payload: safeParseJson(r.payload_json, {}),
-        })),
+        attempts: results.map((r) => {
+          const parsedPayload = safeParseJson<Record<string, unknown>>(r.payload_json, {});
+          const compactItems = Array.isArray(parsedPayload.items)
+            ? parsedPayload.items
+                .filter((it): it is Record<string, unknown> => Boolean(it && typeof it === 'object'))
+                .slice(0, 250)
+                .map((it) => ({
+                  questionId: it.questionId,
+                  selectedOption: it.selectedOption,
+                  isCorrect: it.isCorrect,
+                  timeSpentMs: it.timeSpentMs,
+                }))
+            : [];
+          return {
+            shareId: r.share_id,
+            shareSource: r.share_source,
+            sharedAt: r.shared_at,
+            assignmentId: r.assignment_id,
+            attemptId: r.attempt_id,
+            learnerGithubId: r.learner_github_id,
+            githubLogin: r.github_login,
+            courseDisplayName: r.course_display_name || r.github_login,
+            studentIdentifier: r.student_identifier || '',
+            kind: r.kind,
+            sourceType: r.source_type,
+            title: r.title,
+            mode: r.mode,
+            status: r.status,
+            totalQuestions: r.total_questions,
+            correctCount: r.correct_count,
+            scorePct: r.score_pct,
+            adaptiveScore: r.adaptive_score,
+            elapsedSeconds: r.elapsed_seconds,
+            completedAt: r.completed_at,
+            payload: { items: compactItems },
+          };
+        }),
       },
       200,
       corsHeaders,

@@ -1,10 +1,10 @@
--- Deduplicates anonymous global benchmark contributions to at most 1 vote per (learner, stat_key)
--- so a single authenticated user retaking a question or quiz cannot skew global difficulty/percentile stats.
+-- Deduplicates anonymous global benchmark contributions using a non-PII keyed SHA-256 voter_hash
+-- so cycling DELETE /api/me -> PUT /api/attempts cannot poison global difficulty/percentile stats.
 CREATE TABLE IF NOT EXISTS benchmark_voter_dedup (
-  learner_github_id INTEGER NOT NULL,
+  voter_hash TEXT NOT NULL,
   stat_key TEXT NOT NULL,
   recorded_at TEXT NOT NULL,
-  PRIMARY KEY (learner_github_id, stat_key)
+  PRIMARY KEY (voter_hash, stat_key)
 );
 
 -- Prevents concurrent active in_progress attempts per (assignment, learner) to block timer-hopping across attempt IDs.

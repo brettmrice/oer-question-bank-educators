@@ -23,7 +23,6 @@ import {
 import {
   hasPublicRepoScope,
   signInWithPersonalToken,
-  signOutGitHub,
   startGitHubOAuthFlow,
   type GitHubSession,
 } from '@/lib/githubAuth';
@@ -253,7 +252,6 @@ export function FeedbackDrawer({
   };
 
   const handleSignOut = async () => {
-    await signOutGitHub();
     onSessionChange(null);
     setAuthoredIssues([]);
     setInvolvedIssues([]);

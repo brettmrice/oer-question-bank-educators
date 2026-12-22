@@ -121,18 +121,25 @@ function jsonResponse(
   });
 }
 
+function normalizeRelayClientIp(rawIp: string | null): string {
+  const ip = (rawIp ?? '').trim().toLowerCase();
+  if (!ip) return 'unknown-ip';
+  if (ip.includes(':')) {
+    const parts = ip.split(':').slice(0, 4);
+    while (parts.length < 4) parts.push('0');
+    return `${parts.join(':')}/64`;
+  }
+  return ip;
+}
+
 async function checkRelayRateLimit(
   request: Request,
   env: Env,
-  bucket: 'exchange' | 'logout',
+  bucket: 'exchange' | 'logout' | 'session',
+  limit: number = RELAY_RATE_LIMIT,
 ): Promise<boolean> {
-  const ip = request.headers.get('CF-Connecting-IP')?.trim();
-  if (!ip) return true;
+  const ip = normalizeRelayClientIp(request.headers.get('CF-Connecting-IP'));
   const key = `${bucket}:${ip}`;
-  if (env.RATE_LIMITER && typeof env.RATE_LIMITER.limit === 'function') {
-    const { success } = await env.RATE_LIMITER.limit({ key });
-    return success;
-  }
   const now = Date.now();
   const entry = relayRateMap.get(key);
   if (!entry || entry.resetAt <= now) {
@@ -150,12 +157,16 @@ async function checkRelayRateLimit(
       }
     }
     relayRateMap.set(key, { count: 1, resetAt: now + RELAY_RATE_WINDOW_MS });
-    return true;
+  } else {
+    if (entry.count >= limit) {
+      return false;
+    }
+    entry.count += 1;
   }
-  if (entry.count >= RELAY_RATE_LIMIT) {
-    return false;
+  if (env.RATE_LIMITER && typeof env.RATE_LIMITER.limit === 'function') {
+    const { success } = await env.RATE_LIMITER.limit({ key });
+    return success;
   }
-  entry.count += 1;
   return true;
 }
 
@@ -413,6 +424,13 @@ function appendClearSsoCookies(
 ): void {
   const primary = buildSsoCookieHeader(request, requestUrl, env, '', 0);
   headers.append('Set-Cookie', primary);
+  // Always clear host-only __Host-mls_oer_sso if present (prevents zombie cookie shadowing when SESSION_COOKIE_DOMAIN is set).
+  if (readCookie(request, SSO_HOST_COOKIE_NAME) && !primary.startsWith(`${SSO_HOST_COOKIE_NAME}=`)) {
+    headers.append(
+      'Set-Cookie',
+      `${SSO_HOST_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Secure`,
+    );
+  }
   if (!env.SESSION_COOKIE_DOMAIN?.trim() && readCookie(request, SSO_LEGACY_COOKIE_NAME)) {
     headers.append(
       'Set-Cookie',
@@ -476,6 +494,9 @@ export default {
     }
 
     if (request.method === 'GET' && url.pathname === '/oauth/session') {
+      if (!(await checkRelayRateLimit(request, env, 'session', 60))) {
+        return jsonResponse({ error: 'rate_limited' }, 429, corsHeaders);
+      }
       const secrets = parseSsoSecrets(env.SESSION_COOKIE_SECRET);
       if (secrets.length === 0) {
         return jsonResponse({ access_token: null, sso_configured: false }, 200, corsHeaders);

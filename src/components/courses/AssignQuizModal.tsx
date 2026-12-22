@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Loader2, Send, X } from 'lucide-react';
 import { Button, Card, Input } from '@/components/ui/primitives';
+import { fetchQuestionsByIds } from '@/lib/duckdb';
 import {
   createCourseAssignment,
   fetchEducatorCourses,
@@ -113,13 +114,62 @@ export function AssignQuizModal({
         );
       }
 
-      const answerKey: Record<string, string> = {};
+      const allNeededIds = Array.from(
+        new Set([
+          ...effectiveQuestionIds,
+          ...(effectiveStructure ? flattenStructureQuestionIds(effectiveStructure) : []),
+        ]),
+      );
+      const loadedById = new Map<string, QuestionRecord>();
       for (const q of [...effectiveQuestions, ...Object.values(questionOverrides)]) {
-        const correct = q.options.find((o) => o.weight === 100)?.label;
-        if (correct && /^[A-F]$/i.test(correct)) {
-          answerKey[q.id] = correct.toUpperCase();
+        if (q && q.id) loadedById.set(q.id, q);
+      }
+      const missingIds = allNeededIds.filter((id) => !loadedById.has(id));
+      if (missingIds.length > 0) {
+        const activeManifest = manifest ?? (await fetchManifest());
+        const fetched = await fetchQuestionsByIds(activeManifest, missingIds);
+        for (const q of fetched) loadedById.set(q.id, q);
+      }
+
+      const answerKey: Record<string, string> = {};
+      for (const q of loadedById.values()) {
+        const correctLabels = q.options
+          .filter((o) => Number.isFinite(o.weight) && o.weight > 0)
+          .map((o) => o.label.trim().toUpperCase())
+          .filter((lbl) => /^[A-H]$/.test(lbl));
+        if (correctLabels.length > 0) {
+          answerKey[q.id] = Array.from(new Set(correctLabels)).sort().join(',');
         }
       }
+      const missingKeys = allNeededIds.filter((id) => !answerKey[id]);
+      if (missingKeys.length > 0) {
+        throw new Error(
+          `Cannot assign quiz: missing answer key for ${missingKeys.length} question(s). Wait for questions to finish loading and retry.`,
+        );
+      }
+      const sanitizedStructure = effectiveStructure
+        ? {
+            items: effectiveStructure.items.map((node) => {
+              if (node.type === 'group') {
+                const { poolQuery: _dropPool, ...rest } = node;
+                return rest;
+              }
+              if (node.type === 'section') {
+                return {
+                  ...node,
+                  items: node.items.map((child) => {
+                    if (child.type === 'group') {
+                      const { poolQuery: _dropPool, ...rest } = child;
+                      return rest;
+                    }
+                    return child;
+                  }),
+                };
+              }
+              return node;
+            }),
+          }
+        : undefined;
       for (const courseId of selectedCourseIds) {
         await createCourseAssignment(githubToken, courseId, {
           title: title.trim() || quizTitle,
@@ -129,11 +179,11 @@ export function AssignQuizModal({
           maxAttempts: Number.isFinite(parsedMax) && parsedMax > 0 ? Math.round(parsedMax) : null,
           dueAt: dueAt ? new Date(dueAt).toISOString() : null,
           feedbackPolicy,
-          ...(Object.keys(answerKey).length > 0 ? { answerKey } : {}),
+          answerKey,
           payload: {
             questionIds: effectiveQuestionIds,
             customPoints,
-            structure: effectiveStructure,
+            structure: sanitizedStructure,
             questionOverrides,
           },
         });

@@ -134,6 +134,15 @@ _PREBUILT_TITLES: dict[str, tuple[str, str]] = {
 
 _TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9\-]{2,}")
 _VOCAB_TOKEN_RE = re.compile(r"\b[a-z][a-z0-9]*(?:-[a-z0-9]+)*\b")
+_SHARD_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def _safe_resolve_under(base_dir: Path, rel_path: str) -> Path:
+    resolved_base = base_dir.resolve()
+    target = (resolved_base / rel_path).resolve()
+    if not target.is_relative_to(resolved_base):
+        raise ValueError(f"Unsafe path outside {resolved_base}: {rel_path!r}")
+    return target
 
 
 def _tokenize_for_vocab(text: str) -> set[str]:
@@ -270,7 +279,7 @@ def _compute_similar_ids(
 
     use_cuda = torch.cuda.is_available()
     device = torch.device("cuda" if use_cuda else "cpu")
-    mat_dtype = torch.float16 if use_cuda else torch.float32
+    mat_dtype = torch.float32
     effective_chunk = chunk_size if chunk_size is not None else (2048 if use_cuda else 1024)
     mat = torch.from_numpy(embeddings).to(device=device, dtype=mat_dtype)
 
@@ -447,8 +456,9 @@ def _encode_texts_cached(
     if n == 0:
         return np.empty((0, EMBEDDING_DIM), dtype=np.float32)
 
+    cache_rev = EMBEDDING_MODEL_REVISION if model_id == EMBEDDING_MODEL_ID else "default"
     keys = [
-        hashlib.sha256(f"{model_id}\0{text}".encode("utf-8")).digest()[:16]
+        hashlib.sha256(f"{model_id}@{cache_rev}\0{text}".encode("utf-8")).digest()[:16]
         for text in embed_texts
     ]
 
@@ -504,6 +514,8 @@ def _encode_texts_cached(
             convert_to_numpy=True,
             show_progress_bar=True,
         ).astype(np.float32)
+        if not np.isfinite(new_vecs).all():
+            raise ValueError("Embedding model returned non-finite (NaN/Inf) vector values.")
 
         for m_idx, k in enumerate(miss_keys):
             vec = new_vecs[m_idx]
@@ -511,20 +523,36 @@ def _encode_texts_cached(
                 out[row_i] = vec
 
         if cache_dir is not None and keys_path is not None and vecs_path is not None:
-            merged_keys = b"".join(
-                [keys_path.read_bytes() if cached_vecs.shape[0] > 0 else b""] + miss_keys
-            )
-            merged_vecs = (
-                np.vstack([cached_vecs, new_vecs]).astype(np.float32)
-                if cached_vecs.shape[0] > 0
-                else new_vecs
-            )
-            tmp_keys = cache_dir / f"embed_keys.{os.getpid()}.tmp"
-            tmp_vecs = cache_dir / f"embed_vecs.{os.getpid()}.tmp"
-            tmp_keys.write_bytes(merged_keys)
-            merged_vecs.tofile(tmp_vecs)
-            os.replace(tmp_keys, keys_path)
-            os.replace(tmp_vecs, vecs_path)
+            from filelock import FileLock
+
+            lock_path = cache_dir / "embed_cache.lock"
+            with FileLock(str(lock_path)):
+                merged_keys_list = [miss_keys]
+                merged_vecs_list = [new_vecs]
+                if keys_path.is_file() and vecs_path.is_file():
+                    disk_raw_keys = keys_path.read_bytes()
+                    disk_count = len(disk_raw_keys) // 16
+                    disk_vecs = np.fromfile(vecs_path, dtype=np.float32)
+                    if (
+                        len(disk_raw_keys) % 16 == 0
+                        and disk_vecs.size == disk_count * EMBEDDING_DIM
+                    ):
+                        merged_keys_list.insert(0, [disk_raw_keys])
+                        merged_vecs_list.insert(0, disk_vecs.reshape(disk_count, EMBEDDING_DIM))
+                merged_keys = b"".join(
+                    part for chunk in merged_keys_list for part in chunk
+                )
+                merged_vecs = (
+                    np.vstack(merged_vecs_list).astype(np.float32)
+                    if len(merged_vecs_list) > 1
+                    else new_vecs
+                )
+                tmp_keys = cache_dir / f"embed_keys.{os.getpid()}.tmp"
+                tmp_vecs = cache_dir / f"embed_vecs.{os.getpid()}.tmp"
+                tmp_keys.write_bytes(merged_keys)
+                merged_vecs.tofile(tmp_vecs)
+                os.replace(tmp_keys, keys_path)
+                os.replace(tmp_vecs, vecs_path)
     else:
         print(f"[ETL] Embedding cache: {hits}/{n} hits (0 misses; skipped neural inference).")
 
@@ -549,13 +577,6 @@ def run_etl(
     topics_dir.mkdir(parents=True, exist_ok=True)
     vectors_dir.mkdir(parents=True, exist_ok=True)
 
-    # Clear stale shards in output_dir when rebuilding
-    for old_f in topics_dir.glob("*.parquet"):
-        old_f.unlink()
-    for old_f in vectors_dir.glob("*"):
-        if old_f.is_file():
-            old_f.unlink()
-
     resolved_extra = extra_input_files
     if resolved_extra is None and input_dir.resolve() == DEFAULT_INPUT_DIR.resolve():
         resolved_extra = _resolve_extra_input_files(mappings_dir, DEFAULT_EXTRA_INPUT_GLOBS)
@@ -571,6 +592,13 @@ def run_etl(
     records = parse_res.records
     if not records:
         raise ValueError("No valid questions parsed; check input_dir and topics filter.")
+
+    # Clear stale shards only after parsing succeeds so a bad input never destroys existing output
+    for old_f in topics_dir.glob("*.parquet"):
+        old_f.unlink()
+    for old_f in vectors_dir.glob("*"):
+        if old_f.is_file():
+            old_f.unlink()
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
     print(f"[ETL] Parsed {len(records)} unique questions ({parse_res.stats['duplicates_merged']} duplicates merged). Embedding on {device}...")
@@ -619,6 +647,8 @@ def run_etl(
     all_guidelines: set[str] = set()
 
     for shard_id in shard_order:
+        if not _SHARD_ID_RE.fullmatch(shard_id):
+            raise ValueError(f"Unsafe shard_id generated: {shard_id!r}")
         pairs = shard_items[shard_id]
         recs = [p[0] for p in pairs]
         vecs = np.stack([p[1] for p in pairs], axis=0).astype(np.float32)
@@ -628,10 +658,10 @@ def run_etl(
         vec_gz_rel = f"vectors/{shard_id}.vec.bin.gz"
         ids_rel = f"vectors/{shard_id}.ids.json"
 
-        parquet_path = output_dir / parquet_rel
-        vec_path = output_dir / vec_rel
-        vec_gz_path = output_dir / vec_gz_rel
-        ids_path = output_dir / ids_rel
+        parquet_path = _safe_resolve_under(output_dir, parquet_rel)
+        vec_path = _safe_resolve_under(output_dir, vec_rel)
+        vec_gz_path = _safe_resolve_under(output_dir, vec_gz_rel)
+        ids_path = _safe_resolve_under(output_dir, ids_rel)
 
         _write_parquet_shard(parquet_path, recs)
 
@@ -744,9 +774,15 @@ def run_etl(
     )
     qi_bytes, qi_sha = sha256_file(q_index_path)
 
+    source_epoch_raw = os.environ.get("SOURCE_DATE_EPOCH")
+    if source_epoch_raw and source_epoch_raw.isdigit():
+        generated_at = datetime.fromtimestamp(int(source_epoch_raw), tz=timezone.utc).isoformat()
+    else:
+        generated_at = datetime.now(timezone.utc).isoformat()
+
     manifest: dict[str, Any] = {
         "version": "1.0.0",
-        "generatedAt": datetime.now(timezone.utc).isoformat(),
+        "generatedAt": generated_at,
         "license": "CC0-1.0",
         "partialTopicsFilter": sorted(topics_filter) if topics_filter else None,
         "totalQuestions": len(records),
@@ -895,9 +931,24 @@ def is_etl_stale(
         if not (output_dir / "vocabulary.json").is_file():
             return True
         for shard in manifest.get("shards", []):
-            gz_meta = shard.get("vectorsGzip")
-            if not isinstance(gz_meta, dict) or not (output_dir / gz_meta.get("path", "")).is_file():
+            for asset_key in ("parquet", "vectors", "vectorsGzip", "ids"):
+                asset_meta = shard.get(asset_key)
+                if not isinstance(asset_meta, dict) or not asset_meta.get("path"):
+                    return True
+                try:
+                    asset_path = _safe_resolve_under(output_dir, str(asset_meta["path"]))
+                except ValueError:
+                    return True
+                if not asset_path.is_file():
+                    return True
+        centroids_meta = manifest.get("centroids")
+        if not isinstance(centroids_meta, dict) or not centroids_meta.get("path"):
+            return True
+        try:
+            if not _safe_resolve_under(output_dir, str(centroids_meta["path"])).is_file():
                 return True
+        except ValueError:
+            return True
     except (OSError, ValueError, TypeError):
         return True
 
@@ -1034,6 +1085,7 @@ def main() -> None:
                 repo_url=args.publish_repo,
                 branch=args.publish_branch,
                 cname=args.cname,
+                allow_sample_publish=args.allow_sample_publish,
             )
         return
 
@@ -1070,6 +1122,7 @@ def main() -> None:
             repo_url=args.publish_repo,
             branch=args.publish_branch,
             cname=args.cname,
+            allow_sample_publish=args.allow_sample_publish,
         )
 
 

@@ -16,7 +16,7 @@ export function getSearchVocabulary(): VocabularyIndex | null {
 }
 
 export function escapeSqlString(value: string): string {
-  return value.replace(/'/g, "''");
+  return value.replace(/\0/g, '').replace(/'/g, "''");
 }
 
 export function escapeSqlLike(value: string): string {
@@ -143,7 +143,7 @@ export function buildWhereClause(
 
   if (filters.guidelines.length > 0) {
     const gMatches = filters.guidelines.map((g) => {
-      const escaped = escapeSqlLike(g.replace(/"/g, '\\"'));
+      const escaped = escapeSqlLike(JSON.stringify(g).slice(1, -1));
       return `guidelines_json ILIKE '%"${escaped}"%' ESCAPE '\\'`;
     });
     clauses.push(`(${gMatches.join(' OR ')})`);
@@ -151,7 +151,7 @@ export function buildWhereClause(
 
   if (filters.subsetTags.length > 0) {
     const tagMatches = filters.subsetTags.map((tag) => {
-      const escaped = escapeSqlLike(tag.replace(/"/g, '\\"'));
+      const escaped = escapeSqlLike(JSON.stringify(tag).slice(1, -1));
       return `subset_tags_json ILIKE '%"${escaped}"%' ESCAPE '\\'`;
     });
     clauses.push(`(${tagMatches.join(' OR ')})`);

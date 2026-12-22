@@ -1099,11 +1099,14 @@ export async function importWorkspaceBackupJson(
         for (const quiz of rawQuizzes) {
           if (!quiz?.id || !quiz?.name || !Array.isArray(quiz.questionIds)) continue;
           const normalizedFull = quiz.structure
-            ? normalizeQuizStructure(quiz.questionIds, quiz.structure)
+            ? normalizeQuizStructure(
+                quiz.questionIds.filter((id): id is string => typeof id === 'string'),
+                quiz.structure,
+              )
             : undefined;
           const flattenedIds = normalizedFull
             ? flattenStructureQuestionIds(normalizedFull)
-            : Array.from(new Set(quiz.questionIds));
+            : Array.from(new Set(quiz.questionIds.filter((id): id is string => typeof id === 'string')));
           const prunedStructure = normalizedFull ? pruneStructureIfFlat(normalizedFull) : undefined;
           const safeProv = sanitizeQuizRemixProvenance(quiz.remixedFrom);
           const recordToPut: QuizWorkspaceRecord = {
@@ -1112,6 +1115,9 @@ export async function importWorkspaceBackupJson(
             customPoints: sanitizeCustomPoints(quiz.customPoints) ?? {},
             ...(safeProv ? { remixedFrom: safeProv } : {}),
           };
+          if (!safeProv) {
+            delete recordToPut.remixedFrom;
+          }
           if (prunedStructure) {
             recordToPut.structure = prunedStructure;
           } else {
@@ -1178,8 +1184,11 @@ export async function importWorkspaceBackupJson(
 
       const bookmarksToPut: SavedQuestionRecord[] = [];
       for (const bm of bookmarks) {
-        if (!bm?.questionId) continue;
-        bookmarksToPut.push(bm);
+        if (!bm || typeof bm.questionId !== 'string' || !bm.questionId.trim()) continue;
+        bookmarksToPut.push({
+          ...bm,
+          personalNote: typeof bm.personalNote === 'string' ? bm.personalNote : '',
+        });
       }
       if (bookmarksToPut.length > 0) {
         await db.savedQuestions.bulkPut(bookmarksToPut);

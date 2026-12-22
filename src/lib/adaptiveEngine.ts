@@ -911,6 +911,7 @@ export function sampleStaticSnapshotForm(
       }
     }
 
+    if (topCount <= 0) return null;
     const pickIdx = Math.min(topCount - 1, Math.floor(rng() * topCount));
     return topItems[pickIdx];
   };

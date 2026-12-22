@@ -12,10 +12,11 @@ import {
   json,
   parseJsonBodyOrError,
   safeParseJson,
+  sha256Hex,
 } from './utils';
 
 const VALID_QUESTION_ID_RE = /^q_[a-z0-9_]{1,32}$/;
-const VALID_OPTION_RE = /^[A-F]$/;
+const VALID_OPTION_RE = /^[A-H]$/;
 const KNOWN_DISCIPLINE_CODES = new Set([
   'BB', 'CH', 'HE', 'IM', 'LO', 'MB', 'MI', 'UA', 'BF', 'CG', 'CYM', 'QLS',
 ]);
@@ -41,6 +42,7 @@ export async function recordBenchmarksForCompletedAttempt(
   attemptId: string,
   body: AttemptUpsertBody,
   learnerGithubId?: number,
+  dedupSalt?: string,
 ): Promise<void> {
   // Atomically claim benchmark recording so concurrent PUTs cannot double-count.
   const claim = await db
@@ -117,26 +119,84 @@ export async function recordBenchmarksForCompletedAttempt(
     disciplineScores.set(disc, dEntry);
   }
 
-  const claimStatKey = async (statKey: string): Promise<boolean> => {
-    if (typeof learnerGithubId !== 'number') return true;
-    try {
-      const dedupRes = await db
+  const bucketUpdates: Array<{ key: string; type: string; scorePct: number }> = [];
+  const rawOverall =
+    typeof body.scorePct === 'number' && Number.isFinite(body.scorePct)
+      ? body.scorePct
+      : body.totalQuestions > 0
+        ? (body.correctCount / body.totalQuestions) * 100
+        : null;
+
+  if (rawOverall !== null) {
+    const safeOverall = clampPct(rawOverall);
+    const hasSafeSourceId =
+      typeof body.sourceId === 'string' && VALID_SOURCE_ID_RE.test(body.sourceId);
+    if (body.kind === 'adaptive' && hasSafeSourceId) {
+      const adaptivePct =
+        typeof body.adaptiveScore === 'number' && Number.isFinite(body.adaptiveScore)
+          ? Number(clampPct((body.adaptiveScore / 999) * 100).toFixed(2))
+          : safeOverall;
+      bucketUpdates.push({ key: `adaptive:${body.sourceId}`, type: 'adaptive', scorePct: adaptivePct });
+    } else if (body.sourceType === 'prebuilt' && hasSafeSourceId) {
+      bucketUpdates.push({ key: `prebuilt:${body.sourceId}`, type: 'prebuilt', scorePct: safeOverall });
+    }
+  }
+
+  for (const [disc, counts] of disciplineScores.entries()) {
+    if (counts.total > 0) {
+      bucketUpdates.push({
+        key: `discipline:${disc}`,
+        type: 'discipline',
+        scorePct: clampPct((counts.correct / counts.total) * 100),
+      });
+    }
+  }
+
+  // Batch voter deduplication claims using a non-PII keyed SHA-256 voter_hash
+  // so DELETE /api/me cannot erase dedup history and allow repeat-vote poisoning.
+  const claimedKeys = new Set<string>();
+  const allStatKeys = [
+    ...Array.from(qAgg.keys(), (qId) => `q:${qId}`),
+    ...bucketUpdates.map((b) => `b:${b.key}`),
+  ];
+
+  if (typeof learnerGithubId === 'number' && allStatKeys.length > 0) {
+    const voterHash = await sha256Hex(`${dedupSalt || 'oer-bench-dedup-v1'}:${learnerGithubId}`);
+    const claimStmts = allStatKeys.map((statKey) =>
+      db
         .prepare(
-          `INSERT OR IGNORE INTO benchmark_voter_dedup (learner_github_id, stat_key, recorded_at)
+          `INSERT OR IGNORE INTO benchmark_voter_dedup (voter_hash, stat_key, recorded_at)
            VALUES (?, ?, ?)`,
         )
-        .bind(learnerGithubId, statKey, now)
-        .run();
-      return (dedupRes.meta?.changes ?? 1) > 0;
-    } catch {
-      // Allow graceful fallback if migration 0004 has not been applied yet.
-      return true;
+        .bind(voterHash, statKey, now),
+    );
+    try {
+      for (let i = 0; i < claimStmts.length; i += 50) {
+        const chunkKeys = allStatKeys.slice(i, i + 50);
+        const batchResults = (await db.batch(
+          claimStmts.slice(i, i + 50),
+        )) as Array<{ meta?: { changes?: number } }>;
+        for (let j = 0; j < chunkKeys.length; j += 1) {
+          if ((batchResults[j]?.meta?.changes ?? 1) > 0) {
+            claimedKeys.add(chunkKeys[j]);
+          }
+        }
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/no such table|no such column/i.test(msg)) {
+        for (const k of allStatKeys) claimedKeys.add(k);
+      } else {
+        throw err;
+      }
     }
-  };
+  } else {
+    for (const k of allStatKeys) claimedKeys.add(k);
+  }
 
   const statements: D1PreparedStatementLike[] = [];
   for (const [qId, agg] of qAgg.entries()) {
-    if (!(await claimStatKey(`q:${qId}`))) continue;
+    if (!claimedKeys.has(`q:${qId}`)) continue;
     const optEntries = Object.entries(agg.options).filter(
       ([opt, count]) => VALID_OPTION_RE.test(opt) && count > 0,
     );
@@ -183,41 +243,8 @@ export async function recordBenchmarksForCompletedAttempt(
     );
   }
 
-  const bucketUpdates: Array<{ key: string; type: string; scorePct: number }> = [];
-  const rawOverall =
-    typeof body.scorePct === 'number' && Number.isFinite(body.scorePct)
-      ? body.scorePct
-      : body.totalQuestions > 0
-        ? (body.correctCount / body.totalQuestions) * 100
-        : null;
-
-  if (rawOverall !== null) {
-    const safeOverall = clampPct(rawOverall);
-    const hasSafeSourceId =
-      typeof body.sourceId === 'string' && VALID_SOURCE_ID_RE.test(body.sourceId);
-    if (body.kind === 'adaptive' && hasSafeSourceId) {
-      const adaptivePct =
-        typeof body.adaptiveScore === 'number' && Number.isFinite(body.adaptiveScore)
-          ? Number(clampPct((body.adaptiveScore / 999) * 100).toFixed(2))
-          : safeOverall;
-      bucketUpdates.push({ key: `adaptive:${body.sourceId}`, type: 'adaptive', scorePct: adaptivePct });
-    } else if (body.sourceType === 'prebuilt' && hasSafeSourceId) {
-      bucketUpdates.push({ key: `prebuilt:${body.sourceId}`, type: 'prebuilt', scorePct: safeOverall });
-    }
-  }
-
-  for (const [disc, counts] of disciplineScores.entries()) {
-    if (counts.total > 0) {
-      bucketUpdates.push({
-        key: `discipline:${disc}`,
-        type: 'discipline',
-        scorePct: clampPct((counts.correct / counts.total) * 100),
-      });
-    }
-  }
-
   for (const b of bucketUpdates) {
-    if (!(await claimStatKey(`b:${b.key}`))) continue;
+    if (!claimedKeys.has(`b:${b.key}`)) continue;
     const bKey = scoreBucketKey(b.scorePct);
     const jsonPath = `$."${bKey}"`;
     statements.push(

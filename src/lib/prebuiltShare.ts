@@ -176,12 +176,22 @@ export function decompressLzEncodedBounded(
   }
 }
 
+const FORBIDDEN_RECORD_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'toString',
+  'valueOf',
+  'hasOwnProperty',
+]);
+
 export function sanitizeCustomPoints(raw: unknown): Record<string, number> | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const out: Record<string, number> = {};
   let count = 0;
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
     if (count >= 500) break;
+    if (FORBIDDEN_RECORD_KEYS.has(k)) continue;
     if (typeof v === 'number' && Number.isFinite(v) && v > 0 && v <= 1000) {
       out[k] = v;
       count += 1;

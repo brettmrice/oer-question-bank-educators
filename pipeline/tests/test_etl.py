@@ -1041,4 +1041,85 @@ def test_validate_prebuilt_security_hardening(tmp_path: Path, monkeypatch: pytes
     assert seen_revisions == [build_shards.EMBEDDING_MODEL_REVISION]
 
 
+def test_second_pass_etl_and_prebuilt_hardening() -> None:
+    from pipeline.parse_md import _OPTION_LINE_RE, _normalize_qtype
+    from pipeline.validate_prebuilt import (
+        MAX_SUBMISSION_BODY_LEN,
+        PrebuiltValidationError,
+        extract_json_payload_from_markdown,
+        validate_prebuilt_submission,
+    )
+
+    q_index = {
+        "q_1": {"discipline_code": "BB", "bloom_level": "AP", "difficulty": 4},
+        "q_2": {"discipline_code": "BB", "bloom_level": "AN", "difficulty": 6},
+    }
+
+    # Oversized markdown body rejected
+    with pytest.raises(PrebuiltValidationError):
+        extract_json_payload_from_markdown("x" * (MAX_SUBMISSION_BODY_LEN + 1))
+
+    # Leading non-JSON brace falls through to fenced JSON block
+    payload = extract_json_payload_from_markdown(
+        '{not json}\n\n```json\n{"title": "Valid", "questionIds": ["q_1"]}\n```'
+    )
+    assert payload["title"] == "Valid"
+
+    # Reserved prebuilt_ prefix rejected on untrusted id
+    with pytest.raises(PrebuiltValidationError):
+        validate_prebuilt_submission(
+            {"id": "prebuilt_core", "title": "Spoof", "questionIds": ["q_1"]},
+            q_index,
+        )
+
+    # topicCode must match disciplineCode in poolQuery
+    with pytest.raises(PrebuiltValidationError):
+        validate_prebuilt_submission(
+            {
+                "title": "Mismatch Pool",
+                "questionIds": [],
+                "structure": {
+                    "items": [
+                        {
+                            "type": "group",
+                            "id": "g1",
+                            "pickCount": 1,
+                            "questionIds": [],
+                            "poolQuery": {"disciplineCode": "BB", "topicCodes": ["CH_01"]},
+                        }
+                    ]
+                },
+            },
+            q_index,
+        )
+
+    # pickCount > len(questionIds) rejected for non-pool groups
+    with pytest.raises(PrebuiltValidationError):
+        validate_prebuilt_submission(
+            {
+                "title": "Overpick Group",
+                "questionIds": ["q_1"],
+                "structure": {
+                    "items": [
+                        {
+                            "type": "group",
+                            "id": "g1",
+                            "pickCount": 3,
+                            "questionIds": ["q_1"],
+                        }
+                    ]
+                },
+            },
+            q_index,
+        )
+
+    # parse_md hardening: option letters up to H, restricted qtype codes
+    assert _OPTION_LINE_RE.match("G) Option seven") is not None
+    assert _OPTION_LINE_RE.match("H) Option eight") is not None
+    assert _normalize_qtype("`ESSAY`") == "MC"
+    assert _normalize_qtype("`MS`") == "MS"
+    assert _normalize_qtype("`TF`") == "TF"
+
+
+
 

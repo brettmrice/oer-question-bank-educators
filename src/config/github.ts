@@ -37,7 +37,7 @@ export function parseEducatorEmailAllowlist(raw: unknown): string[] {
 
 export function getGitHubConfig(): GitHubConfig {
   const rawRepo = cleanEnv(import.meta.env.VITE_GITHUB_REPO) ?? DEFAULT_GITHUB_REPO;
-  const repo = (rawRepo.includes('/') ? rawRepo : DEFAULT_GITHUB_REPO) as `${string}/${string}`;
+  const repo = (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(rawRepo) ? rawRepo : DEFAULT_GITHUB_REPO) as `${string}/${string}`;
   const clientId = isLearnerMode()
     ? (cleanEnv(import.meta.env.VITE_LEARNER_GITHUB_CLIENT_ID) ??
         cleanEnv(import.meta.env.VITE_GITHUB_CLIENT_ID))

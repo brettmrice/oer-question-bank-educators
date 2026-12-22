@@ -31,6 +31,9 @@ DEFAULT_INPUT_DIR = Path(
 )
 CHUNK_SIZE = 65536
 _RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
+_GIT_BRANCH_RE = re.compile(r"^[A-Za-z0-9._/-]{1,80}$")
+_CNAME_RE = re.compile(r"^[A-Za-z0-9.-]{1,253}$")
+_REPO_URL_RE = re.compile(r"^(?:https://|git@|ssh://|file://)\S+$")
 
 
 def parse_byte_range(range_header: str, file_size: int) -> tuple[int, int] | None:
@@ -38,7 +41,7 @@ def parse_byte_range(range_header: str, file_size: int) -> tuple[int, int] | Non
 
     Returns (start, end) inclusive, or None if the range is invalid/unsatisfiable.
     """
-    if file_size <= 0 or not range_header:
+    if file_size <= 0 or not range_header or len(range_header) > 128:
         return None
     spec = range_header.strip()
     if "," in spec:
@@ -75,6 +78,7 @@ class RangeCORSRequestHandler(http.server.SimpleHTTPRequestHandler):
 
     protocol_version = "HTTP/1.1"
     disable_nagle_algorithm = True
+    timeout = 30
 
     def __init__(
         self,
@@ -127,7 +131,23 @@ class RangeCORSRequestHandler(http.server.SimpleHTTPRequestHandler):
         return guessed or "application/octet-stream"
 
     def _serve_request(self, send_body: bool) -> None:
-        fs_path = Path(self.translate_path(self.path))
+        base_dir = Path(self.directory).resolve()
+        raw_fs_path = Path(self.translate_path(self.path))
+        try:
+            fs_path = raw_fs_path.resolve()
+            if not fs_path.is_relative_to(base_dir):
+                raise ValueError("Path escapes data directory")
+        except (OSError, ValueError):
+            err = b'{"error":"Forbidden"}'
+            self.send_response(403)
+            self._send_cors_headers()
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(err)))
+            self.end_headers()
+            if send_body:
+                self.wfile.write(err)
+            return
+
         try:
             st = fs_path.stat()
         except OSError:
@@ -136,26 +156,21 @@ class RangeCORSRequestHandler(http.server.SimpleHTTPRequestHandler):
         if st is not None and stat.S_ISDIR(st.st_mode):
             index = fs_path / "index.html"
             try:
-                index_st = index.stat()
-                if stat.S_ISREG(index_st.st_mode):
-                    fs_path = index
-                    st = index_st
+                index_resolved = index.resolve()
+                if index_resolved.is_relative_to(base_dir):
+                    index_st = index_resolved.stat()
+                    if stat.S_ISREG(index_st.st_mode):
+                        fs_path = index_resolved
+                        st = index_st
+                    else:
+                        st = None
                 else:
                     st = None
             except OSError:
-                index_st = None
+                st = None
 
-            if fs_path != index:
-                listing = sorted(p.name for p in fs_path.iterdir()) if fs_path.exists() else []
-                payload = json.dumps({"files": listing}).encode("utf-8")
-                self.send_response(200)
-                self._send_cors_headers()
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(payload)))
-                self.end_headers()
-                if send_body:
-                    self.wfile.write(payload)
-                return
+            if st is not None and stat.S_ISDIR(st.st_mode):
+                st = None
 
         if st is None or not stat.S_ISREG(st.st_mode):
             err = b'{"error":"Not Found"}'
@@ -229,6 +244,7 @@ class RangeCORSRequestHandler(http.server.SimpleHTTPRequestHandler):
                 while remaining > 0:
                     chunk = fh.read(min(CHUNK_SIZE, remaining))
                     if not chunk:
+                        self.close_connection = True
                         break
                     self.wfile.write(chunk)
                     remaining -= len(chunk)
@@ -243,7 +259,7 @@ class ThreadedRangeServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
     """Multi-threaded HTTP server allowing concurrent DuckDB-WASM range reads."""
 
     daemon_threads = True
-    allow_reuse_address = True
+    allow_reuse_address = os.name != "nt"
 
 
 def create_data_server(
@@ -445,8 +461,20 @@ def publish_data_to_orphan_branch(
 ) -> None:
     """Verify built data shards and force-push an orphan Git branch with zero history bloat."""
     clean_repo = repo_url.strip()
-    if not clean_repo:
-        raise ValueError("Publish repository URL cannot be empty.")
+    if (
+        not clean_repo
+        or clean_repo.startswith("-")
+        or "::" in clean_repo
+        or any(ord(c) < 32 or ord(c) == 127 for c in clean_repo)
+        or not (_REPO_URL_RE.fullmatch(clean_repo) or Path(clean_repo).exists())
+    ):
+        raise ValueError(f"Invalid publish repository URL: {clean_repo!r}")
+    clean_branch = branch.strip()
+    if not clean_branch or clean_branch.startswith("-") or ".." in clean_branch or not _GIT_BRANCH_RE.fullmatch(clean_branch):
+        raise ValueError(f"Invalid publish branch name: {branch!r}")
+    clean_cname = cname.strip() if cname else ""
+    if clean_cname and (clean_cname.startswith("-") or not _CNAME_RE.fullmatch(clean_cname)):
+        raise ValueError(f"Invalid CNAME value: {cname!r}")
 
     git_exe = shutil.which("git")
     if not git_exe:
@@ -461,14 +489,20 @@ def publish_data_to_orphan_branch(
         shutil.copytree(
             data_dir,
             stage_dir,
-            ignore=shutil.ignore_patterns(".git", ".cache", ".etl_cache", "parse_warnings.json"),
+            symlinks=False,
+            ignore=lambda d, names: [
+                n
+                for n in names
+                if n in {".git", ".cache", ".etl_cache", "parse_warnings.json"}
+                or (Path(d) / n).is_symlink()
+            ],
         )
         (stage_dir / ".nojekyll").write_text("", encoding="utf-8")
-        if cname and cname.strip():
-            (stage_dir / "CNAME").write_text(f"{cname.strip()}\n", encoding="utf-8")
+        if clean_cname:
+            (stage_dir / "CNAME").write_text(f"{clean_cname}\n", encoding="utf-8")
 
         subprocess.run([git_exe, "init"], cwd=str(stage_dir), check=True)
-        subprocess.run([git_exe, "checkout", "--orphan", branch], cwd=str(stage_dir), check=True)
+        subprocess.run([git_exe, "checkout", "--orphan", clean_branch], cwd=str(stage_dir), check=True)
         subprocess.run([git_exe, "add", "-A"], cwd=str(stage_dir), check=True)
 
         name_res = subprocess.run(
@@ -504,8 +538,8 @@ def publish_data_to_orphan_branch(
         subprocess.run(commit_cmd, cwd=str(stage_dir), check=True)
 
         subprocess.run([git_exe, "remote", "add", "origin", clean_repo], cwd=str(stage_dir), check=True)
-        subprocess.run([git_exe, "push", "-f", "origin", branch], cwd=str(stage_dir), check=True)
-        print(f"[local.py] Published {data_dir} to {clean_repo} ({branch} orphan branch).")
+        subprocess.run([git_exe, "push", "-f", "origin", clean_branch], cwd=str(stage_dir), check=True)
+        print(f"[local.py] Published {data_dir} to {clean_repo} ({clean_branch} orphan branch).")
     finally:
         _rmtree_force(tmp_dir)
 

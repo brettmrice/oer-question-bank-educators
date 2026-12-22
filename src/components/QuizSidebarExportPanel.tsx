@@ -505,6 +505,7 @@ export function QuizSidebarExportPanel({
               variant="outline"
               size="sm"
               disabled={
+                loading ||
                 !quiz ||
                 (quiz.questionIds.length === 0 && !hasPoolBackedGroups(quiz.structure))
               }

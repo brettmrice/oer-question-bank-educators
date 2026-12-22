@@ -106,7 +106,7 @@ _HEADER_TOPIC_RE = re.compile(r">\s*\*\*Topic\*\*:\s*`([^`]+)`\s*(.+)")
 _HEADER_BLOOM_RE = re.compile(r">\s*\*\*(?:Cognitive Level|Cognitive Tier)\*\*:\s*.*?\b(Remember|Understand|Apply|Analyze)\b", re.I)
 _FILE_TOPIC_RE = re.compile(r"\b((?:BB|CH|HE|IM|LO|MB|MI|UABF|UA|BF|CG|CYM|QLS)_\d{2})\b")
 _FILE_BLOOM_RE = re.compile(r"_(RE|UN|AP|AN)(?:_Set)?(?:_v\d+)?\.md$", re.I)
-_OPTION_LINE_RE = re.compile(r"^([A-F])\)\s*(.+)$")
+_OPTION_LINE_RE = re.compile(r"^([A-H])\)\s*(.+)$")
 _QTYPE_CODE_RE = re.compile(r"`([A-Z]+)`")
 _INT_RE = re.compile(r"\d+")
 _DIFF_SECTION_RE = re.compile(r"\*\*Difficulty Rationale?:\*\*", re.I)
@@ -126,7 +126,7 @@ _KNOWN_FIELDS = (
     "Source",
 )
 _FIELD_MARKER_RE = re.compile(
-    r"^\*\*(" + "|".join(re.escape(f) for f in _KNOWN_FIELDS) + r"):\*\*\s*(.*)$",
+    r"^\*\*(" + "|".join(re.escape(f) for f in _KNOWN_FIELDS) + r"):\*\*[ \t]*(.*)$",
     re.M,
 )
 
@@ -272,7 +272,7 @@ def _is_correct_feedback(fb_text: str) -> bool:
 
 def _normalize_qtype(raw_qtype: str) -> str:
     m = _QTYPE_CODE_RE.search(raw_qtype)
-    if m:
+    if m and m.group(1).upper() in {"MC", "MS", "TF"}:
         return m.group(1).upper()
     cleaned = raw_qtype.strip().lower()
     if cleaned in ("analyze", "analyse", "apply", "understand", "remember", "multiple choice", ""):
@@ -314,9 +314,10 @@ def _infer_file_topic_and_bloom(path: Path, header_text: str) -> tuple[str, str,
     topic_name = ""
     m_topic = _HEADER_TOPIC_RE.search(header_text)
     if m_topic:
-        topic_code = TOPIC_ALIASES.get(m_topic.group(1).strip().upper(), m_topic.group(1).strip().upper())
-        raw_tname = m_topic.group(2).strip()
-        topic_name = CANONICAL_TOPIC_NAMES.get(topic_code, raw_tname.strip("()"))
+        candidate_code = TOPIC_ALIASES.get(m_topic.group(1).strip().upper(), m_topic.group(1).strip().upper())
+        if candidate_code in CANONICAL_TOPIC_NAMES:
+            topic_code = candidate_code
+            topic_name = CANONICAL_TOPIC_NAMES[candidate_code]
 
     if not topic_code:
         m_file = _FILE_TOPIC_RE.search(path.name)
@@ -438,12 +439,21 @@ def parse_all_markdown(
 
             q_type = _normalize_qtype(fields.get("Question Type", "MC"))
             correct_count = sum(1 for o in options if o.weight == 100)
-            if q_type == "MC" and correct_count != 1:
+            if q_type in ("MC", "TF") and correct_count != 1:
                 warnings.append(
                     ParseWarning(
                         file=rel_posix,
                         block_label=first_line,
-                        reason=f"MC block has {correct_count} correct options (expected 1)",
+                        reason=f"{q_type} block has {correct_count} correct options (expected 1)",
+                    )
+                )
+                continue
+            if q_type == "MS" and correct_count < 1:
+                warnings.append(
+                    ParseWarning(
+                        file=rel_posix,
+                        block_label=first_line,
+                        reason="MS block has 0 correct options (expected >= 1)",
                     )
                 )
                 continue
@@ -455,7 +465,9 @@ def parse_all_markdown(
             if not t_code and source_line:
                 m_sc = _FILE_TOPIC_RE.search(source_line)
                 if m_sc:
-                    t_code = TOPIC_ALIASES.get(m_sc.group(1).upper(), m_sc.group(1).upper())
+                    candidate_sc = TOPIC_ALIASES.get(m_sc.group(1).upper(), m_sc.group(1).upper())
+                    if candidate_sc in CANONICAL_TOPIC_NAMES:
+                        t_code = candidate_sc
             if not t_code:
                 warnings.append(ParseWarning(file=rel_posix, block_label=first_line, reason="Could not determine topic_code"))
                 continue
@@ -487,7 +499,9 @@ def parse_all_markdown(
             content_hash = compute_content_hash(q_text, list(option_texts))
             uid = f"q_{content_hash[:12]}"
 
-            if uid in dedup_map:
+            if uid in dedup_map and dedup_map[uid].get("_content_hash") != content_hash:
+                uid = f"q_{content_hash[:16]}"
+            if uid in dedup_map and dedup_map[uid].get("_content_hash") == content_hash:
                 duplicates_merged += 1
                 existing = dedup_map[uid]
                 for tag in file_tags:
@@ -508,6 +522,7 @@ def parse_all_markdown(
                 )
                 dedup_map[uid] = {
                     "id": uid,
+                    "_content_hash": content_hash,
                     "display_id": display_id,
                     "discipline_code": disc_code,
                     "discipline_name": disc_name,
