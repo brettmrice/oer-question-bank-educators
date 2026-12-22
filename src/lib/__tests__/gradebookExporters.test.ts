@@ -114,4 +114,37 @@ describe('gradebookExporters', () => {
     expect(safeEdgeCsv).toContain("'|calc");
     expect(safeEdgeCsv).not.toContain('\n=SUM(1,2)');
   });
+
+  it('includes assigned attempts from unlinked learners while excluding unlinked manual shares', () => {
+    const withUnlinked: EducatorSharedAttempt[] = [
+      ...attempts,
+      {
+        ...attempts[0],
+        shareId: 's_unlinked_asg',
+        shareSource: 'assignment',
+        learnerGithubId: 999,
+        githubLogin: 'dropped_student',
+        courseDisplayName: 'Alex Rivera',
+        studentIdentifier: '900999888',
+        scorePct: 84,
+      },
+      {
+        ...attempts[0],
+        shareId: 's_unlinked_manual',
+        shareSource: 'manual',
+        learnerGithubId: 888,
+        githubLogin: 'manual_unlinked',
+        courseDisplayName: 'Ghost Manual',
+        studentIdentifier: '900888777',
+        scorePct: 50,
+      },
+    ];
+    const d2l = exportD2LGradebookCsv(roster, assignments, withUnlinked, 'best');
+    expect(d2l).toContain('900999888,dropped_student,Rivera,Alex,84,#');
+    expect(d2l).not.toContain('manual_unlinked');
+
+    const canvas = exportCanvasGradebookCsv(roster, assignments, withUnlinked, 'best');
+    expect(canvas).toContain('Alex Rivera,900999888,dropped_student,dropped_student,,84');
+    expect(canvas).not.toContain('manual_unlinked');
+  });
 });

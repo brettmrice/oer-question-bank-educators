@@ -41,6 +41,7 @@ DEFAULT_PUBLISH_BRANCH = "gh-pages"
 DEFAULT_CNAME = os.environ.get("MLS_OER_DATA_CNAME", "data-educators.mlsascp.prof")
 DEFAULT_CACHE_DIR = Path(__file__).resolve().parent.parent / ".cache" / "mls_oer_etl"
 EMBEDDING_MODEL_ID = "BAAI/bge-small-en-v1.5"
+EMBEDDING_MODEL_REVISION = "5c38ec7c405ec4b44b94cc5a9bb96e735b38267a"
 CLIENT_EMBEDDING_MODEL_ID = "Xenova/bge-small-en-v1.5"
 EMBEDDING_DIM = 384
 
@@ -491,7 +492,11 @@ def _encode_texts_cached(
     hits = n - sum(len(v) for v in miss_indices_by_key.values())
     if miss_texts:
         print(f"[ETL] Embedding cache: {hits} hits, {len(miss_texts)} misses. Encoding misses on {device}...")
-        model = SentenceTransformer(model_id, device=device)
+        model = SentenceTransformer(
+            model_id,
+            device=device,
+            revision=EMBEDDING_MODEL_REVISION if model_id == EMBEDDING_MODEL_ID else None,
+        )
         new_vecs = model.encode(
             miss_texts,
             batch_size=batch_size,
@@ -941,6 +946,13 @@ def publish_to_gh_pages(
         raise RuntimeError(
             "Refusing to publish a partial/sample build (manifest.partialTopicsFilter is set). "
             "Pass --allow-sample-publish to override."
+        )
+
+    from local import verify_local_data_server
+
+    if not verify_local_data_server(output_dir):
+        raise RuntimeError(
+            f"Refusing to publish: integrity/Range/CORS verification failed for {output_dir}."
         )
 
     with tempfile.TemporaryDirectory(prefix="mls-oer-gh-pages-") as tmp_dir_str:

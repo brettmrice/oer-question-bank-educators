@@ -40,7 +40,9 @@ jobs:
           enable-cache: true
 
       - name: Install Python ETL dependencies
-        run: uv pip install --system --extra-index-url https://download.pytorch.org/whl/cpu -e "./pipeline[dev]"
+        run: |
+          uv pip install --system --index-url https://download.pytorch.org/whl/cpu --no-deps "torch==2.15.0"
+          uv pip install --system --index-url https://pypi.org/simple -r pipeline/requirements-ci.txt -e "./pipeline[dev]"
 
       - name: Run ETL unit tests
         env:

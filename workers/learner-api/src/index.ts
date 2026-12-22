@@ -11,7 +11,7 @@ import type {
   LearnerApiEnv,
   WorkerExportedHandler,
 } from './types';
-import { clearRateLimitsForTests, json, resolveCorsHeaders } from './utils';
+import { checkRateLimit, clearRateLimitsForTests, json, resolveCorsHeaders } from './utils';
 
 export {
   clearAuthCacheForTests,
@@ -69,16 +69,27 @@ export async function handleLearnerApiRequest(
   }
 
   try {
+    // Pre-auth IP rate limit protects upstream GitHub auth checks and D1 from flooding.
+    if (path.startsWith('/api/') && !(await checkRateLimit(env, request, 'api-ip', null, 240, 60_000))) {
+      return json({ error: 'rate_limited' }, 429, corsHeaders);
+    }
+
     // Public / edge-cacheable Anonymous Global Benchmarks
     const benchmarkRes = await handleBenchmarksRoute(request, path, env, corsHeaders);
     if (benchmarkRes) return benchmarkRes;
 
     // Authenticated Routes
-    const user = await authenticateGitHub(request, env, fetchFn);
-    if (!user) {
+    const authResult = await authenticateGitHub(request, env, fetchFn);
+    if (!authResult.ok) {
+      if (authResult.reason === 'rate_limited') {
+        return json({ error: 'rate_limited' }, 429, corsHeaders);
+      }
       return json({ error: 'unauthorized' }, 401, corsHeaders);
     }
-    await ensureLearnerRow(env.DB, user);
+    const user = authResult.user;
+    if (!(request.method === 'DELETE' && path === '/api/me')) {
+      await ensureLearnerRow(env.DB, user);
+    }
 
     const enrollmentRes = await handleEnrollmentsAndProfileRoute(
       request,

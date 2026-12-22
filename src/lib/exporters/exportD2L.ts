@@ -1,4 +1,4 @@
-import { sanitizeCsvFormula } from '@/lib/formattedText';
+import { escapeCsvCell } from '@/lib/formattedText';
 import {
   computeQuizNumbering,
   hasQuizSectionsOrGroups,
@@ -14,16 +14,6 @@ export interface D2LCsvExportOptions {
   rng?: () => number;
 }
 
-function csvCell(value: string | number): string {
-  const cleaned = typeof value === 'string'
-    ? sanitizeCsvFormula(value.replace(/\r?\n/g, ' ').trim())
-    : String(value ?? '');
-  if (cleaned.includes(',') || cleaned.includes('"')) {
-    return `"${cleaned.replace(/"/g, '""')}"`;
-  }
-  return cleaned;
-}
-
 function csvRow5(
   c1: string | number,
   c2: string | number = '',
@@ -31,7 +21,7 @@ function csvRow5(
   c4: string | number = '',
   c5: string | number = '',
 ): string {
-  return [csvCell(c1), csvCell(c2), csvCell(c3), csvCell(c4), csvCell(c5)].join(',');
+  return [escapeCsvCell(c1), escapeCsvCell(c2), escapeCsvCell(c3), escapeCsvCell(c4), escapeCsvCell(c5)].join(',');
 }
 
 export function buildD2LCsv(

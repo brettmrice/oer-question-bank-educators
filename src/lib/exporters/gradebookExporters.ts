@@ -1,16 +1,30 @@
-import { sanitizeCsvFormula } from '@/lib/formattedText';
+import { escapeCsvCell } from '@/lib/formattedText';
 import type { EducatorRosterLearner, EducatorSharedAttempt, RemoteAssignment } from '@/lib/learnerApi';
 
 export type GradeAggregation = 'best' | 'latest' | 'average';
 
-function csvEscape(value: string | number | null | undefined): string {
-  const normalized =
-    typeof value === 'string' ? value.replace(/[\r\n]+/g, ' ').trim() : value;
-  const str = sanitizeCsvFormula(normalized);
-  if (/[",\n\r]/.test(str)) {
-    return `"${str.replace(/"/g, '""')}"`;
+function buildEffectiveRoster(
+  roster: EducatorRosterLearner[],
+  sharedAttempts: EducatorSharedAttempt[],
+): EducatorRosterLearner[] {
+  const seen = new Set(roster.map((l) => l.githubId));
+  const extra: EducatorRosterLearner[] = [];
+  for (const att of sharedAttempts) {
+    if (att.shareSource !== 'assignment' || seen.has(att.learnerGithubId)) continue;
+    seen.add(att.learnerGithubId);
+    extra.push({
+      enrollmentId: 'unlinked',
+      githubId: att.learnerGithubId,
+      githubLogin: att.githubLogin,
+      courseDisplayName: att.courseDisplayName || att.githubLogin,
+      studentIdentifier: att.studentIdentifier || '',
+      joinedAt: att.sharedAt,
+    });
   }
-  return str;
+  extra.sort((a, b) =>
+    (a.courseDisplayName || a.githubLogin).localeCompare(b.courseDisplayName || b.githubLogin),
+  );
+  return extra.length > 0 ? [...roster, ...extra] : roster;
 }
 
 function aggregateScores(
@@ -40,6 +54,7 @@ export function exportD2LGradebookCsv(
   sharedAttempts: EducatorSharedAttempt[],
   aggregation: GradeAggregation = 'best',
 ): string {
+  const effectiveRoster = buildEffectiveRoster(roster, sharedAttempts);
   const header = [
     'OrgDefinedId',
     'Username',
@@ -49,7 +64,7 @@ export function exportD2LGradebookCsv(
     'End-of-Line Indicator',
   ];
 
-  const rows = roster.map((learner) => {
+  const rows = effectiveRoster.map((learner) => {
     const { firstName, lastName } = splitName(learner.courseDisplayName || learner.githubLogin);
     const cols = assignments.map((asg) => {
       const matching = sharedAttempts.filter(
@@ -66,11 +81,11 @@ export function exportD2LGradebookCsv(
       ...cols,
       '#',
     ]
-      .map(csvEscape)
+      .map(escapeCsvCell)
       .join(',');
   });
 
-  return [header.map(csvEscape).join(','), ...rows].join('\r\n');
+  return [header.map(escapeCsvCell).join(','), ...rows].join('\r\n');
 }
 
 export function exportCanvasGradebookCsv(
@@ -79,6 +94,7 @@ export function exportCanvasGradebookCsv(
   sharedAttempts: EducatorSharedAttempt[],
   aggregation: GradeAggregation = 'best',
 ): string {
+  const effectiveRoster = buildEffectiveRoster(roster, sharedAttempts);
   const header = [
     'Student',
     'ID',
@@ -97,7 +113,7 @@ export function exportCanvasGradebookCsv(
     ...assignments.map(() => 100),
   ];
 
-  const rows = roster.map((learner) => {
+  const rows = effectiveRoster.map((learner) => {
     const cols = assignments.map((asg) => {
       const matching = sharedAttempts.filter(
         (s) => s.learnerGithubId === learner.githubId && s.assignmentId === asg.id,
@@ -113,13 +129,13 @@ export function exportCanvasGradebookCsv(
       '',
       ...cols,
     ]
-      .map(csvEscape)
+      .map(escapeCsvCell)
       .join(',');
   });
 
   return [
-    header.map(csvEscape).join(','),
-    pointsPossibleRow.map(csvEscape).join(','),
+    header.map(escapeCsvCell).join(','),
+    pointsPossibleRow.map(escapeCsvCell).join(','),
     ...rows,
   ].join('\r\n');
 }

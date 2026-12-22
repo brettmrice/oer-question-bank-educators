@@ -64,6 +64,8 @@ export function MyEducatorsView({
     educatorDomain: string | null;
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [revokeOnUnlink, setRevokeOnUnlink] = useState(false);
+  const [confirmUnlinkId, setConfirmUnlinkId] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
   if (!isSignedIn) {
@@ -240,13 +242,53 @@ export function MyEducatorsView({
                   <Button
                     variant="ghost"
                     size="sm"
-                    onClick={() => onUnlinkCourse(enr.enrollmentId, false)}
+                    onClick={() => {
+                      setRevokeOnUnlink(false);
+                      setConfirmUnlinkId(
+                        confirmUnlinkId === enr.enrollmentId ? null : enr.enrollmentId,
+                      );
+                    }}
                     className="text-rose-600 hover:bg-rose-50 dark:text-rose-400"
+                    aria-label={`Unlink ${enr.courseTitle}`}
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </Button>
                 </div>
               </div>
+              {confirmUnlinkId === enr.enrollmentId && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50/70 px-3 py-2 text-xs dark:border-rose-900/60 dark:bg-rose-950/30">
+                  <label className="flex items-center gap-2 text-[var(--text-primary)]">
+                    <input
+                      type="checkbox"
+                      checked={revokeOnUnlink}
+                      onChange={(e) => setRevokeOnUnlink(e.target.checked)}
+                      className="rounded border-[var(--border-color)]"
+                    />
+                    Also revoke manually shared practice attempts
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setConfirmUnlinkId(null)}
+                    >
+                      Cancel
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="border-rose-300 text-rose-700 hover:bg-rose-100 dark:border-rose-800 dark:text-rose-300"
+                      onClick={() => {
+                        const revoke = revokeOnUnlink;
+                        setConfirmUnlinkId(null);
+                        void onUnlinkCourse(enr.enrollmentId, revoke);
+                      }}
+                    >
+                      Confirm Unlink
+                    </Button>
+                  </div>
+                </div>
+              )}
 
               {/* Assigned Quizzes */}
               {enr.assignments.length > 0 && (

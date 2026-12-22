@@ -280,6 +280,7 @@ export async function setLearnerAttemptArchived(
   const next: LearnerAttemptRecord = {
     ...existing,
     archivedAt: archived ? now : null,
+    updatedAt: now,
   };
   await db.learnerAttempts.put(next);
 

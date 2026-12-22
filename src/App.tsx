@@ -11,6 +11,7 @@ import React, {
   useSyncExternalStore,
 } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
+import { useThemePreference } from '@/hooks/useThemePreference';
 import {
   AlertCircle,
   ChevronsLeft,
@@ -262,25 +263,10 @@ const SubscribedBankQuestionCard = memo(function SubscribedBankQuestionCard({
 });
 
 export function App(): React.ReactElement {
-  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
-    if (typeof document !== 'undefined') {
-      return document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
-    }
-    return 'light';
+  const { theme, toggleTheme } = useThemePreference({
+    storageKey: 'oer_theme',
+    legacyStorageKey: 'mls_oer_theme',
   });
-
-  const toggleTheme = useCallback(() => {
-    setTheme((prev) => {
-      const next = prev === 'dark' ? 'light' : 'dark';
-      document.documentElement.setAttribute('data-theme', next);
-      try {
-        localStorage.setItem('oer_theme', next);
-      } catch {
-        // Ignore storage errors in restricted contexts
-      }
-      return next;
-    });
-  }, []);
 
   const [manifest, setManifest] = useState<ManifestData | null>(null);
   const [manifestError, setManifestError] = useState<string | null>(null);

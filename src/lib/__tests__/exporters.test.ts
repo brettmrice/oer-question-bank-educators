@@ -296,4 +296,29 @@ describe('exporters', () => {
     const mattexts = Array.from(doc.querySelectorAll('mattext')).map((el) => el.textContent ?? '');
     expect(mattexts.some((t) => t.includes('<strong>Albumin</strong>') && t.includes('&lt;3.5 g/dL'))).toBe(true);
   });
+
+  it('neutralizes bare CR CSV row injection and coerces non-finite points/difficulty at exporter sinks', async () => {
+    const crQuestion: QuestionRecord = {
+      ...SAMPLE_QUESTIONS[0],
+      id: 'q_cr_inj',
+      questionText: 'Line1\rNewQuestion,MC\r=CMD("calc")',
+      difficulty: Number.NaN as unknown as number,
+    };
+
+    const csv = buildD2LCsv([crQuestion], { q_cr_inj: -5 });
+    const rows = csv.trim().split('\r\n');
+    expect(rows.some((r) => r === 'NewQuestion,MC')).toBe(false);
+    expect(csv).toContain('Line1 NewQuestion');
+
+    const html = buildPrintableHtml('Coerce Test', [crQuestion], { q_cr_inj: Number.NaN }, true);
+    expect(html).toContain('(1 pt)');
+    expect(html).toContain('Diff 5/10');
+    expect(html).not.toContain('NaN');
+
+    const zipBlob = await buildD2LPackageZip('Coerce Test', 'Desc', [crQuestion], { q_cr_inj: 99999 });
+    const zip = await JSZip.loadAsync(await blobToArrayBuffer(zipBlob));
+    const qdb = await zip.file('questiondb.xml')!.async('string');
+    expect(qdb).toContain('<fieldentry>1.000000000</fieldentry>');
+    expect(qdb).toContain('<d2l_2p0:difficulty>5</d2l_2p0:difficulty>');
+  });
 });

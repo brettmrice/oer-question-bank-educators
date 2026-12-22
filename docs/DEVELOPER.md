@@ -194,7 +194,19 @@ All runtime configuration is supplied via `VITE_*` variables (see [.env.example]
 
 Because a static SPA cannot safely store a GitHub OAuth App `client_secret`, sign-in uses a stateless Cloudflare Worker that only forwards `POST /oauth/exchange` to GitHub's token endpoint and stores zero user data
 
-See [workers/github-oauth-relay/README.md](../workers/github-oauth-relay/README.md) for deployment instructions with `wrangler`, setting `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` secrets, and configuring `ALLOWED_ORIGINS` in `workers/github-oauth-relay/wrangler.jsonc`
+See [workers/github-oauth-relay/README.md](../workers/github-oauth-relay/README.md) for deployment instructions with `wrangler`, setting `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` secrets, and configuring `ALLOWED_ORIGINS` in `workers/github-oauth-relay/wrangler.jsonc`.
+
+### Recommended Edge HTTP Security Headers
+
+When serving the Educator or Learner SPAs behind Cloudflare (Transform Rules / Response Header Modification), set:
+
+- `Strict-Transport-Security: max-age=31536000; includeSubDomains`
+- `X-Content-Type-Options: nosniff`
+- `Referrer-Policy: strict-origin-when-cross-origin`
+- `X-Frame-Options: DENY`
+- `Content-Security-Policy: frame-ancestors 'none'`
+
+Static hosts that honor `_headers` receive these headers from [public/_headers](../public/_headers).
 
 ## CI/CD Workflows
 

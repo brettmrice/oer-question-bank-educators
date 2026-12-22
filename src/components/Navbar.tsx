@@ -304,7 +304,7 @@ export function Navbar({
 
                       <div className="space-y-1">
                         <a
-                          href={`https://github.com/${effectiveUsername}`}
+                          href={`https://github.com/${encodeURIComponent(effectiveUsername)}`}
                           target="_blank"
                           rel="noreferrer"
                           role="menuitem"

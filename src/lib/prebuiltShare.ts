@@ -4,6 +4,8 @@ import type { QuizWorkspaceRecord } from '@/lib/db';
 import {
   cloneQuizStructure,
   formatQuizQuestionCount,
+  normalizeQuizStructure,
+  pruneStructureIfFlat,
   type QuizStructure,
 } from '@/lib/quizStructure';
 import { createQuiz, listQuizzes, makeUniqueQuizName } from '@/lib/quizStore';
@@ -258,6 +260,13 @@ export function parsePrebuiltLocationHash(hashInput: string): ParsedPrebuiltHash
         return null;
       }
       const cleanCustomPoints = sanitizeCustomPoints(parsed.customPoints);
+      const cleanQuestionIds = parsed.questionIds.filter(
+        (id): id is string => typeof id === 'string',
+      );
+      const cleanStructure =
+        parsed.structure && typeof parsed.structure === 'object' && Array.isArray(parsed.structure.items)
+          ? pruneStructureIfFlat(normalizeQuizStructure(cleanQuestionIds, parsed.structure))
+          : undefined;
       return {
         kind: 'lz',
         mode,
@@ -270,9 +279,9 @@ export function parsePrebuiltLocationHash(hashInput: string): ParsedPrebuiltHash
           tags: Array.isArray(parsed.tags)
             ? parsed.tags.filter((t): t is string => typeof t === 'string').slice(0, 50)
             : [],
-          questionIds: parsed.questionIds.filter((id): id is string => typeof id === 'string'),
+          questionIds: cleanQuestionIds,
           ...(cleanCustomPoints ? { customPoints: cleanCustomPoints } : {}),
-          ...(parsed.structure ? { structure: cloneQuizStructure(parsed.structure) } : {}),
+          ...(cleanStructure ? { structure: cleanStructure } : {}),
           license: 'CC0-1.0',
         },
       };

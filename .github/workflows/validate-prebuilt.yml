@@ -36,10 +36,19 @@ jobs:
           mkdir -p /tmp/data/topics
           if [ -f "local_data/manifest.json" ]; then
             cp -r local_data/* /tmp/data/
-          elif curl -fsSL "$DATA_BASE_URL/question_index.json" -o /tmp/data/question_index.json; then
-            echo "Fetched compact question_index.json (skipping PyArrow install & 51 shard downloads)."
+          elif curl -fsSL "$DATA_BASE_URL/manifest.json" -o /tmp/data/manifest.json && curl -fsSL "$DATA_BASE_URL/question_index.json" -o /tmp/data/question_index.json; then
+            python -c '
+          import hashlib, json, pathlib
+          base_dir = pathlib.Path("/tmp/data")
+          manifest = json.loads((base_dir / "manifest.json").read_text())
+          expected_sha = str(manifest.get("questionIndex", {}).get("sha256", "")).strip().lower()
+          actual_sha = hashlib.sha256((base_dir / "question_index.json").read_bytes()).hexdigest().lower()
+          if not expected_sha or actual_sha != expected_sha:
+              raise SystemExit(f"SHA-256 mismatch for question_index.json: expected {expected_sha}, got {actual_sha}")
+          '
+            echo "Fetched and verified compact question_index.json (skipping PyArrow install & 51 shard downloads)."
           else
-            pip install pyarrow
+            pip install "pyarrow==26.0.1"
             curl -fsSL "$DATA_BASE_URL/manifest.json" -o /tmp/data/manifest.json
             python -c '
           import concurrent.futures, hashlib, json, os, pathlib, urllib.request

@@ -1,5 +1,5 @@
 import JSZip from 'jszip';
-import { formatMarkdownToHtml, stripXmlIllegalChars } from '@/lib/formattedText';
+import { escapeXml, formatMarkdownToHtml } from '@/lib/formattedText';
 import {
   computeQuizNumbering,
   normalizeQuizStructure,
@@ -7,15 +7,6 @@ import {
   type QuizStructure,
 } from '@/lib/quizStructure';
 import type { QuestionRecord } from '@/types/question';
-
-function escapeXml(value: string): string {
-  return stripXmlIllegalChars(value)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&apos;');
-}
 
 /** Browser-safe deterministic numeric hash matching fixed-width D2L identifiers. */
 function stableNum(seed: string, digits = 7): string {
@@ -103,6 +94,15 @@ function buildD2LQuestionItemXml(
       </itemfeedback>`
     : '';
 
+  const safePoints =
+    typeof points === 'number' && Number.isFinite(points) && points > 0 && points <= 1000
+      ? points
+      : 1;
+  const safeDifficulty =
+    typeof q.difficulty === 'number' && Number.isFinite(q.difficulty)
+      ? Math.min(10, Math.max(1, Math.round(q.difficulty)))
+      : 5;
+
   return `<item d2l_2p0:id="${d2lId}" ident="${objIdent}" label="${escapeXml(qLabel)}" d2l_2p0:page="1" title="${escapeXml(qTitle)}">
       <itemmetadata>
         <qtimetadata>
@@ -116,12 +116,12 @@ function buildD2LQuestionItemXml(
           </qti_metadatafield>
           <qti_metadatafield>
             <fieldlabel>qmd_weighting</fieldlabel>
-            <fieldentry>${points.toFixed(9)}</fieldentry>
+            <fieldentry>${safePoints.toFixed(9)}</fieldentry>
           </qti_metadatafield>
         </qtimetadata>
       </itemmetadata>
       <itemproc_extension>
-        <d2l_2p0:difficulty>${q.difficulty}</d2l_2p0:difficulty>
+        <d2l_2p0:difficulty>${safeDifficulty}</d2l_2p0:difficulty>
         <d2l_2p0:isbonus>no</d2l_2p0:isbonus>
         <d2l_2p0:ismandatory>no</d2l_2p0:ismandatory>
       </itemproc_extension>

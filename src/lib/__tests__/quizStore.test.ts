@@ -397,4 +397,53 @@ describe('quizStore', () => {
     expect(items[items.length - 1]).toEqual({ type: 'question', questionId: 'q2' });
     expect(movedBottom.quiz?.questionIds).toEqual(['q1', 'q2']);
   });
+
+  it('sanitizes customPoints and remixedQuestions during workspace backup import', async () => {
+    const backup = JSON.stringify({
+      schemaVersion: 1,
+      exportedAt: new Date().toISOString(),
+      license: 'CC0-1.0',
+      quizzes: [
+        {
+          id: 'qz_sanitized',
+          name: 'Sanitized Backup Quiz',
+          description: '',
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          questionIds: ['q_1', 'q_2'],
+          customPoints: { q_1: -10, q_2: 4, q_3: 99999 },
+        },
+      ],
+      savedQuestions: [],
+      remixedQuestions: [
+        {
+          id: 'rmx_test_1',
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          question: {
+            id: 'rmx_test_1',
+            displayId: 'RMX-1',
+            disciplineCode: 'CH',
+            disciplineName: 'Chemistry',
+            topicCode: 'CH_01',
+            topicName: 'Carbohydrates',
+            bloomLevel: 'AP',
+            ascpPath: 'CH',
+            objective: 'Obj',
+            questionText: 'Stem?',
+            hint: '',
+            difficulty: 99,
+            options: [{ label: 'A', text: 'Opt A', weight: 150, feedback: 'FB' }],
+          },
+        },
+      ],
+    });
+
+    await importWorkspaceBackupJson(backup, 'replace');
+    const qz = (await listQuizzes()).find((q) => q.id === 'qz_sanitized');
+    expect(qz?.customPoints).toEqual({ q_2: 4 });
+    const rmx = await db.remixedQuestions.get('rmx_test_1');
+    expect(rmx?.question.difficulty).toBe(10);
+    expect(rmx?.question.options[0].weight).toBe(100);
+  });
 });

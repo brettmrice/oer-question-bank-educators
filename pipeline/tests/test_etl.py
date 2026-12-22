@@ -913,4 +913,132 @@ def test_format_validation_report_md_sanitizes_markdown_and_mentions() -> None:
     assert "&lt;b&gt;AU&lt;/b&gt;" in report
 
 
+def test_validate_prebuilt_security_hardening(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import hashlib
+    import json
+    import re
+    import numpy as np
+    from pipeline import build_shards
+    from pipeline.validate_prebuilt import (
+        PrebuiltValidationError,
+        load_question_index_from_data_dir,
+        validate_prebuilt_submission,
+    )
+
+    q_index = {"q_1": {"discipline_code": "BB", "bloom_level": "AP", "difficulty": 4}}
+
+    # 1. Path traversal in manifest.json shard paths
+    trav_dir = tmp_path / "trav"
+    trav_dir.mkdir()
+    (trav_dir / "manifest.json").write_text(
+        json.dumps({"shards": [{"parquet": {"path": "../../outside.parquet"}}]}),
+        encoding="utf-8",
+    )
+    with pytest.raises(PrebuiltValidationError, match="Unsafe shard path"):
+        load_question_index_from_data_dir(trav_dir)
+
+    # 2. Tampered question_index.json SHA-256 mismatch
+    tamper_dir = tmp_path / "tamper"
+    tamper_dir.mkdir()
+    good_qi = json.dumps({"q_1": ["BB", "AP", 4]}).encode("utf-8")
+    (tamper_dir / "question_index.json").write_bytes(good_qi + b" ")
+    (tamper_dir / "manifest.json").write_text(
+        json.dumps({"questionIndex": {"path": "question_index.json", "sha256": hashlib.sha256(good_qi).hexdigest()}}),
+        encoding="utf-8",
+    )
+    with pytest.raises(PrebuiltValidationError, match="SHA-256 mismatch"):
+        load_question_index_from_data_dir(tamper_dir)
+
+    # 3. Remixed or unknown QID nested inside structure.items
+    with pytest.raises(PrebuiltValidationError, match="remixed question ID"):
+        validate_prebuilt_submission(
+            {
+                "title": "Nested Remix",
+                "questionIds": ["q_1"],
+                "structure": {
+                    "items": [
+                        {"type": "group", "id": "g1", "pickCount": 1, "questionIds": ["remix_hidden"]},
+                    ]
+                },
+            },
+            q_index,
+        )
+
+    # 4. Invalid poolQuery disciplineCode / topicCodes
+    with pytest.raises(PrebuiltValidationError, match="disciplineCode"):
+        validate_prebuilt_submission(
+            {
+                "title": "Bad Pool Disc",
+                "questionIds": [],
+                "structure": {
+                    "items": [
+                        {
+                            "type": "group",
+                            "id": "g1",
+                            "pickCount": 1,
+                            "questionIds": [],
+                            "poolQuery": {"disciplineCode": "EVIL"},
+                        }
+                    ]
+                },
+            },
+            q_index,
+        )
+    with pytest.raises(PrebuiltValidationError, match="topicCode"):
+        validate_prebuilt_submission(
+            {
+                "title": "Bad Pool Topic",
+                "questionIds": [],
+                "structure": {
+                    "items": [
+                        {
+                            "type": "group",
+                            "id": "g1",
+                            "pickCount": 1,
+                            "questionIds": [],
+                            "poolQuery": {"disciplineCode": "BB", "topicCodes": ["EVIL_99"]},
+                        }
+                    ]
+                },
+            },
+            q_index,
+        )
+
+    # 5. Invalid customPoints values and unknown UID keys
+    for bad_cp in [
+        {"q_1": -1},
+        {"q_1": 0},
+        {"q_1": 5000},
+        {"q_1": True},
+        {"q_1": float("nan")},
+        {"unknown_uid": 2.0},
+    ]:
+        with pytest.raises(PrebuiltValidationError):
+            validate_prebuilt_submission(
+                {"title": "Bad Points", "questionIds": ["q_1"], "customPoints": bad_cp},
+                q_index,
+            )
+
+    # 6. Pinned EMBEDDING_MODEL_REVISION is passed to SentenceTransformer
+    assert re.fullmatch(r"[0-9a-f]{40}", build_shards.EMBEDDING_MODEL_REVISION)
+    seen_revisions: list[str | None] = []
+
+    class RecordingModel:
+        def __init__(self, _model_id: str, device: str = "cpu", revision: str | None = None):
+            seen_revisions.append(revision)
+
+        def encode(self, texts: list[str], **_kwargs):
+            return np.ones((len(texts), build_shards.EMBEDDING_DIM), dtype=np.float32)
+
+    monkeypatch.setattr(build_shards, "SentenceTransformer", RecordingModel)
+    build_shards._encode_texts_cached(
+        ["BB | Objective: Obj | Question: Stem? | Answer: A"],
+        model_id=build_shards.EMBEDDING_MODEL_ID,
+        device="cpu",
+        batch_size=8,
+        cache_dir=tmp_path / "emb_cache",
+    )
+    assert seen_revisions == [build_shards.EMBEDDING_MODEL_REVISION]
+
+
 

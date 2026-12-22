@@ -7,19 +7,23 @@ import type {
 } from './types';
 import {
   D1_IN_CHUNK_SIZE,
+  checkRateLimit,
   getMinBenchmarkSample,
   json,
   parseJsonBodyOrError,
   safeParseJson,
 } from './utils';
 
-const VALID_QUESTION_ID_RE = /^[A-Za-z0-9_-]{2,64}$/;
+const VALID_QUESTION_ID_RE = /^q_[a-z0-9_]{1,32}$/;
 const VALID_OPTION_RE = /^[A-F]$/;
-const VALID_DISCIPLINE_RE = /^[A-Z]{2,6}$/;
+const KNOWN_DISCIPLINE_CODES = new Set([
+  'BB', 'CH', 'HE', 'IM', 'LO', 'MB', 'MI', 'UA', 'BF', 'CG', 'CYM', 'QLS',
+]);
 const VALID_TOPIC_RE = /^[A-Z]{2,6}_\d{2}$/;
 const VALID_SOURCE_ID_RE = /^[A-Za-z0-9_-]{1,80}$/;
 const MAX_BENCHMARK_ITEMS = 250;
 const MAX_ITEM_TIME_MS = 3_600_000;
+const MAX_SUMMARY_BUCKETS = 500;
 
 function clampPct(value: number): number {
   if (!Number.isFinite(value)) return 0;
@@ -36,6 +40,7 @@ export async function recordBenchmarksForCompletedAttempt(
   db: D1DatabaseLike,
   attemptId: string,
   body: AttemptUpsertBody,
+  learnerGithubId?: number,
 ): Promise<void> {
   // Atomically claim benchmark recording so concurrent PUTs cannot double-count.
   const claim = await db
@@ -82,9 +87,8 @@ export async function recordBenchmarksForCompletedAttempt(
     if (!VALID_OPTION_RE.test(selOpt)) continue;
 
     const disc =
-      typeof item.disciplineCode === 'string' && VALID_DISCIPLINE_RE.test(item.disciplineCode)
-        ? item.disciplineCode
-        : 'UNKNOWN';
+      typeof item.disciplineCode === 'string' ? item.disciplineCode.trim().toUpperCase() : '';
+    if (!KNOWN_DISCIPLINE_CODES.has(disc)) continue;
     const topic =
       typeof item.topicCode === 'string' && VALID_TOPIC_RE.test(item.topicCode)
         ? item.topicCode
@@ -113,8 +117,26 @@ export async function recordBenchmarksForCompletedAttempt(
     disciplineScores.set(disc, dEntry);
   }
 
+  const claimStatKey = async (statKey: string): Promise<boolean> => {
+    if (typeof learnerGithubId !== 'number') return true;
+    try {
+      const dedupRes = await db
+        .prepare(
+          `INSERT OR IGNORE INTO benchmark_voter_dedup (learner_github_id, stat_key, recorded_at)
+           VALUES (?, ?, ?)`,
+        )
+        .bind(learnerGithubId, statKey, now)
+        .run();
+      return (dedupRes.meta?.changes ?? 1) > 0;
+    } catch {
+      // Allow graceful fallback if migration 0004 has not been applied yet.
+      return true;
+    }
+  };
+
   const statements: D1PreparedStatementLike[] = [];
   for (const [qId, agg] of qAgg.entries()) {
+    if (!(await claimStatKey(`q:${qId}`))) continue;
     const optEntries = Object.entries(agg.options).filter(
       ([opt, count]) => VALID_OPTION_RE.test(opt) && count > 0,
     );
@@ -195,6 +217,7 @@ export async function recordBenchmarksForCompletedAttempt(
   }
 
   for (const b of bucketUpdates) {
+    if (!(await claimStatKey(`b:${b.key}`))) continue;
     const bKey = scoreBucketKey(b.scorePct);
     const jsonPath = `$."${bKey}"`;
     statements.push(
@@ -229,6 +252,9 @@ export async function handleBenchmarksRoute(
   corsHeaders: Record<string, string>,
 ): Promise<Response | null> {
   if (request.method === 'POST' && path === '/api/benchmarks/questions') {
+    if (!(await checkRateLimit(env, request, 'benchmarks', null, 60, 60_000))) {
+      return json({ error: 'rate_limited' }, 429, corsHeaders);
+    }
     const parsed = await parseJsonBodyOrError<{ questionIds?: unknown } | null>(
       request,
       corsHeaders,
@@ -314,10 +340,19 @@ export async function handleBenchmarksRoute(
   }
 
   if (request.method === 'GET' && path === '/api/benchmarks/summary') {
+    if (!(await checkRateLimit(env, request, 'benchmarks', null, 60, 60_000))) {
+      return json({ error: 'rate_limited' }, 429, corsHeaders);
+    }
     const minSample = getMinBenchmarkSample(env);
     const { results: rows } = await env.DB.prepare(
-      `SELECT bucket_key, bucket_type, attempt_count, score_sum, histogram_json FROM global_bucket_stats`,
-    ).all<{
+      `SELECT bucket_key, bucket_type, attempt_count, score_sum, histogram_json
+       FROM global_bucket_stats
+       WHERE attempt_count >= ?
+       ORDER BY attempt_count DESC
+       LIMIT ?`,
+    )
+      .bind(minSample, MAX_SUMMARY_BUCKETS)
+      .all<{
       bucket_key: string;
       bucket_type: string;
       attempt_count: number;

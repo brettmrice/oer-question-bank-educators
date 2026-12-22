@@ -1,5 +1,12 @@
+import {
+  PayloadTooLargeError,
+  readJsonBounded,
+  resolveOriginCorsHeaders,
+} from '../../shared/http';
 import { ALLOWED_EDUCATOR_DOMAINS } from './allowedEducatorDomains';
 import type { LearnerApiEnv } from './types';
+
+export { PayloadTooLargeError, readJsonBounded };
 
 export const DEFAULT_MIN_BENCHMARK_SAMPLE = 10;
 export const D1_IN_CHUNK_SIZE = 90;
@@ -7,62 +14,6 @@ export const DEFAULT_MAX_JSON_BYTES = 524_288;
 
 const RATE_LIMIT_MAX_KEYS = 2_000;
 const rateBuckets = new Map<string, { count: number; resetAt: number }>();
-
-export class PayloadTooLargeError extends Error {
-  constructor(maxBytes: number) {
-    super(`Request body exceeded ${maxBytes} bytes`);
-    this.name = 'PayloadTooLargeError';
-  }
-}
-
-export async function readJsonBounded<T = unknown>(
-  request: Request,
-  maxBytes: number = DEFAULT_MAX_JSON_BYTES,
-): Promise<T> {
-  const clHeader = request.headers.get('Content-Length');
-  if (clHeader) {
-    const parsed = Number(clHeader);
-    if (Number.isFinite(parsed) && parsed > maxBytes) {
-      throw new PayloadTooLargeError(maxBytes);
-    }
-  }
-
-  let text: string;
-  if (request.body && typeof request.body.getReader === 'function') {
-    const reader = request.body.getReader();
-    const chunks: Uint8Array[] = [];
-    let totalBytes = 0;
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (!value) continue;
-        totalBytes += value.byteLength;
-        if (totalBytes > maxBytes) {
-          await reader.cancel().catch(() => {});
-          throw new PayloadTooLargeError(maxBytes);
-        }
-        chunks.push(value);
-      }
-    } finally {
-      reader.releaseLock();
-    }
-    const merged = new Uint8Array(totalBytes);
-    let offset = 0;
-    for (const chunk of chunks) {
-      merged.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    text = new TextDecoder().decode(merged);
-  } else {
-    text = await request.text();
-    if (new TextEncoder().encode(text).byteLength > maxBytes) {
-      throw new PayloadTooLargeError(maxBytes);
-    }
-  }
-
-  return JSON.parse(text) as T;
-}
 
 export async function parseJsonBodyOrError<T = unknown>(
   request: Request,
@@ -100,24 +51,10 @@ export function parseAllowlist(raw: string | undefined): string[] {
 }
 
 export function resolveCorsHeaders(request: Request, env: LearnerApiEnv): Record<string, string> | null {
-  const origin = request.headers.get('Origin')?.replace(/\/+$/, '') ?? '';
-  const raw = env.ALLOWED_ORIGINS ?? '';
-  const allowedEntries = raw
-    .split(',')
-    .map((s) => s.trim().replace(/\/+$/, ''))
-    .filter(Boolean);
-  const allowAny = allowedEntries.includes('*');
-  const allowed = allowAny || (origin.length > 0 && allowedEntries.includes(origin));
-  if (!allowed) {
-    return null;
-  }
-  return {
-    'Access-Control-Allow-Origin': origin || '*',
-    'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-    'Access-Control-Max-Age': '86400',
-    Vary: 'Origin',
-  };
+  return resolveOriginCorsHeaders(request, env.ALLOWED_ORIGINS, {
+    allowMethods: 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+    allowHeaders: 'Content-Type, Authorization',
+  });
 }
 
 export function json(
@@ -265,12 +202,12 @@ export function redactAssignmentPayloadIfNeeded(
   rawPayload: Record<string, unknown>,
   feedbackPolicy: unknown,
   dueAt: unknown,
-  options?: { mode?: unknown; hasCompletedAttempt?: boolean },
+  options?: { mode?: unknown; hasCompletedAttempt?: boolean; hasActiveAttempt?: boolean },
 ): Record<string, unknown> {
-  const hideForExamBeforeSubmit =
-    options?.mode === 'exam' && options?.hasCompletedAttempt === false;
-  const shouldRedact =
-    !canRevealFeedback(feedbackPolicy, dueAt) || hideForExamBeforeSubmit;
+  const hideForExam =
+    options?.mode === 'exam' &&
+    (options?.hasCompletedAttempt === false || options?.hasActiveAttempt === true);
+  const shouldRedact = !canRevealFeedback(feedbackPolicy, dueAt) || hideForExam;
   if (!shouldRedact) return rawPayload;
 
   const cleaned: Record<string, unknown> = { ...rawPayload };

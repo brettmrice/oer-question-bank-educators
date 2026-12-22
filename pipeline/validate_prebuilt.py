@@ -4,10 +4,26 @@ import argparse
 from collections import Counter
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
 from typing import Any
+
+from pipeline.parse_mappings import DISCIPLINE_NAMES
+from pipeline.parse_md import CANONICAL_TOPIC_NAMES
+
+MAX_TITLE_LEN = 200
+MAX_DESCRIPTION_LEN = 2000
+MAX_AUTHOR_LEN = 120
+MAX_INSTITUTION_LEN = 120
+MAX_TAGS = 50
+MAX_TAG_LEN = 64
+MAX_QUESTION_IDS = 1000
+MAX_ROOT_ITEMS = 200
+MAX_SECTIONS = 100
+MAX_GROUPS = 200
+MAX_CUSTOM_POINTS = 1000
 
 
 class PrebuiltValidationError(ValueError):
@@ -50,9 +66,29 @@ def _slugify(value: str) -> str:
 
 def load_question_index_from_data_dir(data_dir: Path) -> dict[str, dict[str, Any]]:
     """Load minimal question metadata keyed by immutable question UID from question_index.json or Parquet shards."""
-    q_index_path = data_dir / "question_index.json"
+    base_dir = data_dir.resolve()
+    manifest_path = base_dir / "manifest.json"
+    manifest: dict[str, Any] | None = None
+    if manifest_path.is_file():
+        try:
+            loaded_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if isinstance(loaded_manifest, dict):
+                manifest = loaded_manifest
+        except Exception as exc:
+            raise PrebuiltValidationError(f"Invalid manifest.json in {base_dir}: {exc}") from exc
+
+    q_index_path = base_dir / "question_index.json"
     if q_index_path.is_file():
-        raw = json.loads(q_index_path.read_text(encoding="utf-8"))
+        q_index_bytes = q_index_path.read_bytes()
+        if manifest is not None:
+            expected_qi_sha = str(manifest.get("questionIndex", {}).get("sha256", "")).strip().lower()
+            if expected_qi_sha:
+                actual_qi_sha = hashlib.sha256(q_index_bytes).hexdigest().lower()
+                if actual_qi_sha != expected_qi_sha:
+                    raise PrebuiltValidationError(
+                        f"SHA-256 mismatch for question_index.json: expected {expected_qi_sha}, got {actual_qi_sha}."
+                    )
+        raw = json.loads(q_index_bytes.decode("utf-8"))
         if isinstance(raw, dict) and raw:
             return {
                 str(qid): {
@@ -67,18 +103,23 @@ def load_question_index_from_data_dir(data_dir: Path) -> dict[str, dict[str, Any
     import pyarrow.parquet as pq
 
     parquet_files: list[Path] = []
-    manifest_path = data_dir / "manifest.json"
-    if manifest_path.exists():
-        try:
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            for shard in manifest.get("shards", []):
-                rel = shard.get("parquet", {}).get("path")
-                if isinstance(rel, str) and rel.strip():
-                    candidate = data_dir / rel
-                    if candidate.exists():
-                        parquet_files.append(candidate)
-        except Exception:
-            parquet_files = []
+    if manifest is not None:
+        for shard in manifest.get("shards", []):
+            pq_meta = shard.get("parquet", {}) if isinstance(shard, dict) else {}
+            rel = pq_meta.get("path")
+            if isinstance(rel, str) and rel.strip():
+                candidate = (base_dir / rel).resolve()
+                if not candidate.is_relative_to(base_dir):
+                    raise PrebuiltValidationError(f"Unsafe shard path in manifest.json: {rel}")
+                if candidate.exists():
+                    expected_sha = str(pq_meta.get("sha256", "")).strip().lower()
+                    if expected_sha:
+                        actual_sha = hashlib.sha256(candidate.read_bytes()).hexdigest().lower()
+                        if actual_sha != expected_sha:
+                            raise PrebuiltValidationError(
+                                f"SHA-256 mismatch for shard {rel}: expected {expected_sha}, got {actual_sha}."
+                            )
+                    parquet_files.append(candidate)
 
     if not parquet_files:
         for folder in ("topics", "shards"):
@@ -139,6 +180,155 @@ def _has_pool_backed_groups(structure: Any) -> bool:
     return _walk(items)
 
 
+def _is_finite_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value))
+
+
+def _validate_question_uid(raw_qid: Any, question_index: dict[str, dict[str, Any]], context: str) -> str:
+    if not isinstance(raw_qid, str) or not raw_qid.strip():
+        raise PrebuiltValidationError(f"Invalid question ID in {context}: {raw_qid!r}")
+    qid = raw_qid.strip()
+    if qid.startswith("remix_") or qid.startswith("rmx_"):
+        raise PrebuiltValidationError(
+            f"Local remixed question ID cannot be included in Pre-Built catalog quizzes ({context}): {qid}."
+        )
+    if qid not in question_index:
+        raise PrebuiltValidationError(
+            f"Unknown question UID not present in current dataset ({context}): {qid}"
+        )
+    return qid
+
+
+def _validate_and_normalize_structure(
+    structure: Any,
+    question_index: dict[str, dict[str, Any]],
+) -> tuple[dict[str, Any], list[str]]:
+    if not isinstance(structure, dict):
+        raise PrebuiltValidationError('Field "structure" must be an object.')
+    raw_items = structure.get("items")
+    if not isinstance(raw_items, list):
+        raise PrebuiltValidationError('Field "structure.items" must be an array.')
+    if len(raw_items) > MAX_ROOT_ITEMS:
+        raise PrebuiltValidationError(f'Field "structure.items" exceeds maximum of {MAX_ROOT_ITEMS} items.')
+
+    section_count = 0
+    group_count = 0
+    referenced_qids: list[str] = []
+
+    def _validate_group(node: dict[str, Any]) -> dict[str, Any]:
+        nonlocal group_count
+        group_count += 1
+        if group_count > MAX_GROUPS:
+            raise PrebuiltValidationError(f"Structure exceeds maximum of {MAX_GROUPS} question groups.")
+        gid = node.get("id")
+        if not isinstance(gid, str) or not gid.strip() or len(gid.strip()) > 80:
+            raise PrebuiltValidationError("Each group node must include a non-empty string id (<= 80 chars).")
+        pick_raw = node.get("pickCount", 1)
+        if not isinstance(pick_raw, int) or isinstance(pick_raw, bool) or pick_raw < 1 or pick_raw > 500:
+            raise PrebuiltValidationError(f"Invalid pickCount in group {gid!r}: must be an integer between 1 and 500.")
+
+        clean_group: dict[str, Any] = {
+            "type": "group",
+            "id": gid.strip(),
+            "pickCount": pick_raw,
+        }
+        title = node.get("title")
+        if isinstance(title, str) and title.strip():
+            clean_group["title"] = title.strip()[:160]
+        points = node.get("points")
+        if points is not None:
+            if not _is_finite_number(points) or not (0 < float(points) <= 1000):
+                raise PrebuiltValidationError(f"Invalid points value in group {gid!r}: must be in (0, 1000].")
+            clean_group["points"] = float(points)
+
+        raw_gids = node.get("questionIds")
+        clean_gids: list[str] = []
+        if raw_gids is not None:
+            if not isinstance(raw_gids, list):
+                raise PrebuiltValidationError(f'Field "questionIds" in group {gid!r} must be an array.')
+            for rq in raw_gids:
+                qid = _validate_question_uid(rq, question_index, f"group {gid.strip()}")
+                if qid not in clean_gids:
+                    clean_gids.append(qid)
+                if len(referenced_qids) >= MAX_QUESTION_IDS:
+                    raise PrebuiltValidationError(f"Structure exceeds maximum of {MAX_QUESTION_IDS} question references.")
+                referenced_qids.append(qid)
+        clean_group["questionIds"] = clean_gids
+
+        pq_raw = node.get("poolQuery")
+        if pq_raw is not None:
+            if not isinstance(pq_raw, dict):
+                raise PrebuiltValidationError(f'Field "poolQuery" in group {gid!r} must be an object.')
+            disc = pq_raw.get("disciplineCode")
+            if not isinstance(disc, str) or disc.strip() not in DISCIPLINE_NAMES:
+                raise PrebuiltValidationError(f"Invalid poolQuery.disciplineCode in group {gid!r}: {disc!r}.")
+            clean_pq: dict[str, Any] = {"disciplineCode": disc.strip()}
+            t_codes = pq_raw.get("topicCodes")
+            if t_codes is not None:
+                if not isinstance(t_codes, list) or len(t_codes) > 48:
+                    raise PrebuiltValidationError(f"Invalid poolQuery.topicCodes in group {gid!r}.")
+                clean_topics: list[str] = []
+                for tc in t_codes:
+                    if not isinstance(tc, str) or tc.strip() not in CANONICAL_TOPIC_NAMES:
+                        raise PrebuiltValidationError(
+                            f"Unknown poolQuery.topicCode in group {gid!r}: {tc!r}."
+                        )
+                    clean_topics.append(tc.strip())
+                if clean_topics:
+                    clean_pq["topicCodes"] = clean_topics
+            g_code = pq_raw.get("guidelineCode")
+            if isinstance(g_code, str) and g_code.strip():
+                clean_pq["guidelineCode"] = g_code.strip()[:120]
+            clean_group["poolQuery"] = clean_pq
+
+        if not clean_gids and "poolQuery" not in clean_group:
+            raise PrebuiltValidationError(f"Group {gid!r} must contain questionIds or a valid poolQuery.")
+        return clean_group
+
+    def _validate_child_node(node: Any, allow_section: bool) -> dict[str, Any]:
+        nonlocal section_count
+        if not isinstance(node, dict):
+            raise PrebuiltValidationError("Each structure item must be an object.")
+        ntype = node.get("type")
+        if ntype == "question":
+            qid = _validate_question_uid(node.get("questionId"), question_index, "structure question node")
+            if len(referenced_qids) >= MAX_QUESTION_IDS:
+                raise PrebuiltValidationError(f"Structure exceeds maximum of {MAX_QUESTION_IDS} question references.")
+            referenced_qids.append(qid)
+            return {"type": "question", "questionId": qid}
+        if ntype == "group":
+            return _validate_group(node)
+        if ntype == "section" and allow_section:
+            section_count += 1
+            if section_count > MAX_SECTIONS:
+                raise PrebuiltValidationError(f"Structure exceeds maximum of {MAX_SECTIONS} sections.")
+            sid = node.get("id")
+            stitle = node.get("title")
+            if not isinstance(sid, str) or not sid.strip() or len(sid.strip()) > 80:
+                raise PrebuiltValidationError("Each section node must include a non-empty string id (<= 80 chars).")
+            if not isinstance(stitle, str) or not stitle.strip() or len(stitle.strip()) > 160:
+                raise PrebuiltValidationError("Each section node must include a non-empty string title (<= 160 chars).")
+            children = node.get("items")
+            if not isinstance(children, list):
+                raise PrebuiltValidationError(f"Section {sid!r} must include an items array.")
+            clean_sec: dict[str, Any] = {
+                "type": "section",
+                "id": sid.strip(),
+                "title": stitle.strip(),
+                "items": [_validate_child_node(c, allow_section=False) for c in children],
+            }
+            desc = node.get("description")
+            if isinstance(desc, str) and desc.strip():
+                clean_sec["description"] = desc.strip()[:1000]
+            if isinstance(node.get("shuffle"), bool):
+                clean_sec["shuffle"] = node["shuffle"]
+            return clean_sec
+        raise PrebuiltValidationError(f"Unsupported structure node type: {ntype!r}.")
+
+    normalized_items = [_validate_child_node(item, allow_section=True) for item in raw_items]
+    return {"items": normalized_items}, referenced_qids
+
+
 def validate_prebuilt_submission(
     raw_payload: dict[str, Any],
     question_index: dict[str, dict[str, Any]],
@@ -149,14 +339,20 @@ def validate_prebuilt_submission(
     title = raw_payload.get("title")
     if not isinstance(title, str) or not title.strip():
         raise PrebuiltValidationError('Field "title" must be a non-empty string.')
-    clean_title = title.strip()
+    clean_title = title.strip()[:MAX_TITLE_LEN]
 
     structure = raw_payload.get("structure")
-    has_pool_backed = _has_pool_backed_groups(structure)
+    normalized_structure: dict[str, Any] | None = None
+    structure_qids: list[str] = []
+    if structure is not None:
+        normalized_structure, structure_qids = _validate_and_normalize_structure(structure, question_index)
+    has_pool_backed = _has_pool_backed_groups(normalized_structure)
 
     raw_qids = raw_payload.get("questionIds")
-    if not isinstance(raw_qids, list) or (len(raw_qids) == 0 and not has_pool_backed):
+    if not isinstance(raw_qids, list) or (len(raw_qids) == 0 and not structure_qids and not has_pool_backed):
         raise PrebuiltValidationError('Field "questionIds" must be a non-empty array of UIDs (or include pool-backed structure).')
+    if len(raw_qids) > MAX_QUESTION_IDS:
+        raise PrebuiltValidationError(f'Field "questionIds" exceeds maximum of {MAX_QUESTION_IDS} entries.')
 
     seen: set[str] = set()
     clean_qids: list[str] = []
@@ -191,6 +387,13 @@ def validate_prebuilt_submission(
             f"Unknown question UID(s) not present in current dataset: {sample}{suffix}"
         )
 
+    for sqid in structure_qids:
+        if sqid not in seen:
+            if len(clean_qids) >= MAX_QUESTION_IDS:
+                raise PrebuiltValidationError(f"Total unique question IDs exceed maximum of {MAX_QUESTION_IDS}.")
+            seen.add(sqid)
+            clean_qids.append(sqid)
+
     license_val = raw_payload.get("license")
     if license_val is not None and str(license_val).strip().upper() not in {"CC0-1.0", "CC0"}:
         raise PrebuiltValidationError(
@@ -210,14 +413,22 @@ def validate_prebuilt_submission(
         minutes_sum += 1.5 if bloom_code in ("AP", "AN") else 1.0
 
     tags_raw = raw_payload.get("tags") or []
-    tags = [str(t).strip() for t in tags_raw if isinstance(t, str) and t.strip()]
+    tags = [
+        str(t).strip()[:MAX_TAG_LEN]
+        for t in tags_raw[:MAX_TAGS]
+        if isinstance(t, str) and t.strip()
+    ]
 
-    author = str(raw_payload.get("author") or "Community Contributor").strip()
+    author = str(raw_payload.get("author") or "Community Contributor").strip()[:MAX_AUTHOR_LEN]
     institution_raw = raw_payload.get("institution")
-    institution = str(institution_raw).strip() if isinstance(institution_raw, str) and institution_raw.strip() else None
-    description = str(raw_payload.get("description") or "").strip()
+    institution = (
+        str(institution_raw).strip()[:MAX_INSTITUTION_LEN]
+        if isinstance(institution_raw, str) and institution_raw.strip()
+        else None
+    )
+    description = str(raw_payload.get("description") or "").strip()[:MAX_DESCRIPTION_LEN]
 
-    resolved_id = quiz_id or str(raw_payload.get("id") or f"community_{_slugify(clean_title)}").strip()
+    resolved_id = quiz_id or str(raw_payload.get("id") or f"community_{_slugify(clean_title)}").strip()[:80]
 
     entry: dict[str, Any] = {
         "id": resolved_id,
@@ -235,14 +446,24 @@ def validate_prebuilt_submission(
     }
     if institution:
         entry["institution"] = institution
-    if isinstance(raw_payload.get("customPoints"), dict):
-        entry["customPoints"] = {
-            str(k): float(v)
-            for k, v in raw_payload["customPoints"].items()
-            if isinstance(k, str) and isinstance(v, (int, float))
-        }
-    if isinstance(structure, dict):
-        entry["structure"] = structure
+    raw_custom_points = raw_payload.get("customPoints")
+    if raw_custom_points is not None:
+        if not isinstance(raw_custom_points, dict):
+            raise PrebuiltValidationError('Field "customPoints" must be an object mapping UIDs to positive numbers.')
+        if len(raw_custom_points) > MAX_CUSTOM_POINTS:
+            raise PrebuiltValidationError(f'Field "customPoints" exceeds maximum of {MAX_CUSTOM_POINTS} entries.')
+        clean_cp: dict[str, float] = {}
+        for k, v in raw_custom_points.items():
+            uid = _validate_question_uid(k, question_index, "customPoints")
+            if not _is_finite_number(v) or not (0 < float(v) <= 1000):
+                raise PrebuiltValidationError(
+                    f"Invalid customPoints value for {uid}: must be a finite number in (0, 1000]."
+                )
+            clean_cp[uid] = float(v)
+        if clean_cp:
+            entry["customPoints"] = clean_cp
+    if normalized_structure is not None:
+        entry["structure"] = normalized_structure
     return entry
 
 

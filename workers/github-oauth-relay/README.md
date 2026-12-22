@@ -2,7 +2,7 @@
 
 GitHub's OAuth Web Application Flow requires exchanging the short-lived `code` parameter for an `access_token` using the OAuth App's `client_secret`, which cannot be embedded in a static SPA
 
-This stateless Cloudflare Worker runs at **$0/month on Cloudflare's free tier**, stores **zero server-side user data**, forwards `POST /oauth/exchange` to `https://github.com/login/oauth/access_token`, and optionally issues an encrypted `HttpOnly` SSO cookie (`mls_oer_sso`) on `.mlsascp.prof` so `educators.mlsascp.prof` and `learners.mlsascp.prof` share sign-in state via `GET /oauth/session` and `POST /oauth/logout`.
+This stateless Cloudflare Worker runs at **$0/month on Cloudflare's free tier**, stores **zero server-side user data**, forwards `POST /oauth/exchange` to `https://github.com/login/oauth/access_token`, and optionally issues an encrypted, host-only `HttpOnly` SSO cookie (`__Host-mls_oer_sso` on HTTPS `auth.mlsascp.prof`, with legacy `mls_oer_sso` read/clear compatibility) so `educators.mlsascp.prof` and `learners.mlsascp.prof` share sign-in state via `GET /oauth/session` and `POST /oauth/logout` without exposing the cookie to unrelated subdomains such as `data-educators.mlsascp.prof`.
 
 ## Setup
 
@@ -24,7 +24,7 @@ This stateless Cloudflare Worker runs at **$0/month on Cloudflare's free tier**,
    - Attach a custom domain such as `auth.mlsascp.prof` to this Worker (in the Cloudflare dashboard or via `routes` in `wrangler.jsonc` if DNS is on Cloudflare). This is strongly preferred over third-party proxies because `CF-Connecting-IP` accurately identifies the end-user IP for rate limiting.
    - If DNS is managed externally (e.g. AWS Route 53) and you proxy through CloudFront (`CachingDisabled` + `AllViewerExceptHostHeader`) in front of `*.workers.dev`, note that `CF-Connecting-IP` will reflect the CloudFront edge IP rather than the end-user IP; consider binding Cloudflare's native Rate Limiter (`RATE_LIMITER`) or putting rate limiting at the CloudFront WAF layer.
    - Point `VITE_OAUTH_RELAY_URL` in both SPAs to `https://auth.mlsascp.prof`.
-   - `SESSION_COOKIE_DOMAIN = ".mlsascp.prof"` is applied automatically when served from `*.mlsascp.prof` or proxied for a validated `*.mlsascp.prof` `Origin` (and safely omitted on `localhost`).
+   - By default, `SESSION_COOKIE_DOMAIN` is unset so HTTPS responses emit the host-only `__Host-mls_oer_sso` cookie (`Path=/; HttpOnly; Secure; SameSite=Lax`, no `Domain` attribute). Both SPAs hydrate SSO state via credentialed CORS requests to `https://auth.mlsascp.prof/oauth/session`. If you explicitly set `SESSION_COOKIE_DOMAIN = ".mlsascp.prof"`, it is only attached when the request host or validated `Origin` matches that domain (never on `localhost`).
 4. Update `ALLOWED_ORIGINS` in `wrangler.jsonc` with your Educator and Learner SPA origins. The relay fails closed on empty `ALLOWED_ORIGINS` and strictly validates that `redirect_uri` (when provided) matches an allowed origin.
 5. Deploy:
    ```bash

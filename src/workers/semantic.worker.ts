@@ -13,6 +13,7 @@ const ALLOWED_EMBEDDING_MODELS = new Set(['Xenova/bge-small-en-v1.5']);
 const PINNED_MODEL_REVISIONS: Record<string, string> = {
   'Xenova/bge-small-en-v1.5': 'ea104dacec62c0de699686887e3f920caeb4f3e3',
 };
+const MAX_LOADED_VECTOR_SHARDS = 32;
 
 let extractor: FeatureExtractionPipeline | null = null;
 let loadedModelId: string | null = null;
@@ -112,16 +113,27 @@ self.onmessage = async (event: MessageEvent<WorkerInMessage>) => {
     }
 
     if (msg.type === 'LOAD_SHARD') {
+      if (loadedShards.has(msg.shardId)) {
+        loadedShards.delete(msg.shardId);
+      }
       loadedShards.set(msg.shardId, {
         shardId: msg.shardId,
         ids: msg.ids,
         vectors: new Int8Array(msg.vecBuffer),
         dim: msg.dim,
       });
+      const evictedShardIds: string[] = [];
+      while (loadedShards.size > MAX_LOADED_VECTOR_SHARDS) {
+        const oldestKey = loadedShards.keys().next().value;
+        if (oldestKey === undefined) break;
+        loadedShards.delete(oldestKey);
+        evictedShardIds.push(oldestKey);
+      }
       self.postMessage({
         type: 'SHARD_LOADED',
         shardId: msg.shardId,
         count: msg.ids.length,
+        evictedShardIds,
       });
       return;
     }
@@ -170,9 +182,16 @@ self.onmessage = async (event: MessageEvent<WorkerInMessage>) => {
 
       const searchStart = performance.now();
       const activeSet = new Set(msg.activeShardIds);
-      const targetShards = Array.from(loadedShards.values()).filter((s) =>
-        activeSet.has(s.shardId),
-      );
+      const targetShards: LoadedVectorShard[] = [];
+      for (const sid of activeSet) {
+        const shard = loadedShards.get(sid);
+        if (shard) {
+          // Touch LRU insertion order for recently queried shards.
+          loadedShards.delete(sid);
+          loadedShards.set(sid, shard);
+          targetShards.push(shard);
+        }
+      }
 
       const denseHits = scoreInt8MultiShard(
         queryVec,

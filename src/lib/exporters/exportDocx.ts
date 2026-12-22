@@ -198,7 +198,10 @@ export async function buildDocxBlob(
 
   const pushQuestionParagraphs = (item: SampledQuestionItem) => {
     const q = item.question;
-    const pts = item.points;
+    const pts =
+      typeof item.points === 'number' && Number.isFinite(item.points) && item.points > 0 && item.points <= 1000
+        ? item.points
+        : 1;
     children.push(
       new Paragraph({
         spacing: { before: 180, after: 60 },
@@ -302,7 +305,7 @@ export async function buildDocxBlob(
             bold: true,
           }),
           new TextRun({
-            text: `(${q.displayId} • ${q.id} • ${q.bloomLevel} • Diff ${q.difficulty}/10)`,
+            text: `(${q.displayId} • ${q.id} • ${q.bloomLevel} • Diff ${typeof q.difficulty === 'number' && Number.isFinite(q.difficulty) ? Math.min(10, Math.max(1, Math.round(q.difficulty))) : 5}/10)`,
             size: 18,
             color: '475569',
           }),

@@ -73,12 +73,46 @@ export async function handleEnrollmentsAndProfileRoute(
 
   // DELETE /api/me (FERPA self-service account & PII erasure)
   if (request.method === 'DELETE' && path === '/api/me') {
-    await env.DB.batch([
+    if (!(await checkRateLimit(env, request, 'account-delete', `u:${user.githubId}`, 5, 60_000))) {
+      return json({ error: 'rate_limited' }, 429, corsHeaders);
+    }
+    const { results: ownedCourses } = await env.DB.prepare(
+      `SELECT id FROM courses WHERE educator_github_id = ?`,
+    )
+      .bind(user.githubId)
+      .all<{ id: string }>();
+
+    const statements: D1PreparedStatementLike[] = [];
+    for (const c of ownedCourses) {
+      statements.push(
+        env.DB.prepare(`DELETE FROM shared_attempts WHERE course_id = ?`).bind(c.id),
+        env.DB.prepare(
+          `UPDATE learner_attempts SET assignment_id = NULL
+           WHERE assignment_id IN (SELECT id FROM assignments WHERE course_id = ?)`,
+        ).bind(c.id),
+        env.DB.prepare(`DELETE FROM assignments WHERE course_id = ?`).bind(c.id),
+        env.DB.prepare(`DELETE FROM enrollments WHERE course_id = ?`).bind(c.id),
+        env.DB.prepare(`DELETE FROM courses WHERE id = ?`).bind(c.id),
+      );
+    }
+    statements.push(
       env.DB.prepare(`DELETE FROM shared_attempts WHERE learner_github_id = ?`).bind(user.githubId),
       env.DB.prepare(`DELETE FROM learner_attempts WHERE learner_github_id = ?`).bind(user.githubId),
       env.DB.prepare(`DELETE FROM enrollments WHERE learner_github_id = ?`).bind(user.githubId),
       env.DB.prepare(`DELETE FROM learners WHERE github_id = ?`).bind(user.githubId),
-    ]);
+    );
+    await env.DB.batch(statements);
+
+    // Best-effort cleanup of migration 0003/0004 tables (safe if not yet applied).
+    await env.DB.prepare(`DELETE FROM benchmark_voter_dedup WHERE learner_github_id = ?`)
+      .bind(user.githubId)
+      .run()
+      .catch(() => undefined);
+    await env.DB.prepare(`DELETE FROM educator_overrides WHERE github_id = ?`)
+      .bind(user.githubId)
+      .run()
+      .catch(() => undefined);
+
     return json({ ok: true }, 200, corsHeaders);
   }
 
@@ -256,7 +290,7 @@ export async function handleEnrollmentsAndProfileRoute(
 
   // GET /api/enrollments (batched to avoid N+1 D1 queries)
   if (request.method === 'GET' && path === '/api/enrollments') {
-    const [{ results: enrollments }, { results: completedRows }] = await Promise.all([
+    const [{ results: enrollments }, { results: attemptStateRows }] = await Promise.all([
       env.DB.prepare(
         `SELECT e.id AS enrollment_id, e.course_id, e.course_display_name, e.student_identifier,
                 e.status, e.joined_at, c.title AS course_title, c.term, c.educator_login,
@@ -269,13 +303,23 @@ export async function handleEnrollmentsAndProfileRoute(
         .bind(user.githubId)
         .all<Record<string, unknown>>(),
       env.DB.prepare(
-        `SELECT DISTINCT assignment_id FROM learner_attempts
-         WHERE learner_github_id = ? AND status = 'completed' AND assignment_id IS NOT NULL`,
+        `SELECT assignment_id, status, COUNT(*) AS cnt FROM learner_attempts
+         WHERE learner_github_id = ? AND assignment_id IS NOT NULL
+         GROUP BY assignment_id, status`,
       )
         .bind(user.githubId)
-        .all<{ assignment_id: string }>(),
+        .all<{ assignment_id: string; status: string; cnt: number }>(),
     ]);
-    const completedAsgIds = new Set(completedRows.map((r) => String(r.assignment_id)));
+    const completedCountByAsg = new Map<string, number>();
+    const activeInProgressAsgIds = new Set<string>();
+    for (const row of attemptStateRows) {
+      const aid = String(row.assignment_id);
+      if (row.status === 'completed') {
+        completedCountByAsg.set(aid, Number(row.cnt ?? 0));
+      } else if (row.status === 'in_progress' && Number(row.cnt ?? 0) > 0) {
+        activeInProgressAsgIds.add(aid);
+      }
+    }
 
     const courseIds = Array.from(
       new Set(enrollments.map((e) => String(e.course_id)).filter(Boolean)),
@@ -351,7 +395,8 @@ export async function handleEnrollmentsAndProfileRoute(
             a.due_at,
             {
               mode: a.mode,
-              hasCompletedAttempt: completedAsgIds.has(String(a.id)),
+              hasCompletedAttempt: (completedCountByAsg.get(String(a.id)) ?? 0) > 0,
+              hasActiveAttempt: activeInProgressAsgIds.has(String(a.id)),
             },
           ),
           createdAt: a.created_at,
@@ -430,6 +475,9 @@ export async function handleEnrollmentsAndProfileRoute(
 
   // POST /api/shares (batched to avoid N+1 D1 queries)
   if (request.method === 'POST' && path === '/api/shares') {
+    if (!(await checkRateLimit(env, request, 'shares', `u:${user.githubId}`, 30, 60_000))) {
+      return json({ error: 'rate_limited' }, 429, corsHeaders);
+    }
     const parsed = await parseJsonBodyOrError<{
       attemptIds?: string[];
       courseIds?: string[];
@@ -491,6 +539,9 @@ export async function handleEnrollmentsAndProfileRoute(
   // DELETE /api/shares/:shareId
   const shareMatch = path.match(/^\/api\/shares\/([^/]+)$/);
   if (shareMatch && request.method === 'DELETE') {
+    if (!(await checkRateLimit(env, request, 'shares', `u:${user.githubId}`, 30, 60_000))) {
+      return json({ error: 'rate_limited' }, 429, corsHeaders);
+    }
     const shareId = decodeURIComponent(shareMatch[1]);
     const row = await env.DB.prepare(
       `SELECT learner_github_id, share_source FROM shared_attempts WHERE id = ?`,

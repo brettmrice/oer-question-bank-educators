@@ -60,7 +60,7 @@ export interface HybridSearchOutput {
 type WorkerOutMessage =
   | { type: 'MODEL_PROGRESS'; file: string; status: string; loaded: number; total: number; percent: number }
   | { type: 'MODEL_READY'; modelId: string }
-  | { type: 'SHARD_LOADED'; shardId: string; count: number }
+  | { type: 'SHARD_LOADED'; shardId: string; count: number; evictedShardIds?: string[] }
   | { type: 'SHARDS_UNLOADED' }
   | { type: 'CENTROIDS_LOADED' }
   | {
@@ -112,6 +112,11 @@ function sendShardToWorker(
       if (msg.type === 'SHARD_LOADED' && msg.shardId === shardId) {
         cleanup();
         workerLoadedShards.add(shardId);
+        if (Array.isArray(msg.evictedShardIds)) {
+          for (const evicted of msg.evictedShardIds) {
+            workerLoadedShards.delete(evicted);
+          }
+        }
         resolve();
       } else if (msg.type === 'WORKER_ERROR' && msg.requestId === undefined) {
         cleanup();

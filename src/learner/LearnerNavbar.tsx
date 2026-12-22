@@ -295,7 +295,7 @@ export function LearnerNavbar({
 
                       <div className="space-y-1">
                         <a
-                          href={`https://github.com/${githubSession.username}`}
+                          href={`https://github.com/${encodeURIComponent(githubSession.username)}`}
                           target="_blank"
                           rel="noreferrer"
                           role="menuitem"

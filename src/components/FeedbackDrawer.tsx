@@ -334,7 +334,7 @@ export function FeedbackDrawer({
                         {githubSession.authMethod}
                       </Badge>
                       <a
-                        href={`https://github.com/${githubSession.username}`}
+                        href={`https://github.com/${encodeURIComponent(githubSession.username)}`}
                         target="_blank"
                         rel="noreferrer"
                         className="inline-flex items-center gap-1 text-xs text-indigo-700 hover:underline dark:text-indigo-400"

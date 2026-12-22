@@ -1,17 +1,17 @@
 {
   "name": "mls-oer-github-oauth-relay",
   "main": "worker.ts",
-  "compatibility_date": "2026-04-01",
+  "compatibility_date": "2026-12-01",
   "vars": {
     "ALLOWED_ORIGINS": "https://educators.mlsascp.prof,https://learners.mlsascp.prof",
-    "SESSION_COOKIE_DOMAIN": ".mlsascp.prof",
+    // Default is host-only __Host-mls_oer_sso cookie on auth.mlsascp.prof.
+    // Set SESSION_COOKIE_DOMAIN (e.g. ".mlsascp.prof") only if cross-subdomain cookie sharing is required.
     "REQUIRE_REDIRECT_URI": "true"
   },
   "env": {
     "dev": {
       "vars": {
         "ALLOWED_ORIGINS": "http://localhost:5173,http://127.0.0.1:5173,http://localhost:5174,http://127.0.0.1:5174,http://localhost:4173,http://127.0.0.1:4173,http://localhost:4174,http://127.0.0.1:4174",
-        "SESSION_COOKIE_DOMAIN": ".mlsascp.prof",
         "REQUIRE_REDIRECT_URI": "false"
       }
     }

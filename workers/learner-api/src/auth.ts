@@ -1,36 +1,71 @@
 import { isInstitutionalEmail, isVerifiedEducatorEmail } from './allowedEducatorDomains';
 import type { D1DatabaseLike, LearnerApiEnv, VerifiedGitHubUser } from './types';
-import { parseAllowlist, sha256Hex } from './utils';
+import { checkRateLimit, parseAllowlist, sha256Hex } from './utils';
 
 const AUTH_CACHE_TTL_MS = 5 * 60 * 1000;
 const AUTH_CACHE_MAX_ENTRIES = 500;
+const NEGATIVE_AUTH_TTL_MS = 60 * 1000;
+const NEGATIVE_AUTH_MAX_ENTRIES = 1_000;
 const GITHUB_TIMEOUT_MS = 8_000;
 const authCache = new Map<string, { expiresAt: number; user: VerifiedGitHubUser }>();
+const negativeAuthCache = new Map<string, number>();
+
+export type AuthResult =
+  | { ok: true; user: VerifiedGitHubUser }
+  | { ok: false; reason: 'unauthorized' | 'rate_limited' };
 
 export function clearAuthCacheForTests(): void {
   authCache.clear();
+  negativeAuthCache.clear();
+}
+
+function recordNegativeAuth(tokenHash: string): void {
+  const now = Date.now();
+  if (negativeAuthCache.size >= NEGATIVE_AUTH_MAX_ENTRIES) {
+    for (const [k, exp] of negativeAuthCache.entries()) {
+      if (exp <= now) negativeAuthCache.delete(k);
+    }
+    if (negativeAuthCache.size >= NEGATIVE_AUTH_MAX_ENTRIES) {
+      const oldestKey = negativeAuthCache.keys().next().value;
+      if (oldestKey !== undefined) negativeAuthCache.delete(oldestKey);
+    }
+  }
+  negativeAuthCache.set(tokenHash, now + NEGATIVE_AUTH_TTL_MS);
 }
 
 export async function authenticateGitHub(
   request: Request,
   env: LearnerApiEnv,
   fetchFn: typeof fetch,
-): Promise<VerifiedGitHubUser | null> {
+): Promise<AuthResult> {
   const authHeader = request.headers.get('Authorization') ?? '';
-  if (!authHeader.startsWith('Bearer ')) return null;
+  if (!authHeader.startsWith('Bearer ')) return { ok: false, reason: 'unauthorized' };
   const token = authHeader.slice('Bearer '.length).trim();
-  if (!token) return null;
+  if (!token) return { ok: false, reason: 'unauthorized' };
+
+  const tokenHash = await sha256Hex(token);
+  const nowMs = Date.now();
+  const negExp = negativeAuthCache.get(tokenHash);
+  if (negExp !== undefined) {
+    if (negExp > nowMs) {
+      return { ok: false, reason: 'unauthorized' };
+    }
+    negativeAuthCache.delete(tokenHash);
+  }
 
   const cacheKey = await sha256Hex(
     `${token}|${env.EDUCATOR_EMAIL_ALLOWLIST ?? ''}|${env.EDUCATOR_AUTO_ALLOW_EDU ?? ''}|${env.EDUCATOR_REQUIRE_APPROVAL ?? ''}`,
   );
-  const nowMs = Date.now();
   const cached = authCache.get(cacheKey);
   if (cached) {
     if (cached.expiresAt > nowMs) {
-      return cached.user;
+      return { ok: true, user: cached.user };
     }
     authCache.delete(cacheKey);
+  }
+
+  if (!(await checkRateLimit(env, request, 'gh-auth-verify', null, 30, 60_000))) {
+    return { ok: false, reason: 'rate_limited' };
   }
 
   const ghHeaders = {
@@ -54,17 +89,22 @@ export async function authenticateGitHub(
       }).catch(() => null),
     ]);
   } catch {
-    return null;
+    return { ok: false, reason: 'unauthorized' };
   }
 
-  if (!userRes.ok) return null;
+  if (!userRes.ok) {
+    if (userRes.status === 401 || userRes.status === 403) {
+      recordNegativeAuth(tokenHash);
+    }
+    return { ok: false, reason: 'unauthorized' };
+  }
   const userData = (await userRes.json()) as {
     id?: unknown;
     login?: unknown;
     name?: unknown;
   };
   if (typeof userData.id !== 'number' || typeof userData.login !== 'string') {
-    return null;
+    return { ok: false, reason: 'unauthorized' };
   }
 
   const verifiedEmails: string[] = [];
@@ -142,7 +182,7 @@ export async function authenticateGitHub(
     }
   }
   authCache.set(cacheKey, { expiresAt: Date.now() + AUTH_CACHE_TTL_MS, user: verified });
-  return verified;
+  return { ok: true, user: verified };
 }
 
 export async function ensureLearnerRow(db: D1DatabaseLike, user: VerifiedGitHubUser): Promise<void> {

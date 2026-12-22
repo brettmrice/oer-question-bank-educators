@@ -1,3 +1,10 @@
+import {
+  PayloadTooLargeError,
+  readJsonBounded,
+  resolveOriginCorsHeaders,
+  type RateLimiterBinding,
+} from '../shared/http';
+
 export interface ExecutionContextLike {
   waitUntil(promise: Promise<unknown>): void;
 }
@@ -6,9 +13,7 @@ export interface WorkerExportedHandler<E> {
   fetch(request: Request, env: E, ctx?: ExecutionContextLike): Promise<Response>;
 }
 
-export interface RateLimiterBinding {
-  limit(options: { key: string }): Promise<{ success: boolean }>;
-}
+export type { RateLimiterBinding };
 
 export interface Env {
   GITHUB_CLIENT_ID: string;
@@ -20,57 +25,6 @@ export interface Env {
   SESSION_COOKIE_DOMAIN?: string;
   REQUIRE_REDIRECT_URI?: string;
   RATE_LIMITER?: RateLimiterBinding;
-}
-
-class PayloadTooLargeError extends Error {
-  constructor(maxBytes: number) {
-    super(`Request body exceeded ${maxBytes} bytes`);
-    this.name = 'PayloadTooLargeError';
-  }
-}
-
-async function readJsonBounded<T = unknown>(request: Request, maxBytes: number): Promise<T> {
-  const clHeader = request.headers.get('Content-Length');
-  if (clHeader) {
-    const parsed = Number(clHeader);
-    if (Number.isFinite(parsed) && parsed > maxBytes) {
-      throw new PayloadTooLargeError(maxBytes);
-    }
-  }
-  let text: string;
-  if (request.body && typeof request.body.getReader === 'function') {
-    const reader = request.body.getReader();
-    const chunks: Uint8Array[] = [];
-    let totalBytes = 0;
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (!value) continue;
-        totalBytes += value.byteLength;
-        if (totalBytes > maxBytes) {
-          await reader.cancel().catch(() => {});
-          throw new PayloadTooLargeError(maxBytes);
-        }
-        chunks.push(value);
-      }
-    } finally {
-      reader.releaseLock();
-    }
-    const merged = new Uint8Array(totalBytes);
-    let offset = 0;
-    for (const chunk of chunks) {
-      merged.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    text = new TextDecoder().decode(merged);
-  } else {
-    text = await request.text();
-    if (new TextEncoder().encode(text).byteLength > maxBytes) {
-      throw new PayloadTooLargeError(maxBytes);
-    }
-  }
-  return JSON.parse(text) as T;
 }
 
 interface ExchangeRequestBody {
@@ -93,19 +47,24 @@ const MAX_EXCHANGE_BODY_BYTES = 16_384;
 const MAX_LOGOUT_BODY_BYTES = 8_192;
 const UPSTREAM_TIMEOUT_MS = 8000;
 const REVOKE_TIMEOUT_MS = 5000;
-const SSO_COOKIE_NAME = 'mls_oer_sso';
+const SSO_HOST_COOKIE_NAME = '__Host-mls_oer_sso';
+const SSO_LEGACY_COOKIE_NAME = 'mls_oer_sso';
 const SSO_COOKIE_V2_PREFIX = 'v2.';
 const SSO_COOKIE_MAX_AGE_SECONDS = 7 * 24 * 60 * 60;
 const PKCE_VERIFIER_RE = /^[A-Za-z0-9._~-]{43,128}$/;
 const ELEVATED_SCOPES = new Set(['gist', 'public_repo', 'repo']);
-const EXCHANGE_RATE_LIMIT = 30;
-const EXCHANGE_RATE_WINDOW_MS = 60_000;
-const EXCHANGE_RATE_MAX_KEYS = 2_000;
+const RELAY_RATE_LIMIT = 30;
+const RELAY_RATE_WINDOW_MS = 60_000;
+const RELAY_RATE_MAX_KEYS = 2_000;
 
 let cachedOriginsRaw: string | undefined;
 let cachedAllowAny = false;
 let cachedOriginSet = new Set<string>();
-const exchangeRateMap = new Map<string, { count: number; resetAt: number }>();
+const relayRateMap = new Map<string, { count: number; resetAt: number }>();
+
+export function clearRelayRateLimitsForTests(): void {
+  relayRateMap.clear();
+}
 
 function getAllowedOriginSet(raw: string | undefined): { allowAny: boolean; set: Set<string> } {
   const normalized = raw ?? '';
@@ -138,13 +97,11 @@ function buildCorsHeaders(origin: string): Record<string, string> {
 }
 
 function resolveCorsHeaders(request: Request, env: Env): Record<string, string> | null {
-  const origin = request.headers.get('Origin')?.replace(/\/+$/, '') ?? '';
-  const { allowAny, set } = getAllowedOriginSet(env.ALLOWED_ORIGINS);
-  const allowed = allowAny || (origin.length > 0 && set.has(origin));
-  if (!allowed) {
-    return null;
-  }
-  return buildCorsHeaders(origin);
+  return resolveOriginCorsHeaders(request, env.ALLOWED_ORIGINS, {
+    allowMethods: 'GET, POST, OPTIONS',
+    allowHeaders: 'Content-Type',
+    allowCredentials: true,
+  });
 }
 
 function jsonResponse(
@@ -164,33 +121,38 @@ function jsonResponse(
   });
 }
 
-async function checkExchangeRateLimit(request: Request, env: Env): Promise<boolean> {
+async function checkRelayRateLimit(
+  request: Request,
+  env: Env,
+  bucket: 'exchange' | 'logout',
+): Promise<boolean> {
   const ip = request.headers.get('CF-Connecting-IP')?.trim();
   if (!ip) return true;
+  const key = `${bucket}:${ip}`;
   if (env.RATE_LIMITER && typeof env.RATE_LIMITER.limit === 'function') {
-    const { success } = await env.RATE_LIMITER.limit({ key: `exchange:${ip}` });
+    const { success } = await env.RATE_LIMITER.limit({ key });
     return success;
   }
   const now = Date.now();
-  const entry = exchangeRateMap.get(ip);
+  const entry = relayRateMap.get(key);
   if (!entry || entry.resetAt <= now) {
-    if (exchangeRateMap.size >= EXCHANGE_RATE_MAX_KEYS) {
-      for (const [k, v] of exchangeRateMap.entries()) {
+    if (relayRateMap.size >= RELAY_RATE_MAX_KEYS) {
+      for (const [k, v] of relayRateMap.entries()) {
         if (v.resetAt <= now) {
-          exchangeRateMap.delete(k);
+          relayRateMap.delete(k);
         }
       }
-      if (exchangeRateMap.size >= EXCHANGE_RATE_MAX_KEYS) {
-        const oldestKey = exchangeRateMap.keys().next().value;
+      if (relayRateMap.size >= RELAY_RATE_MAX_KEYS) {
+        const oldestKey = relayRateMap.keys().next().value;
         if (oldestKey !== undefined) {
-          exchangeRateMap.delete(oldestKey);
+          relayRateMap.delete(oldestKey);
         }
       }
     }
-    exchangeRateMap.set(ip, { count: 1, resetAt: now + EXCHANGE_RATE_WINDOW_MS });
+    relayRateMap.set(key, { count: 1, resetAt: now + RELAY_RATE_WINDOW_MS });
     return true;
   }
-  if (entry.count >= EXCHANGE_RATE_LIMIT) {
+  if (entry.count >= RELAY_RATE_LIMIT) {
     return false;
   }
   entry.count += 1;
@@ -240,12 +202,20 @@ function hasElevatedScope(scope: string): boolean {
 }
 
 function isLearnerOrigin(originHeader: string): boolean {
-  const lower = originHeader.toLowerCase();
-  return (
-    lower.includes('learners.mlsascp.prof') ||
-    lower.includes(':5174') ||
-    lower.includes(':4174')
-  );
+  if (!originHeader) return false;
+  try {
+    const parsed = new URL(originHeader);
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'learners.mlsascp.prof') {
+      return true;
+    }
+    if ((host === 'localhost' || host === '127.0.0.1') && (parsed.port === '5174' || parsed.port === '4174')) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
 }
 
 function bytesToBase64Url(bytes: Uint8Array): string {
@@ -368,6 +338,10 @@ function readCookie(request: Request, name: string): string | null {
   return null;
 }
 
+function readSsoCookie(request: Request): string | null {
+  return readCookie(request, SSO_HOST_COOKIE_NAME) ?? readCookie(request, SSO_LEGACY_COOKIE_NAME);
+}
+
 function hostnameMatchesDomain(hostname: string, bareDomain: string): boolean {
   const lower = hostname.toLowerCase();
   return lower === bareDomain || lower.endsWith(`.${bareDomain}`);
@@ -379,6 +353,7 @@ function buildSsoCookieHeader(
   env: Env,
   value: string,
   maxAgeSeconds: number,
+  options?: { cookieName?: string; domainOverride?: string | null },
 ): string {
   const originHeader = request.headers.get('Origin')?.trim() ?? '';
   let originUrl: URL | null = null;
@@ -390,8 +365,29 @@ function buildSsoCookieHeader(
     }
   }
 
+  const isHttps = requestUrl.protocol === 'https:' || originUrl?.protocol === 'https:';
+  let domainAttr: string | null = null;
+  if (options?.domainOverride !== undefined) {
+    domainAttr = options.domainOverride;
+  } else {
+    const configuredDomain = env.SESSION_COOKIE_DOMAIN?.trim();
+    if (configuredDomain) {
+      const bareDomain = configuredDomain.replace(/^\./, '').toLowerCase();
+      const matchesRequestHost = hostnameMatchesDomain(requestUrl.hostname, bareDomain);
+      const matchesOriginHost = originUrl
+        ? hostnameMatchesDomain(originUrl.hostname, bareDomain)
+        : false;
+      if (matchesRequestHost || matchesOriginHost) {
+        domainAttr = configuredDomain;
+      }
+    }
+  }
+
+  const cookieName =
+    options?.cookieName ?? (isHttps && !domainAttr ? SSO_HOST_COOKIE_NAME : SSO_LEGACY_COOKIE_NAME);
+
   const parts = [
-    `${SSO_COOKIE_NAME}=${value}`,
+    `${cookieName}=${value}`,
     'Path=/',
     'HttpOnly',
     'SameSite=Lax',
@@ -400,21 +396,41 @@ function buildSsoCookieHeader(
   if (maxAgeSeconds === 0) {
     parts.push('Expires=Thu, 01 Jan 1970 00:00:00 GMT');
   }
-  if (requestUrl.protocol === 'https:' || originUrl?.protocol === 'https:') {
+  if (isHttps) {
     parts.push('Secure');
   }
-  const configuredDomain = env.SESSION_COOKIE_DOMAIN?.trim();
-  if (configuredDomain) {
-    const bareDomain = configuredDomain.replace(/^\./, '').toLowerCase();
-    const matchesRequestHost = hostnameMatchesDomain(requestUrl.hostname, bareDomain);
-    const matchesOriginHost = originUrl
-      ? hostnameMatchesDomain(originUrl.hostname, bareDomain)
-      : false;
-    if (matchesRequestHost || matchesOriginHost) {
-      parts.push(`Domain=${configuredDomain}`);
-    }
+  if (domainAttr) {
+    parts.push(`Domain=${domainAttr}`);
   }
   return parts.join('; ');
+}
+
+function appendClearSsoCookies(
+  headers: Headers,
+  request: Request,
+  requestUrl: URL,
+  env: Env,
+): void {
+  const primary = buildSsoCookieHeader(request, requestUrl, env, '', 0);
+  headers.append('Set-Cookie', primary);
+  if (!env.SESSION_COOKIE_DOMAIN?.trim() && readCookie(request, SSO_LEGACY_COOKIE_NAME)) {
+    headers.append(
+      'Set-Cookie',
+      buildSsoCookieHeader(request, requestUrl, env, '', 0, {
+        cookieName: SSO_LEGACY_COOKIE_NAME,
+        domainOverride: null,
+      }),
+    );
+    if (hostnameMatchesDomain(requestUrl.hostname, 'mlsascp.prof')) {
+      headers.append(
+        'Set-Cookie',
+        buildSsoCookieHeader(request, requestUrl, env, '', 0, {
+          cookieName: SSO_LEGACY_COOKIE_NAME,
+          domainOverride: '.mlsascp.prof',
+        }),
+      );
+    }
+  }
 }
 
 function filterUpstreamOAuthPayload(parsed: Record<string, unknown>): Record<string, unknown> {
@@ -464,7 +480,7 @@ export default {
       if (secrets.length === 0) {
         return jsonResponse({ access_token: null, sso_configured: false }, 200, corsHeaders);
       }
-      const cookieVal = readCookie(request, SSO_COOKIE_NAME);
+      const cookieVal = readSsoCookie(request);
       if (!cookieVal) {
         return jsonResponse({ access_token: null, sso_configured: true }, 200, corsHeaders);
       }
@@ -497,10 +513,13 @@ export default {
     }
 
     if (request.method === 'POST' && url.pathname === '/oauth/logout') {
+      if (!(await checkRelayRateLimit(request, env, 'logout'))) {
+        return jsonResponse({ error: 'rate_limited' }, 429, corsHeaders);
+      }
       const targets = new Map<string, { token: string; app: 'educator' | 'learner' }>();
 
       const secrets = parseSsoSecrets(env.SESSION_COOKIE_SECRET);
-      const cookieVal = readCookie(request, SSO_COOKIE_NAME);
+      const cookieVal = readSsoCookie(request);
       if (cookieVal && secrets.length > 0) {
         const cookiePayload = await decryptSsoPayload(cookieVal, secrets);
         if (cookiePayload?.accessToken) {
@@ -545,21 +564,23 @@ export default {
         }
       }
 
-      return jsonResponse(
-        { ok: true, revoked },
-        200,
-        corsHeaders,
-        {
-          'Set-Cookie': buildSsoCookieHeader(request, url, env, '', 0),
-        },
-      );
+      const logoutHeaders = new Headers({
+        'Content-Type': 'application/json',
+        'Cache-Control': 'no-store',
+        ...corsHeaders,
+      });
+      appendClearSsoCookies(logoutHeaders, request, url, env);
+      return new Response(JSON.stringify({ ok: true, revoked }), {
+        status: 200,
+        headers: logoutHeaders,
+      });
     }
 
     if (request.method !== 'POST' || url.pathname !== '/oauth/exchange') {
       return jsonResponse({ error: 'not_found' }, 404, corsHeaders);
     }
 
-    if (!(await checkExchangeRateLimit(request, env))) {
+    if (!(await checkRelayRateLimit(request, env, 'exchange'))) {
       return jsonResponse({ error: 'rate_limited' }, 429, corsHeaders);
     }
 
@@ -694,17 +715,17 @@ export default {
     }
 
     const filteredBody = filterUpstreamOAuthPayload(parsedUpstream);
-    const responseHeaders: Record<string, string> = {
+    const responseHeaders = new Headers({
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
       ...corsHeaders,
-    };
+    });
 
     const ssoSecrets = parseSsoSecrets(env.SESSION_COOKIE_SECRET);
     const primarySecret = ssoSecrets[0];
     if (upstream.ok && primarySecret && typeof filteredBody.access_token === 'string' && filteredBody.access_token.length > 0) {
       if (sharedDevice) {
-        responseHeaders['Set-Cookie'] = buildSsoCookieHeader(request, url, env, '', 0);
+        appendClearSsoCookies(responseHeaders, request, url, env);
       } else {
         const encrypted = await encryptSsoPayload(
           {
@@ -715,12 +736,15 @@ export default {
           },
           primarySecret,
         );
-        responseHeaders['Set-Cookie'] = buildSsoCookieHeader(
-          request,
-          url,
-          env,
-          encrypted,
-          SSO_COOKIE_MAX_AGE_SECONDS,
+        responseHeaders.append(
+          'Set-Cookie',
+          buildSsoCookieHeader(
+            request,
+            url,
+            env,
+            encrypted,
+            SSO_COOKIE_MAX_AGE_SECONDS,
+          ),
         );
       }
     }

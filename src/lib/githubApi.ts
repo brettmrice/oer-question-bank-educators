@@ -1,7 +1,11 @@
 import { getGitHubConfig } from '@/config/github';
 import type { QuestionOption, QuestionRecord } from '@/types/question';
 import { formatAscpBreadcrumb, formatDisciplineName } from '@/lib/utils';
-import { cloneQuizStructure, hasPoolBackedGroups } from '@/lib/quizStructure';
+import {
+  hasPoolBackedGroups,
+  normalizeQuizStructure,
+  pruneStructureIfFlat,
+} from '@/lib/quizStructure';
 import { sanitizeExternalHttpsUrl } from '@/lib/urlSafety';
 import { db } from './db';
 import { sanitizeCustomPoints, type PrebuiltSharePayload } from './prebuiltShare';
@@ -328,6 +332,13 @@ export async function fetchPrebuiltFromGist(gistId: string): Promise<PrebuiltSha
     throw new Error('Gist JSON is missing a non-empty "questionIds" array.');
   }
   const cleanCustomPoints = sanitizeCustomPoints(parsed.customPoints);
+  const cleanQuestionIds = parsed.questionIds
+    .filter((id): id is string => typeof id === 'string')
+    .slice(0, 1000);
+  const cleanStructure =
+    parsed.structure && typeof parsed.structure === 'object' && Array.isArray(parsed.structure.items)
+      ? pruneStructureIfFlat(normalizeQuizStructure(cleanQuestionIds, parsed.structure))
+      : undefined;
 
   return {
     title: typeof parsed.title === 'string' && parsed.title.trim() ? parsed.title.trim().slice(0, 200) : 'Shared Gist Quiz',
@@ -335,9 +346,9 @@ export async function fetchPrebuiltFromGist(gistId: string): Promise<PrebuiltSha
     author: typeof parsed.author === 'string' ? parsed.author.slice(0, 120) : undefined,
     institution: typeof parsed.institution === 'string' ? parsed.institution.slice(0, 120) : undefined,
     tags: Array.isArray(parsed.tags) ? parsed.tags.filter((t): t is string => typeof t === 'string').slice(0, 50) : [],
-    questionIds: parsed.questionIds.filter((id): id is string => typeof id === 'string').slice(0, 1000),
+    questionIds: cleanQuestionIds,
     ...(cleanCustomPoints ? { customPoints: cleanCustomPoints } : {}),
-    ...(parsed.structure ? { structure: cloneQuizStructure(parsed.structure) } : {}),
+    ...(cleanStructure ? { structure: cleanStructure } : {}),
     license: 'CC0-1.0',
   };
 }

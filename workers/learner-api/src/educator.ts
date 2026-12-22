@@ -1,5 +1,6 @@
 import type { AssignmentAnswerKeyMap, LearnerApiEnv, VerifiedGitHubUser } from './types';
 import {
+  checkRateLimit,
   generateInviteCode,
   isUniqueInviteCollision,
   json,
@@ -78,6 +79,13 @@ export async function handleEducatorRoute(
       403,
       corsHeaders,
     );
+  }
+
+  if (
+    request.method !== 'GET' &&
+    !(await checkRateLimit(env, request, 'educator-write', `u:${user.githubId}`, 60, 60_000))
+  ) {
+    return json({ error: 'rate_limited' }, 429, corsHeaders);
   }
 
   // GET /api/educator/courses
@@ -503,6 +511,10 @@ export async function handleEducatorRoute(
       ? (body.maxAttempts ?? null)
       : current.max_attempts;
     const nextFeedbackPolicy = body.feedbackPolicy ?? current.feedback_policy;
+
+    if (nextFeedbackPolicy === 'after_due_date' && !nextDueAt) {
+      return json({ error: 'due_at_required_for_policy' }, 400, corsHeaders);
+    }
 
     await env.DB.prepare(
       `UPDATE assignments

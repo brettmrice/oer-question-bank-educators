@@ -29,6 +29,7 @@ export interface LearnerApiEnv {
   EDUCATOR_AUTO_ALLOW_EDU?: string;
   EDUCATOR_REQUIRE_APPROVAL?: string;
   ALLOW_NON_INSTITUTIONAL_LEARNERS?: string;
+  REQUIRE_TIMED_ATTEMPT_START?: string;
   MIN_BENCHMARK_SAMPLE?: string;
   RATE_LIMITER?: RateLimiterBinding;
 }

@@ -294,6 +294,60 @@ export async function queryQuestions(
     orderBy: buildOrderByClause(queryFilters.sortBy),
   });
 
+  const pageSize = Math.max(1, Math.min(200, Math.floor(filters.pageSize)));
+  const page = Math.max(1, Math.floor(filters.page));
+  const offset = (page - 1) * pageSize;
+
+  // Fast SQL pagination path when the corpus has zero variant siblings (each row is its own group).
+  if ((manifest.questionsWithSiblings ?? 1) === 0) {
+    const source = formatParquetSource(parquetPaths);
+    const where = buildWhereClause(queryFilters);
+    const orderBy = buildOrderByClause(queryFilters.sortBy);
+    const countTable = await conn.query(`SELECT COUNT(*) AS cnt FROM ${source} ${where}`.trim());
+    const countRows = countTable.toArray();
+    const totalExact =
+      countRows.length > 0 ? Number((countRows[0].toJSON() as { cnt?: unknown }).cnt ?? 0) : 0;
+    if (totalExact === 0 || offset >= totalExact) {
+      return {
+        total: totalExact,
+        rawTotal: totalExact,
+        items: [],
+        questionRanges: {},
+        selectedVariantIdsByRep: {},
+        shardsQueried: targetShards.length,
+        elapsedMs: Math.round(performance.now() - start),
+      };
+    }
+    const pageTable = await conn.query(
+      `SELECT id, display_id, discipline_code, discipline_name, topic_code, topic_name,
+              taxonomic_code, ascp_subtopic, leaf_topic, ascp_path, guidelines_json,
+              subset_tags_json, bloom_level, difficulty, difficulty_rationale,
+              question_type, objective, question_text, options_json, hint,
+              similar_ids_json, source_files_json
+       FROM ${source} ${where} ${orderBy} LIMIT ${pageSize} OFFSET ${offset}`.trim(),
+    );
+    const items = pageTable
+      .toArray()
+      .map((r) => mapRowToQuestion(r.toJSON() as Record<string, unknown>));
+    const pageIdsFast = items.map((q) => q.id);
+    const questionRanges = buildQuestionRanges(
+      pageIdsFast,
+      pageIdsFast.map(() => 1),
+      offset + 1,
+    );
+    const selectedVariantIdsByRep: Record<string, string[]> = {};
+    for (const id of pageIdsFast) selectedVariantIdsByRep[id] = [];
+    return {
+      total: totalExact,
+      rawTotal: totalExact,
+      items,
+      questionRanges,
+      selectedVariantIdsByRep,
+      shardsQueried: targetShards.length,
+      elapsedMs: Math.round(performance.now() - start),
+    };
+  }
+
   let cachedIndex = getCachedVariantGroupIndex(cacheKey);
   if (!cachedIndex) {
     const indexSql = buildVariantIndexQuery(parquetPaths, queryFilters);
@@ -304,11 +358,9 @@ export async function queryQuestions(
     let groupedEntries: Array<{ item: number; count: number; variantIds: string[] }>;
     if (idCol && simCol && typeof indexTable.numRows === 'number') {
       const nRows = indexTable.numRows;
-      const rowIndices = Array.from<number>({ length: nRows });
       const ids = Array.from<string>({ length: nRows });
       const sims = Array.from<string[]>({ length: nRows });
       for (let i = 0; i < nRows; i += 1) {
-        rowIndices[i] = i;
         ids[i] = String(idCol.get(i) ?? '');
         const raw = simCol.get(i);
         sims[i] =
@@ -317,7 +369,7 @@ export async function queryQuestions(
             : safeParseJsonArray<string>(raw);
       }
       groupedEntries = groupVariantItemsWithCounts(
-        rowIndices,
+        ids.map((_id, idx) => idx),
         (idx) => ids[idx],
         (idx) => sims[idx],
       );
@@ -369,9 +421,6 @@ export async function queryQuestions(
     };
   }
 
-  const pageSize = Math.max(1, Math.min(200, Math.floor(filters.pageSize)));
-  const page = Math.max(1, Math.floor(filters.page));
-  const offset = (page - 1) * pageSize;
   const pageIds = representativeIds.slice(offset, offset + pageSize);
 
   if (pageIds.length === 0) {

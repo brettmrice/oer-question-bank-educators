@@ -36,6 +36,7 @@ import {
   type QuizContainerRef,
   type QuizStructure,
 } from '@/lib/quizStructure';
+import { sanitizeCustomPoints } from '@/lib/prebuiltShare';
 import { sanitizeExternalHttpsUrl, sanitizeGitHubUrl } from '@/lib/urlSafety';
 import type { MarkFilterTag, MarkQueryConstraint } from '@/types/question';
 
@@ -993,6 +994,55 @@ function sanitizeQuizRemixProvenance(
   };
 }
 
+function sanitizeImportedRemixedQuestion(
+  raw: RemixedQuestionRecord,
+): RemixedQuestionRecord | null {
+  if (!raw || typeof raw.id !== 'string' || !raw.id.trim()) return null;
+  if (!raw.question || typeof raw.question !== 'object') return null;
+  const q = raw.question;
+  if (typeof q.id !== 'string' || !q.id.trim()) return null;
+
+  const safeDifficulty =
+    typeof q.difficulty === 'number' && Number.isFinite(q.difficulty)
+      ? Math.min(10, Math.max(1, Math.round(q.difficulty)))
+      : 5;
+  const safeOptions = Array.isArray(q.options)
+    ? q.options
+        .filter((opt) => opt && typeof opt === 'object')
+        .map((opt) => ({
+          label: typeof opt.label === 'string' ? opt.label : '',
+          text: typeof opt.text === 'string' ? opt.text : '',
+          weight:
+            typeof opt.weight === 'number' && Number.isFinite(opt.weight)
+              ? Math.min(100, Math.max(0, opt.weight))
+              : 0,
+          feedback: typeof opt.feedback === 'string' ? opt.feedback : '',
+        }))
+    : [];
+  const str = (val: unknown, fallback = ''): string => (typeof val === 'string' ? val : fallback);
+  const safeIssueUrl = sanitizeGitHubUrl(raw.submittedIssueUrl);
+
+  return {
+    ...raw,
+    submittedIssueUrl: safeIssueUrl ?? undefined,
+    question: {
+      ...q,
+      displayId: str(q.displayId),
+      disciplineCode: str(q.disciplineCode),
+      disciplineName: str(q.disciplineName),
+      topicCode: str(q.topicCode),
+      topicName: str(q.topicName),
+      bloomLevel: str(q.bloomLevel),
+      ascpPath: str(q.ascpPath),
+      objective: str(q.objective),
+      questionText: str(q.questionText),
+      hint: str(q.hint),
+      difficulty: safeDifficulty,
+      options: safeOptions,
+    },
+  };
+}
+
 export async function importWorkspaceBackupJson(
   jsonText: string,
   mode: 'merge' | 'replace' = 'merge',
@@ -1059,7 +1109,7 @@ export async function importWorkspaceBackupJson(
           const recordToPut: QuizWorkspaceRecord = {
             ...withLocalSessionStamp(quiz),
             questionIds: flattenedIds,
-            customPoints: quiz.customPoints ?? {},
+            customPoints: sanitizeCustomPoints(quiz.customPoints) ?? {},
             ...(safeProv ? { remixedFrom: safeProv } : {}),
           };
           if (prunedStructure) {
@@ -1107,7 +1157,7 @@ export async function importWorkspaceBackupJson(
             ...withLocalSessionStamp(quiz),
             name: resolvedName,
             questionIds: flattenedIds,
-            customPoints: quiz.customPoints ?? {},
+            customPoints: sanitizeCustomPoints(quiz.customPoints) ?? {},
             ...(safeProv ? { remixedFrom: safeProv } : {}),
           };
           if (prunedStructure) {
@@ -1146,13 +1196,8 @@ export async function importWorkspaceBackupJson(
       }
 
       const remixesToPut = remixes
-        .filter((r) => Boolean(r?.id && r?.question?.id))
-        .map((r) => {
-          const safeIssueUrl = sanitizeGitHubUrl(r.submittedIssueUrl);
-          return safeIssueUrl
-            ? { ...r, submittedIssueUrl: safeIssueUrl }
-            : { ...r, submittedIssueUrl: undefined };
-        });
+        .map(sanitizeImportedRemixedQuestion)
+        .filter((r): r is RemixedQuestionRecord => r !== null);
       if (remixesToPut.length > 0) {
         await db.remixedQuestions.bulkPut(remixesToPut);
       }

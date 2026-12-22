@@ -1,7 +1,11 @@
 import LZString from 'lz-string';
 import { describe, expect, it } from 'vitest';
 import { getAssetUrl } from '@/config/dataSource';
-import { decompressLzEncodedBounded } from '@/lib/prebuiltShare';
+import {
+  decompressLzEncodedBounded,
+  parsePrebuiltLocationHash,
+} from '@/lib/prebuiltShare';
+import { cloneQuizStructure, type QuizStructure } from '@/lib/quizStructure';
 
 describe('prebuiltShare & dataSource security bounds', () => {
   it('round-trips valid LZ-encoded Unicode/JSON payloads and aborts oversized expansions', () => {
@@ -24,5 +28,21 @@ describe('prebuiltShare & dataSource security bounds', () => {
     expect(() => getAssetUrl('//evil.example.com/a.parquet')).toThrow(/Unsafe asset relative path/);
     expect(() => getAssetUrl('topics\\HE_01.parquet')).toThrow(/Unsafe asset relative path/);
     expect(getAssetUrl('topics/HE_01.parquet')).toContain('/topics/HE_01.parquet');
+  });
+
+  it('safely handles malformed structure.items in cloneQuizStructure and parsePrebuiltLocationHash', () => {
+    expect(cloneQuizStructure({ items: 'not-an-array' } as unknown as QuizStructure)).toBeUndefined();
+
+    const malformed = JSON.stringify({
+      title: 'Malformed Structure Quiz',
+      questionIds: ['q_1', 'q_2'],
+      structure: { items: 'bad' },
+      customPoints: { q_1: -5, q_2: 3 },
+    });
+    const encoded = LZString.compressToEncodedURIComponent(malformed);
+    const parsed = parsePrebuiltLocationHash(`#prebuilt=lz:${encoded}&mode=practice`);
+    expect(parsed?.payload?.title).toBe('Malformed Structure Quiz');
+    expect(parsed?.payload?.structure).toBeUndefined();
+    expect(parsed?.payload?.customPoints).toEqual({ q_2: 3 });
   });
 });

@@ -299,12 +299,31 @@ export function formatMarkdownToPlainText(text: string): string {
   return nodesToPlainText(parseInlineMarkdown(text));
 }
 
+export function escapeXml(value: string): string {
+  return stripXmlIllegalChars(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
 export function sanitizeCsvFormula(value: string | number | null | undefined): string {
   if (value === null || value === undefined) return '';
   if (typeof value === 'number') return String(value);
   const str = String(value);
   if (/^\s*[=+\-@|\t\r]/.test(str) || /[\r\n]\s*[=+\-@|]/.test(str)) {
     return `'${str}`;
+  }
+  return str;
+}
+
+export function escapeCsvCell(value: string | number | null | undefined): string {
+  const normalized =
+    typeof value === 'string' ? value.replace(/[\r\n]+/g, ' ').trim() : value;
+  const str = sanitizeCsvFormula(normalized);
+  if (/[",\n\r]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
   }
   return str;
 }

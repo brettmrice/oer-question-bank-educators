@@ -1,5 +1,5 @@
 import JSZip from 'jszip';
-import { formatMarkdownToHtml, stripXmlIllegalChars } from '@/lib/formattedText';
+import { escapeXml, formatMarkdownToHtml } from '@/lib/formattedText';
 import {
   hasQuizSectionsOrGroups,
   normalizeQuizStructure,
@@ -8,21 +8,17 @@ import {
 } from '@/lib/quizStructure';
 import type { QuestionRecord } from '@/types/question';
 
-function escapeXml(value: string): string {
-  return stripXmlIllegalChars(value)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&apos;');
-}
-
 function safeXmlId(raw: string): string {
   const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '_');
   return /^[a-zA-Z_]/.test(cleaned) ? cleaned : `id_${cleaned}`;
 }
 
+function toSafePoints(pts: unknown, fallback = 1): number {
+  return typeof pts === 'number' && Number.isFinite(pts) && pts > 0 && pts <= 1000 ? pts : fallback;
+}
+
 function buildQti12ItemXml(q: QuestionRecord, pts: number): string {
+  const safePts = toSafePoints(pts, 1);
   const itemId = safeXmlId(q.id);
   const correctOpt = q.options.find((o) => o.weight === 100) ?? q.options[0];
   const correctRespId = safeXmlId(`${q.id}_${correctOpt?.label ?? 'A'}`);
@@ -69,7 +65,7 @@ function buildQti12ItemXml(q: QuestionRecord, pts: number): string {
             </qtimetadatafield>
             <qtimetadatafield>
               <fieldlabel>points_possible</fieldlabel>
-              <fieldentry>${pts}</fieldentry>
+              <fieldentry>${safePts}</fieldentry>
             </qtimetadatafield>
           </qtimetadata>
         </itemmetadata>

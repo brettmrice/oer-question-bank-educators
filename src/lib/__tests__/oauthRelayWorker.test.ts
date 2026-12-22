@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import worker, { type Env } from '../../../workers/github-oauth-relay/worker';
+import worker, {
+  clearRelayRateLimitsForTests,
+  type Env,
+} from '../../../workers/github-oauth-relay/worker';
 
 const BASE_ENV: Env = {
   GITHUB_CLIENT_ID: 'client-id-123',
@@ -10,6 +13,7 @@ const BASE_ENV: Env = {
 describe('github-oauth-relay worker', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
+    clearRelayRateLimitsForTests();
   });
 
   it('allows originless GET /health checks while rejecting disallowed origins', async () => {
@@ -527,5 +531,121 @@ describe('github-oauth-relay worker', () => {
     );
     expect(res.status).toBe(413);
     expect(await res.json()).toEqual({ error: 'payload_too_large' });
+  });
+
+  it('defaults to host-only __Host-mls_oer_sso cookie on HTTPS when SESSION_COOKIE_DOMAIN is unset and clears legacy cookie on logout', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            access_token: 'gho_host_only',
+            scope: 'read:user user:email',
+            token_type: 'bearer',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json; charset=utf-8' } },
+        ),
+      ),
+    );
+    const hostOnlyEnv: Env = {
+      ...BASE_ENV,
+      ALLOWED_ORIGINS: 'https://educators.mlsascp.prof,https://learners.mlsascp.prof',
+      SESSION_COOKIE_SECRET: 'host-only-secret-key-32-bytes!!!',
+    };
+    const exRes = await worker.fetch(
+      new Request('https://auth.mlsascp.prof/oauth/exchange', {
+        method: 'POST',
+        headers: { Origin: 'https://educators.mlsascp.prof', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: 'host-only-code' }),
+      }),
+      hostOnlyEnv,
+    );
+    expect(exRes.status).toBe(200);
+    const setCookie = exRes.headers.get('Set-Cookie') ?? '';
+    expect(setCookie).toContain('__Host-mls_oer_sso=');
+    expect(setCookie).toContain('Secure');
+    expect(setCookie).toContain('Path=/');
+    expect(setCookie).not.toContain('Domain=');
+
+    const cookiePair = setCookie.split(';')[0];
+    const sessRes = await worker.fetch(
+      new Request('https://auth.mlsascp.prof/oauth/session', {
+        method: 'GET',
+        headers: { Origin: 'https://learners.mlsascp.prof', Cookie: cookiePair },
+      }),
+      hostOnlyEnv,
+    );
+    expect((await sessRes.json()).access_token).toBe('gho_host_only');
+
+    const logoutRes = await worker.fetch(
+      new Request('https://auth.mlsascp.prof/oauth/logout', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://educators.mlsascp.prof',
+          Cookie: `${cookiePair}; mls_oer_sso=old_legacy`,
+        },
+      }),
+      hostOnlyEnv,
+    );
+    expect(logoutRes.status).toBe(200);
+    const clearHeader = logoutRes.headers.get('Set-Cookie') ?? '';
+    expect(clearHeader).toContain('__Host-mls_oer_sso=');
+    expect(clearHeader).toContain('mls_oer_sso=');
+    expect(clearHeader).toContain('Max-Age=0');
+  });
+
+  it('strictly parses learner origins (rejects substring spoofs) and rate-limits POST /oauth/logout', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ access_token: 'gho_edu', scope: 'gist' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const spoofEnv: Env = {
+      ...BASE_ENV,
+      LEARNER_GITHUB_CLIENT_ID: 'learner-id',
+      LEARNER_GITHUB_CLIENT_SECRET: 'learner-secret',
+      ALLOWED_ORIGINS: 'https://evil-learners.mlsascp.prof.attacker.example',
+    };
+    await worker.fetch(
+      new Request('https://relay.example.com/oauth/exchange', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://evil-learners.mlsascp.prof.attacker.example',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ code: 'abc123' }),
+      }),
+      spoofEnv,
+    );
+    const sentBody = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body ?? '{}'));
+    expect(sentBody.client_id).toBe('client-id-123');
+
+    for (let i = 0; i < 30; i += 1) {
+      const okLogout = await worker.fetch(
+        new Request('https://relay.example.com/oauth/logout', {
+          method: 'POST',
+          headers: {
+            Origin: 'https://educators.mlsascp.prof',
+            'CF-Connecting-IP': '198.51.100.77',
+          },
+        }),
+        BASE_ENV,
+      );
+      expect(okLogout.status).toBe(200);
+    }
+    const limitedLogout = await worker.fetch(
+      new Request('https://relay.example.com/oauth/logout', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://educators.mlsascp.prof',
+          'CF-Connecting-IP': '198.51.100.77',
+        },
+      }),
+      BASE_ENV,
+    );
+    expect(limitedLogout.status).toBe(429);
+    await expect(limitedLogout.json()).resolves.toEqual({ error: 'rate_limited' });
   });
 });

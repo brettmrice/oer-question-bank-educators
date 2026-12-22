@@ -25,6 +25,16 @@ function escapeHtml(text: string): string {
     .replace(/'/g, '&#39;');
 }
 
+function toSafePoints(pts: unknown, fallback = 1): number {
+  return typeof pts === 'number' && Number.isFinite(pts) && pts > 0 && pts <= 1000 ? pts : fallback;
+}
+
+function toSafeDifficulty(difficulty: unknown, fallback = 5): number {
+  return typeof difficulty === 'number' && Number.isFinite(difficulty)
+    ? Math.min(10, Math.max(1, Math.round(difficulty)))
+    : fallback;
+}
+
 function resolvePrintableDelivery(
   questions: QuestionRecord[],
   customPoints: Record<string, number>,
@@ -40,7 +50,7 @@ function resolvePrintableDelivery(
       question: q,
       displayNumber: idx + 1,
       displayLabel: String(idx + 1),
-      points: customPoints[q.id] ?? 1,
+      points: toSafePoints(customPoints[q.id], 1),
     }));
     return {
       isStructured: false,
@@ -48,7 +58,7 @@ function resolvePrintableDelivery(
       mode,
       delivery: null,
       items,
-      totalPts: items.reduce((sum, i) => sum + i.points, 0),
+      totalPts: items.reduce((sum, i) => sum + toSafePoints(i.points, 1), 0),
     };
   }
 
@@ -71,7 +81,7 @@ function resolvePrintableDelivery(
     mode,
     delivery,
     items: delivery.questions,
-    totalPts: sampledForPoints.questions.reduce((sum, i) => sum + i.points, 0),
+    totalPts: sampledForPoints.questions.reduce((sum, i) => sum + toSafePoints(i.points, 1), 0),
   };
 }
 
@@ -174,7 +184,7 @@ export function buildPrintableHtml(
 
   const renderQuestionHtml = (item: SampledQuestionItem) => {
     const q = item.question;
-    const pts = item.points;
+    const pts = toSafePoints(item.points, 1);
     const opts = q.options
       .map(
         (o) =>
@@ -232,7 +242,7 @@ export function buildPrintableHtml(
               .join('');
             return `
               <div class="key-item">
-                <p><strong>${escapeHtml(item.displayLabel)}. Answer: ${escapeHtml(correct?.label ?? 'A')}</strong> — <code>${escapeHtml(q.displayId)}</code> (${escapeHtml(q.bloomLevel)}, Diff ${q.difficulty}/10)</p>
+                <p><strong>${escapeHtml(item.displayLabel)}. Answer: ${escapeHtml(correct?.label ?? 'A')}</strong> — <code>${escapeHtml(q.displayId)}</code> (${escapeHtml(q.bloomLevel)}, Diff ${toSafeDifficulty(q.difficulty)}/10)</p>
                 <p class="meta">${escapeHtml(formatAscpBreadcrumb(q.ascpPath))}</p>
                 ${q.objective ? `<p class="meta"><strong>Objective:</strong> ${escapeHtml(q.objective)}</p>` : ''}
                 <ul>${fbs}</ul>

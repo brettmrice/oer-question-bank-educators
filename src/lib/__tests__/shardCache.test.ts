@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   decompressGzipBounded,
   downloadAndCacheShard,
+  fetchWithProgress,
   getAutoUnlockCachedShardIds,
 } from '@/lib/shardCache';
 import type { DownloadedShardRecord } from '@/lib/db';
@@ -265,6 +266,24 @@ describe('downloadAndCacheShard', () => {
       void w.write(payload).then(() => w.close());
       const gz = await new Response(cs.readable).arrayBuffer();
       await expect(decompressGzipBounded(gz, 64)).rejects.toThrow(/limit|exceeded/i);
+    }
+
+    // Streamed network response exceeding expected byte ceiling must abort and throw
+    const oversizedStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(70_000));
+        controller.close();
+      },
+    });
+    const streamSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(oversizedStream, { status: 200 }));
+    try {
+      await expect(
+        fetchWithProgress('https://data-educators.mlsascp.prof/test.bin', 100, () => {}),
+      ).rejects.toThrow(/exceeded expected byte limit/i);
+    } finally {
+      streamSpy.mockRestore();
     }
   });
 });

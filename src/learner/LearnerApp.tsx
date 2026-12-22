@@ -8,6 +8,7 @@ import {
 } from '@/components/AssessmentDeliveryShell';
 import { LocalOnlyGitHubButton } from '@/components/LocalOnlyGitHubButton';
 import { Card } from '@/components/ui/primitives';
+import { useThemePreference } from '@/hooks/useThemePreference';
 import { AssessmentsHubView } from '@/learner/AssessmentsHubView';
 import {
   createInitialAssessmentsSessionState,
@@ -142,11 +143,10 @@ interface PreparingAssessmentState {
 }
 
 export function LearnerApp(): React.ReactElement {
-  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
-    if (typeof window === 'undefined') return 'light';
-    const saved = window.localStorage.getItem('oer_theme') ?? window.localStorage.getItem('mls_oer_theme');
-    if (saved === 'dark' || saved === 'light') return saved;
-    return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  const { theme, toggleTheme } = useThemePreference({
+    storageKey: 'oer_theme',
+    legacyStorageKey: 'mls_oer_theme',
+    preferSystemDark: true,
   });
   const [activeTab, setActiveTab] = useState<LearnerTab>('assessments');
   const [assessmentsSession, setAssessmentsSession] = useState<AssessmentsSessionState>(
@@ -193,20 +193,17 @@ export function LearnerApp(): React.ReactElement {
 
   const [initialInviteCode, setInitialInviteCode] = useState<string>(() => {
     if (typeof window === 'undefined') return '';
-    return (
-      new URLSearchParams(window.location.search).get('join')?.toUpperCase() ||
-      consumePendingJoinCode()
-    );
-  });
-
-  useEffect(() => {
-    document.documentElement.setAttribute('data-theme', theme);
-    try {
-      window.localStorage.setItem('oer_theme', theme);
-    } catch {
-      // ignore storage errors
+    const params = new URLSearchParams(window.location.search);
+    const joinParam = params.get('join')?.trim().toUpperCase() || '';
+    if (joinParam) {
+      params.delete('join');
+      const nextSearch = params.toString();
+      const cleanUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+      window.history.replaceState({}, '', cleanUrl);
+      return joinParam;
     }
-  }, [theme]);
+    return consumePendingJoinCode();
+  });
 
   const canAccessEducators = useMemo(() => isInstitutionalLearnerSession(githubSession), [githubSession]);
 
@@ -874,25 +871,51 @@ export function LearnerApp(): React.ReactElement {
     });
   };
 
+  const findAssignmentById = useCallback(
+    (assignmentId?: string | null): RemoteAssignment | null => {
+      if (!assignmentId) return null;
+      for (const enr of enrollments) {
+        const found = enr.assignments.find((a) => a.id === assignmentId);
+        if (found) return found;
+      }
+      return null;
+    },
+    [enrollments],
+  );
+
   const handleResumeFixedAttempt = async (attempt: LearnerAttemptRecord) => {
     const ids = attempt.items.map((i) => i.questionId).filter(Boolean);
     if (ids.length === 0) {
       showNotice('No saved questions were found for this attempt.', 'error');
       return;
     }
+    const linkedAssignment = findAssignmentById(attempt.assignmentId);
+    const overrides = (linkedAssignment?.payload?.questionOverrides ?? undefined) as
+      | Record<string, QuestionRecord>
+      | undefined;
     await runWithPreparingScreen({
       action: 'resuming',
       title: attempt.title,
       retry: () => void handleResumeFixedAttempt(attempt),
       task: async (setProgress) => {
         setProgress(35);
-        const loaded = await loadQuestionsWithBenchmarks(ids);
+        const loaded = await loadQuestionsWithBenchmarks(ids, overrides);
         const byId = new Map(loaded.map((q) => [q.id, q]));
-        const orderedQuestions = ids
+        let orderedQuestions = ids
           .map((id) => byId.get(id))
           .filter((q): q is QuestionRecord => Boolean(q));
         if (orderedQuestions.length === 0) {
           throw new Error('Could not load questions for this saved attempt.');
+        }
+        if (
+          attempt.sourceType === 'assigned' &&
+          !canRevealAttemptFeedback(attempt.feedbackPolicy, attempt.dueAt)
+        ) {
+          orderedQuestions = orderedQuestions.map((q) => ({
+            ...q,
+            hint: '',
+            options: q.options.map((opt) => ({ ...opt, weight: 0, feedback: '' })),
+          }));
         }
         setProgress(85);
         return {
@@ -942,13 +965,17 @@ export function LearnerApp(): React.ReactElement {
       showNotice('No saved questions were found for this attempt.', 'error');
       return;
     }
+    const linkedAssignment = findAssignmentById(attempt.assignmentId);
+    const overrides = (linkedAssignment?.payload?.questionOverrides ?? undefined) as
+      | Record<string, QuestionRecord>
+      | undefined;
     await runWithPreparingScreen({
       action: 'reviewing',
       title: attempt.title,
       retry: () => void handleReviewAttempt(attempt),
       task: async (setProgress) => {
         setProgress(35);
-        const loaded = await loadQuestionsWithBenchmarks(ids);
+        const loaded = await loadQuestionsWithBenchmarks(ids, overrides);
         const byId = new Map(loaded.map((q) => [q.id, q]));
         const orderedQuestions = ids
           .map((id) => byId.get(id))
@@ -1030,7 +1057,7 @@ export function LearnerApp(): React.ReactElement {
         localAttemptCount={attempts.length}
         localBookmarkCount={bookmarkedIds.size}
         theme={theme}
-        onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+        onToggleTheme={toggleTheme}
         githubSession={githubSession}
         githubAuthBusy={githubAuthBusy}
         onGitHubLogin={(options) => {
@@ -1383,8 +1410,10 @@ export function LearnerApp(): React.ReactElement {
               githubSession && isLearnerApiConfigured()
                 ? async () => {
                     try {
+                      await db.learnerSyncQueue.clear();
                       await deleteLearnerAccount(githubSession.accessToken);
                       await signOutGitHub({ clearUserCache: true });
+                      await db.learnerSyncQueue.clear();
                       setGithubSession(null);
                       setEnrollments([]);
                       setSyncStatusLabel(null);

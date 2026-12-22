@@ -17,6 +17,7 @@ npx wrangler d1 create oer-learner-db
 npx wrangler d1 execute oer-learner-db --remote --file=migrations/0001_init.sql
 npx wrangler d1 execute oer-learner-db --remote --file=migrations/0002_indexes.sql
 npx wrangler d1 execute oer-learner-db --remote --file=migrations/0003_security_hardening.sql
+npx wrangler d1 execute oer-learner-db --remote --file=migrations/0004_security_and_benchmark_dedup.sql
 npx wrangler deploy
 ```
 

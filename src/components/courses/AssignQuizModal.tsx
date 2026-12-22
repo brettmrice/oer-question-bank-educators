@@ -231,6 +231,9 @@ export function AssignQuizModal({
                   <option value="after_due_date">After due date</option>
                   <option value="score_only">Score only (hide key)</option>
                 </select>
+                <p className="text-[11px] leading-snug text-[var(--text-muted)]">
+                  Custom/remixed questions are redacted server-side per policy; public CC0 OER bank items remain publicly accessible. Use &ldquo;After due date&rdquo; or &ldquo;Score only&rdquo; for multi-attempt exams.
+                </p>
               </div>
               <div className="space-y-1">
                 <label className="text-xs font-semibold text-[var(--text-primary)]">Time Limit (min, optional)</label>

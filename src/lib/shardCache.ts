@@ -1,10 +1,20 @@
 import { getAssetUrl } from '@/config/dataSource';
 import { localDb, type DownloadedShardRecord } from '@/lib/db';
+import { verifySha256Strict } from '@/lib/integrity';
 import { resetManifestCaches, VOCAB_CACHE_NAME } from '@/lib/manifest';
 import type { ManifestData, ShardManifest } from '@/types/question';
 
+export { verifySha256Strict };
+
 export const SHARD_CACHE_NAME = 'mls-oer-semantic-shards-v1';
 export const PARQUET_SHARD_CACHE_NAME = 'mls-oer-parquet-shards-v1';
+const MAX_ASSET_STREAM_BYTES = 64 * 1024 * 1024;
+
+function resolveMaxStreamBytes(expectedBytes: number): number {
+  return expectedBytes > 0
+    ? Math.max(expectedBytes * 2, expectedBytes + 65_536)
+    : MAX_ASSET_STREAM_BYTES;
+}
 
 export type ShardCacheStatus = 'cached' | 'update_available' | 'not_downloaded';
 
@@ -20,26 +30,6 @@ export function getShardCacheStatus(
     return 'cached';
   }
   return 'update_available';
-}
-
-export async function verifySha256Strict(
-  buffer: ArrayBuffer,
-  expectedHex: string | undefined,
-  label: string,
-): Promise<void> {
-  if (!expectedHex || !/^[a-f0-9]{64}$/i.test(expectedHex)) {
-    throw new Error(`Integrity check failed: missing or invalid SHA-256 digest for ${label}.`);
-  }
-  if (typeof crypto === 'undefined' || !crypto.subtle) {
-    throw new Error(`Integrity check failed: Web Crypto SHA-256 is unavailable for ${label}.`);
-  }
-  const digest = await crypto.subtle.digest('SHA-256', buffer);
-  const actualHex = Array.from(new Uint8Array(digest))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
-  if (actualHex.toLowerCase() !== expectedHex.toLowerCase()) {
-    throw new Error(`Integrity check failed: SHA-256 mismatch for ${label}.`);
-  }
 }
 
 export async function decompressGzipBounded(
@@ -98,9 +88,16 @@ export async function fetchWithProgress(
 
   const headerLength = Number(response.headers.get('content-length') || 0);
   const totalBytes = headerLength > 0 ? headerLength : expectedBytes;
+  const maxAllowedBytes = resolveMaxStreamBytes(expectedBytes);
+  if (headerLength > maxAllowedBytes) {
+    throw new Error(`Response for ${url} exceeded expected byte limit (${maxAllowedBytes} bytes).`);
+  }
 
   if (!response.body) {
     const buffer = await response.arrayBuffer();
+    if (buffer.byteLength > maxAllowedBytes) {
+      throw new Error(`Response for ${url} exceeded expected byte limit (${maxAllowedBytes} bytes).`);
+    }
     onProgress(buffer.byteLength, totalBytes || buffer.byteLength);
     return buffer;
   }
@@ -113,8 +110,12 @@ export async function fetchWithProgress(
     const { done, value } = await reader.read();
     if (done) break;
     if (value) {
-      chunks.push(value);
       loadedBytes += value.byteLength;
+      if (loadedBytes > maxAllowedBytes) {
+        await reader.cancel('Response payload exceeded expected byte limit.');
+        throw new Error(`Response for ${url} exceeded expected byte limit (${maxAllowedBytes} bytes).`);
+      }
+      chunks.push(value);
       onProgress(loadedBytes, totalBytes || loadedBytes);
     }
   }
@@ -358,23 +359,26 @@ export async function loadOrFetchParquetShard(shard: ShardManifest): Promise<Uin
     }
   }
 
-  let response = await fetch(getAssetUrl(shard.parquet.path));
-  if (!response.ok) {
-    throw new Error(
-      `HTTP ${response.status} ${response.statusText} fetching ${shard.parquet.path}`,
-    );
-  }
-  let buffer = await response.arrayBuffer();
+  const url = getAssetUrl(shard.parquet.path);
+  let buffer = await fetchWithProgress(url, shard.parquet.bytes, () => undefined);
   try {
     await verifySha256Strict(buffer, shard.parquet.sha256, shard.parquet.path);
   } catch {
-    response = await fetch(getAssetUrl(shard.parquet.path), { cache: 'reload' });
+    const response = await fetch(url, { cache: 'reload' });
     if (!response.ok) {
       throw new Error(
         `HTTP ${response.status} ${response.statusText} re-fetching ${shard.parquet.path}`,
       );
     }
+    const maxAllowed = resolveMaxStreamBytes(shard.parquet.bytes);
+    const cl = Number(response.headers.get('content-length') || 0);
+    if (cl > maxAllowed) {
+      throw new Error(`Response for ${url} exceeded expected byte limit (${maxAllowed} bytes).`);
+    }
     buffer = await response.arrayBuffer();
+    if (buffer.byteLength > maxAllowed) {
+      throw new Error(`Response for ${url} exceeded expected byte limit (${maxAllowed} bytes).`);
+    }
     // Fail closed if the reloaded shard still fails SHA-256 verification.
     await verifySha256Strict(buffer, shard.parquet.sha256, shard.parquet.path);
   }

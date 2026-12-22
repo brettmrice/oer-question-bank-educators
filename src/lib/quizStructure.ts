@@ -466,7 +466,9 @@ export function pruneStructureIfFlat(structure: QuizStructure): QuizStructure | 
 }
 
 export function cloneQuizStructure(structure?: QuizStructure | null): QuizStructure | undefined {
-  if (!structure) return undefined;
+  if (!structure || typeof structure !== 'object' || !Array.isArray(structure.items)) {
+    return undefined;
+  }
   return {
     items: structure.items.map((item) => {
       if (item.type === 'question') {
