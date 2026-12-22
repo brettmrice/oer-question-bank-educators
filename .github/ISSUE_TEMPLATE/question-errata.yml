@@ -1,0 +1,19 @@
+name: Question Errata / Correction
+description: Report a factual, key, rationale, or metadata correction tied to an immutable question UID.
+title: "[Errata] "
+labels: ["question-errata"]
+body:
+  - type: input
+    id: uid
+    attributes:
+      label: Immutable Question UID
+      placeholder: q_000000000000
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Proposed Correction & Clinical Rationale
+      placeholder: Describe the issue, proposed fix, and supporting reference.
+    validations:
+      required: true

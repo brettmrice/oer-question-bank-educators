@@ -4,7 +4,9 @@ A free, open-access Open Educational Resource (OER) question bank and quiz-build
 
 ## Use It Right Now (No Installation Needed)
 
-**Live web app:** [https://educators.mlsascp.prof](https://educators.mlsascp.prof)
+**Live web apps:**
+- **Educator App:** [https://educators.mlsascp.prof](https://educators.mlsascp.prof)
+- **Learner Practice & Course Portal:** [https://learners.mlsascp.prof](https://learners.mlsascp.prof)
 
 You do **not** need to install any software, know how to code, or create an account to use the question bank:
 
@@ -23,6 +25,7 @@ You do **not** need to install any software, know how to code, or create an acco
   - **Microsoft Word (`.docx`)**
   - **Printable exams and answer keys**
 - **Pre-Built Quizzes, Student Self-Practice & Adaptive Exams:** Share read-only self-practice links with students, remix curated pre-built quizzes into your own workspace, or run adaptive exam simulations with score reports
+- **Linked Courses, Assignments & Anonymous Benchmarks:** Educators with verified institutional emails (`*.edu` or NAACLS-affiliated domains) can create courses with invite codes, assign quizzes to learners, export **D2L Brightspace** and **Canvas** gradebook CSVs, and view de-identified anonymous peer benchmarks (minimum sample threshold `n ≥ 10`)
 - **Optional Community Collaboration:** Suggest corrections (errata), join question discussions, or submit pre-built quizzes for other laboratory science educators via GitHub
 
 ## Run Your Own Copy (No Coding Experience Required)
@@ -81,7 +84,7 @@ GitHub will build and publish your copy for free using the public question bank 
 
 ## For Developers & Technical Contributors
 
-Under the hood, this is a zero-cost, 100% static application combining a React 19 + TypeScript + Vite single-page app (`src/`), client-side DuckDB-WASM querying over ZSTD-compressed Parquet shards and `int8` quantized embeddings, a Python ETL pipeline (`pipeline/`), a local HTTP `206 Partial Content` testing harness (`local.py`), and an optional stateless Cloudflare Worker for GitHub OAuth (`workers/github-oauth-relay/`)
+Under the hood, this is a zero-cost, static-first application combining a dual-mode React 19 + TypeScript + Vite single-page app (`src/` for educators and `src/learner/` built via `--mode learner`), client-side DuckDB-WASM querying over ZSTD-compressed Parquet shards cached in the browser Cache API with SHA-256 verification, gzipped `int8` quantized embeddings (`vectors/*.vec.bin.gz`), a Python ETL pipeline (`pipeline/`), a local HTTP `206 Partial Content` testing harness (`local.py`), and two optional Cloudflare Workers: a stateless GitHub OAuth relay (`workers/github-oauth-relay/`) and an optional D1-backed Learner API (`workers/learner-api/`)
 
 For the architecture diagram, data pipeline, local ETL harness, testing commands, environment variables, optional GitHub/Giscus setup, and CI/CD workflows, see the **[Developer & Architecture Guide](docs/DEVELOPER.md)**
 

@@ -1,0 +1,25 @@
+name: Pre-Built Quiz Submission
+description: Submit a CC0 1.0 community Pre-Built Quiz JSON payload for automated validation.
+title: "[Pre-Built Quiz] "
+labels: ["prebuilt-quiz"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Paste the JSON payload exported from **Submit to Community Catalog** inside a fenced ```` ```json { ... } ``` ```` block. Automated CI validates all question UIDs and CC0 1.0 licensing.
+  - type: textarea
+    id: payload
+    attributes:
+      label: Quiz JSON Payload
+      description: Must include `title`, `license: "CC0-1.0"`, and either non-empty `questionIds` or pool-backed `structure`.
+      placeholder: |
+        ```json
+        {
+          "title": "Example Quiz",
+          "description": "Topic review",
+          "questionIds": ["q_000000000000"],
+          "license": "CC0-1.0"
+        }
+        ```
+    validations:
+      required: true

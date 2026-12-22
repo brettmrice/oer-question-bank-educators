@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       topics:
-        description: "Optional comma-separated topic subset (leave blank for full 31-topic build)"
+        description: "Optional comma-separated topic subset (leave blank for full 48-topic / 51-shard build)"
         required: false
         default: ""
       source_dir:
@@ -40,7 +40,7 @@ jobs:
 
       - name: Install Python ETL dependencies
         run: |
-          uv pip install --system --extra-index-url https://download.pytorch.org/whl/cpu pyarrow sentence-transformers torch numpy tqdm pydantic pytest
+          uv pip install --system --extra-index-url https://download.pytorch.org/whl/cpu -e "./pipeline[dev]"
 
       - name: Run ETL unit tests
         env:
@@ -67,14 +67,17 @@ jobs:
           fi
           "${CMD[@]}"
           python local.py --data-dir ./dist_data --skip-etl --check
+          touch ./dist_data/.nojekyll
+          rm -f ./dist_data/parse_warnings.json
+          echo "${{ vars.DATA_CNAME || 'data-educators.mlsascp.prof' }}" > ./dist_data/CNAME
           echo "built=true" >> "$GITHUB_OUTPUT"
 
       - name: Deploy Data Shards to Orphan gh-pages Branch (Zero History Bloat)
-        if: steps.etl.outputs.built == 'true' && (vars.DATA_REPO_SLUG != '' || github.event_name == 'workflow_dispatch')
+        if: steps.etl.outputs.built == 'true' && vars.DATA_REPO_SLUG != ''
         uses: peaceiris/actions-gh-pages@v4
         with:
           personal_token: ${{ secrets.DATA_REPO_DEPLOY_TOKEN || secrets.GITHUB_TOKEN }}
-          external_repository: ${{ vars.DATA_REPO_SLUG || github.repository }}
+          external_repository: ${{ vars.DATA_REPO_SLUG }}
           publish_branch: gh-pages
           publish_dir: ./dist_data
           force_orphan: true

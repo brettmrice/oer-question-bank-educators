@@ -6,10 +6,22 @@ on:
       - main
     paths-ignore:
       - "pipeline/**"
-      - "workers/**"
       - "local.py"
       - ".github/workflows/publish-data.yml"
       - ".github/workflows/validate-prebuilt.yml"
+      - ".github/workflows/deploy-learners.yml"
+      - "docs/**"
+      - "README.md"
+  pull_request:
+    branches:
+      - main
+    paths-ignore:
+      - "pipeline/**"
+      - "local.py"
+      - ".github/workflows/publish-data.yml"
+      - ".github/workflows/validate-prebuilt.yml"
+      - ".github/workflows/deploy-learners.yml"
+      - "docs/**"
       - "README.md"
   workflow_dispatch:
 
@@ -32,7 +44,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v6
         with:
-          node-version: "20"
+          node-version: "22"
           cache: "npm"
 
       - name: Install dependencies
@@ -48,10 +60,11 @@ jobs:
           VITE_GITHUB_CLIENT_ID: ${{ vars.VITE_GITHUB_CLIENT_ID || '' }}
           VITE_OAUTH_RELAY_URL: ${{ vars.VITE_OAUTH_RELAY_URL || '' }}
           VITE_LEARNER_API_URL: ${{ vars.VITE_LEARNER_API_URL || '' }}
+          VITE_LEARNER_APP_URL: ${{ vars.VITE_LEARNER_APP_URL || 'https://learners.mlsascp.prof' }}
+          VITE_EDUCATOR_EMAIL_ALLOWLIST: ${{ vars.VITE_EDUCATOR_EMAIL_ALLOWLIST || '' }}
           VITE_GISCUS_REPO_ID: ${{ vars.VITE_GISCUS_REPO_ID || '' }}
           VITE_GISCUS_CATEGORY: ${{ vars.VITE_GISCUS_CATEGORY || 'Question Discussions' }}
           VITE_GISCUS_CATEGORY_ID: ${{ vars.VITE_GISCUS_CATEGORY_ID || '' }}
-          VITE_LEARNER_API_URL: ${{ vars.VITE_LEARNER_API_URL || '' }}
         run: npm run build
 
       - name: Setup GitHub Pages
@@ -63,6 +76,7 @@ jobs:
           path: dist
 
   deploy:
+    if: github.event_name != 'pull_request'
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

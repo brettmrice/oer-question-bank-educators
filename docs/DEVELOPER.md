@@ -15,22 +15,23 @@ flowchart LR
     end
 
     subgraph CDN["Static Data Host (data-educators.mlsascp.prof)"]
-        PARQUET["topics/*.parquet\n(ZSTD compressed)"]
-        VEC["vectors/*.vec.bin\n(int8 quantized)"]
-        META["manifest.json\nprebuilt_quizzes.json\nquestion_index.json\ntopic_centroids.bin"]
+        PARQUET["topics/*.parquet\n(48 topics / 51 shards, ZSTD)"]
+        VEC["vectors/*.vec.bin(.gz)\n(int8 quantized)"]
+        META["manifest.json\nprebuilt_quizzes.json\nquestion_index.json\nvocabulary.json\ntopic_centroids.bin"]
     end
 
-    subgraph SPA["Static Browser SPA (src/)"]
-        DUCK["DuckDB-WASM\n(HTTP 206 Range queries)"]
+    subgraph SPA["Dual-Mode Static Browser SPA (src/ & src/learner/)"]
+        DUCK["DuckDB-WASM\n(Cache API + registerFileBuffer,\nHTTP 206 Range fallback)"]
         SEM["Semantic Web Worker\n(@huggingface/transformers)\n+ Hybrid BM25/Vector Ranker"]
         DEXIE["Dexie.js (IndexedDB)\nGuest & Signed-In Workspaces"]
-        EXPORT["Client-Side Exporters\nD2L, QTI, Aiken, DOCX, Printable"]
-        ADAPT["Adaptive Exam Engine\n& Student Self-Practice"]
+        EXPORT["Client-Side Exporters\nD2L, QTI, Aiken, DOCX, Printable\n+ D2L/Canvas Gradebooks"]
+        ADAPT["Adaptive Exam Engine\n& Learner Course Portal"]
     end
 
-    subgraph GH["Optional GitHub Collaboration"]
-        RELAY["Cloudflare Worker\nOAuth Token Relay"]
-        ISSUES["GitHub Issues\n(Errata & Pre-Built Quizzes)"]
+    subgraph GH["Optional GitHub & Cloudflare Services"]
+        RELAY["Cloudflare Worker\nOAuth Token Relay\n(Educator + Learner)"]
+        LAPI["Cloudflare Worker + D1\nLearner API\n(Sync, Courses, Benchmarks)"]
+        ISSUES["GitHub Issues\n(Errata, Variants & Pre-Built Quizzes)"]
         GISCUS["Giscus Discussions\n(Mapped by Question UID)"]
     end
 
@@ -38,7 +39,7 @@ flowchart LR
     SHARDS --> VEC
     SHARDS --> META
 
-    PARQUET -->|"HTTP 206 + CORS"| DUCK
+    PARQUET -->|"Cache API + SHA-256 / HTTP 206"| DUCK
     META --> DUCK
     VEC --> SEM
     DUCK --> DEXIE
@@ -47,16 +48,17 @@ flowchart LR
     DUCK --> ADAPT
 
     SPA <-->|"POST /oauth/exchange"| RELAY
+    SPA <-->|"REST API"| LAPI
     SPA --> ISSUES
     SPA <--> GISCUS
 ```
 
 ### Key Architectural Principles
 
-- **Static & Zero-Backend:** All question querying, filtering, vector ranking, adaptive exam logic, quiz building, and file exports run directly in the browser
-- **Content-Addressed Identity:** The ETL pipeline parses guideline mappings (`*_guideline_mapping.md`) and Markdown assessment pools, deduplicating strictly by normalized stem + sorted options into immutable UIDs (`q_<12-char sha256>`)
-- **Partial Content Sharding:** ZSTD-compressed Parquet shards (`topics/*.parquet`) are queried on demand via DuckDB-WASM over HTTP `206 Partial Content` byte-range requests with CORS
-- **Consent-Gated Hybrid Search:** Semantic embeddings (`BAAI/bge-small-en-v1.5`) are precomputed offline, quantized to `int8` (`vectors/*.vec.bin`), accompanied by `topic_centroids.bin` and top-5 nearest neighbors (`similar_ids`). In the browser, semantic search runs in a dedicated Web Worker (`src/workers/semantic.worker.ts`) using `@huggingface/transformers`, fused with BM25 keyword scoring (`src/lib/hybridRanker.ts`)
+- **Dual-Mode Static SPA:** Builds two targets from one codebase—the Educator App (`https://educators.mlsascp.prof`) and the Learner Practice & Course Portal (`https://learners.mlsascp.prof`, built with `--mode learner`). All question querying, filtering, vector ranking, adaptive exam logic, quiz building, and file exports run directly in the browser
+- **Content-Addressed Identity:** The ETL pipeline parses guideline mappings (`*_guideline_mapping.md`) and Markdown assessment pools across 12 disciplines (48 topics / 51 shards), deduplicating strictly by normalized stem + sorted options into immutable UIDs (`q_<12-char sha256>`)
+- **Cached Partial Content Sharding:** ZSTD-compressed Parquet shards (`topics/*.parquet`) are fetched and stored in the browser Cache API with SHA-256 verification and loaded into DuckDB-WASM via `registerFileBuffer` (with HTTP `206 Partial Content` Range query support)
+- **Consent-Gated Hybrid Search:** Semantic embeddings (`BAAI/bge-small-en-v1.5`) are precomputed offline, quantized to `int8` (`vectors/*.vec.bin` and gzipped `vectors/*.vec.bin.gz`), accompanied by `topic_centroids.bin`, `vocabulary.json`, `question_index.json`, and top-5 nearest neighbors (`similar_ids`). In the browser, semantic search runs in a dedicated Web Worker (`src/workers/semantic.worker.ts`) using `@huggingface/transformers`, fused with BM25 keyword scoring (`src/lib/hybridRanker.ts`)
 - **Workspace Isolation:** Dexie.js (`src/lib/db.ts`) isolates local guest work from signed-in GitHub workspaces in IndexedDB. `LocalImportModal` (`src/lib/localImport.ts`) lets users selectively import their local guest data (quizzes, bookmarks, remixes, search history, and adaptive attempts) after signing in
 - **Client-Side Exports:** Generated entirely in the browser using `docx`, `jszip`, and dedicated formatters under `src/lib/exporters/` (D2L CSV and course package, QTI, Aiken, Word `.docx`, and printable exams/answer keys)
 
@@ -64,16 +66,18 @@ flowchart LR
 
 | Path | Responsibility |
 | --- | --- |
-| `src/` | React 19, TypeScript, Vite 6, Tailwind CSS v4 SPA |
-| `src/components/` | UI views, filter sidebar, quiz builder, adaptive exam, student practice, modals, and Giscus comments |
-| `src/config/` | Runtime configuration helpers (`dataSource.ts`, `github.ts`) |
-| `src/lib/` | DuckDB-WASM client, Dexie.js DB, hybrid search ranker, adaptive engine, quiz analytics, GitHub auth/API, local guest-to-account import |
-| `src/lib/exporters/` | Client-side generators: `exportAiken.ts`, `exportD2L.ts`, `exportD2LPackage.ts`, `exportDocx.ts`, `exportPrintable.ts`, `exportQTI.ts` |
+| `src/` | React 19, TypeScript, Vite 6, Tailwind CSS v4 Educator SPA |
+| `src/learner/` | Learner Practice & Course Portal views (`--mode learner`) |
+| `src/components/` | UI views, filter sidebar, quiz builder, adaptive exam, student practice, courses dashboard, modals, and Giscus comments |
+| `src/config/` | Runtime configuration helpers (`appMode.ts`, `dataSource.ts`, `github.ts`, `allowedEducatorDomains.ts` with unified `*.edu` + 466 NAACLS domains) |
+| `src/lib/` | DuckDB-WASM client, Dexie.js DB, hybrid search ranker, adaptive engine, quiz analytics, GitHub auth/API, Learner API client, local guest-to-account import |
+| `src/lib/exporters/` | Client-side generators: `exportAiken.ts`, `exportD2L.ts`, `exportD2LPackage.ts`, `exportDocx.ts`, `exportPrintable.ts`, `exportQTI.ts`, `gradebookExporters.ts` |
 | `src/workers/semantic.worker.ts` | Web Worker for client-side embedding inference and cosine similarity search |
 | `pipeline/` | Offline Python 3.11+ ETL (`parse_mappings.py`, `parse_md.py`, `build_shards.py`, `validate_prebuilt.py`) and `pytest` suite |
 | `local.py` | Local ETL runner, HTTP `206 Partial Content` + CORS static server (with optional `--throttle-mbps`), and Vite dev launcher |
-| `workers/github-oauth-relay/` | Optional stateless Cloudflare Worker (`$0/month` free tier) for exchanging GitHub OAuth authorization codes |
-| `.github/workflows/` | GitHub Actions for SPA deployment, manual data shard publishing, and pre-built quiz Issue validation |
+| `workers/github-oauth-relay/` | Optional stateless Cloudflare Worker (`$0/month` free tier) for exchanging GitHub OAuth authorization codes (Educator & Learner apps) |
+| `workers/learner-api/` | Optional Cloudflare Worker + D1 (SQLite) backend for cross-device learner sync, courses, assignments, roster/gradebooks, and anonymous benchmarks |
+| `.github/workflows/` | GitHub Actions for Educator & Learner SPA deployments, manual data shard publishing, and pre-built quiz Issue validation |
 | `public/` | Static favicon assets |
 
 ## Local Development
@@ -95,14 +99,17 @@ VITE_DATA_BASE_URL=https://data-educators.mlsascp.prof
 Common scripts from `package.json`:
 
 ```bash
-npm run dev      # Start Vite dev server at http://localhost:5173
-npm run build    # Type-check (tsc -b) and build production bundle to dist/
-npm run preview  # Serve dist/ locally for verification
+npm run dev            # Start Educator Vite dev server at http://localhost:5173
+npm run build          # Type-check (tsc -b) and build Educator production bundle to dist/
+npm run preview        # Serve Educator dist/ locally for verification
+npm run dev:learner    # Start Learner Vite dev server (--mode learner)
+npm run build:learner  # Build Learner production bundle (--mode learner)
+npm run preview:learner # Serve Learner dist/ locally for verification
 ```
 
 ### Full ETL & Local Data Harness (`local.py`)
 
-The Python ETL pipeline lives in `pipeline/` and declares its dependencies in `pipeline/pyproject.toml` (`pyarrow`, `sentence-transformers`, `numpy`, `tqdm`, `pydantic`, plus `pytest` under the `dev` extra). Python `>=3.11` is required
+The Python ETL pipeline lives in `pipeline/` and declares its dependencies in `pipeline/pyproject.toml` (`torch`, `pyarrow`, `sentence-transformers`, `numpy`, `pydantic`, plus `pytest` under the `dev` extra). Python `>=3.11` is required
 
 #### Setting up the Python environment
 
@@ -123,7 +130,7 @@ pipeline/.venv/Scripts/python.exe -m pip install -e "pipeline[dev]"   # Windows
 # pipeline/.venv/bin/python -m pip install -e "pipeline[dev]"         # macOS / Linux
 ```
 
-> **Note on source corpus:** The curated Markdown question pools and guideline mappings are stored outside this repository. Pass `--input-dir <path>` to `local.py` (or `pipeline.build_shards`) when building shards on a machine other than the default author workspace path in `local.py`
+> **Note on source corpus:** The curated Markdown question pools and guideline mappings are stored outside this repository. Set `MLS_OER_INPUT_DIR` or pass `--input-dir <path>` to `local.py` (or `pipeline.build_shards`) when building shards on a machine without the default sibling corpus directory
 
 #### Running `local.py`
 
@@ -170,14 +177,18 @@ All runtime configuration is supplied via `VITE_*` variables (see [.env.example]
 
 | Variable | Purpose | Default / Notes |
 | --- | --- | --- |
-| `VITE_DATA_BASE_URL` | Base URL serving `manifest.json`, `topics/*.parquet`, `vectors/*.vec.bin`, and `prebuilt_quizzes.json` | Dev: `http://localhost:8000`; Prod fallback: `./data`; CI default: `https://data-educators.mlsascp.prof` |
-| `VITE_GITHUB_REPO` | Target `owner/name` repository for OAuth, Issues, Errata, and Giscus discussions | Defaults to `github.repository` in CI (`mls-oer-question-bank/mls-oer-question-bank` fallback in code) |
-| `VITE_GITHUB_CLIENT_ID` | GitHub OAuth App Client ID | Optional; enables GitHub sign-in when paired with `VITE_OAUTH_RELAY_URL` |
+| `VITE_APP_MODE` | Selects `'educator'` or `'learner'` build mode | `'educator'` (overridden to `'learner'` in `.env.learner`) |
+| `VITE_DATA_BASE_URL` | Base URL serving `manifest.json`, `topics/*.parquet`, `vectors/*.vec.bin(.gz)`, `vocabulary.json`, `question_index.json`, and `prebuilt_quizzes.json` | Dev: `http://localhost:8000`; Prod fallback: `./data`; CI default: `https://data-educators.mlsascp.prof` |
+| `VITE_GITHUB_REPO` | Target `owner/name` repository for OAuth, Issues, Errata, and Giscus discussions | Defaults to `brettmrice/mls-oer-question-bank` |
+| `VITE_GITHUB_CLIENT_ID` | GitHub OAuth App Client ID (Educator SPA) | Optional; enables GitHub sign-in when paired with `VITE_OAUTH_RELAY_URL` |
+| `VITE_LEARNER_GITHUB_CLIENT_ID` | GitHub OAuth App Client ID (Learner SPA) | Optional; falls back to `VITE_GITHUB_CLIENT_ID` when unset |
 | `VITE_OAUTH_RELAY_URL` | Deployed URL of the stateless Cloudflare Worker OAuth token relay | Optional; see below |
+| `VITE_LEARNER_API_URL` | Deployed URL of the Cloudflare Worker + D1 Learner API (`workers/learner-api/`) | Optional; enables attempt sync, courses, assignments, and benchmarks |
+| `VITE_LEARNER_APP_URL` | Base URL of the Learner portal for course invite links | Defaults to `https://learners.mlsascp.prof` |
 | `VITE_GISCUS_REPO_ID` | GitHub Discussions repository ID for Giscus | Optional |
 | `VITE_GISCUS_CATEGORY` | GitHub Discussions category name | `Question Discussions` |
 | `VITE_GISCUS_CATEGORY_ID` | GitHub Discussions category ID | Optional |
-| `VITE_EDUCATOR_EMAIL_ALLOWLIST` | Comma-separated verified GitHub emails and/or domains permitted to submit community contributions | Supports exact emails and domains (e.g., `example.edu`) |
+| `VITE_EDUCATOR_EMAIL_ALLOWLIST` | Comma-separated additional verified GitHub emails and/or domains permitted to contribute | Merged with `*.edu` and 466 NAACLS domains (`src/config/allowedEducatorDomains.ts`) |
 
 ### Optional GitHub OAuth Relay (Cloudflare Worker)
 
@@ -189,8 +200,9 @@ See [workers/github-oauth-relay/README.md](../workers/github-oauth-relay/README.
 
 | Workflow | Trigger | Behavior |
 | --- | --- | --- |
-| [`.github/workflows/deploy-app.yml`](../.github/workflows/deploy-app.yml) | Push to `main` (ignoring `pipeline/`, `workers/`, `local.py`, unrelated workflows, and `README.md`) or manual `workflow_dispatch` | Installs Node 20 deps (`npm ci`), runs `npm run test`, builds `dist/` with repository `VITE_*` variables, and deploys to GitHub Pages |
-| [`.github/workflows/publish-data.yml`](../.github/workflows/publish-data.yml) | Manual `workflow_dispatch` (optional `topics` filter and `source_dir` input) | Installs Python 3.12 ETL dependencies with `uv`, runs `pytest pipeline/tests/test_etl.py`, builds Parquet & vector shards if `source_dir` is present, validates via `local.py --skip-etl --check`, and publishes to an orphan `gh-pages` branch with zero history bloat |
+| [`.github/workflows/deploy-app.yml`](../.github/workflows/deploy-app.yml) | Push to `main`, `pull_request` (build/test only), or manual `workflow_dispatch` | Installs Node 22 deps (`npm ci`), runs `npm run test`, builds Educator `dist/` with repository `VITE_*` variables, and deploys to GitHub Pages |
+| [`.github/workflows/deploy-learners.yml`](../.github/workflows/deploy-learners.yml) | Push to `main` (ignoring Educator-only workflows & docs) or manual `workflow_dispatch` | Installs Node 22 deps (`npm ci`), runs `npm run test`, builds Learner `dist/` (`--mode learner`), and deploys to the Learner Pages target |
+| [`.github/workflows/publish-data.yml`](../.github/workflows/publish-data.yml) | Manual `workflow_dispatch` (optional `topics` filter and `source_dir` input) | Installs Python 3.12 ETL dependencies with `uv` (`-e "./pipeline[dev]"`), runs `pytest pipeline/tests/test_etl.py`, builds 48-topic / 51-shard Parquet & vector shards if `source_dir` is present, validates via `local.py --skip-etl --check`, writes `.nojekyll` and `CNAME`, and publishes to an orphan `gh-pages` branch when `DATA_REPO_SLUG` is configured |
 | [`.github/workflows/validate-prebuilt.yml`](../.github/workflows/validate-prebuilt.yml) | GitHub Issues labeled `prebuilt-quiz` (`opened`, `edited`, `labeled`) | Fetches compact `question_index.json` (falling back to Parquet shards if unavailable) and runs `pipeline/validate_prebuilt.py` to validate community pre-built quiz submissions |
 
 ## License
