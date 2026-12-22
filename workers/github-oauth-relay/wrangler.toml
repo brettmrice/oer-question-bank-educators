@@ -4,7 +4,7 @@ compatibility_date = "2026-04-01"
 
 [vars]
 # Comma-separated origins allowed to exchange GitHub OAuth codes
-ALLOWED_ORIGINS = "https://brettmrice.github.io,https://educators.mlsascp.prof,https://learners.mlsascp.prof,http://localhost:5173,http://127.0.0.1:5173,http://localhost:5174,http://127.0.0.1:5174"
+ALLOWED_ORIGINS = "https://brettmrice.github.io,https://educators.mlsascp.prof,https://learners.mlsascp.prof,http://localhost:5173,http://127.0.0.1:5173,http://localhost:5174,http://127.0.0.1:5174,http://localhost:4173,http://127.0.0.1:4173,http://localhost:4174,http://127.0.0.1:4174"
 
 # Configure encrypted secrets via Wrangler before deploying:
 #   wrangler secret put GITHUB_CLIENT_ID
@@ -15,3 +15,7 @@ ALLOWED_ORIGINS = "https://brettmrice.github.io,https://educators.mlsascp.prof,h
 
 [observability]
 enabled = true
+
+[observability.traces]
+enabled = true
+head_sampling_rate = 1.0

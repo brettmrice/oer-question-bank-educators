@@ -29,7 +29,7 @@ function getAllowedOriginSet(raw: string | undefined): { allowAny: boolean; set:
     .map((item) => item.trim().replace(/\/+$/, ''))
     .filter((item) => item.length > 0);
   cachedOriginsRaw = normalized;
-  cachedAllowAny = entries.length === 0 || entries.includes('*');
+  cachedAllowAny = entries.includes('*');
   cachedOriginSet = new Set(entries);
   return { allowAny: cachedAllowAny, set: cachedOriginSet };
 }
@@ -144,6 +144,15 @@ export default {
       code,
     };
     if (redirectUri) {
+      const { allowAny, set } = getAllowedOriginSet(env.ALLOWED_ORIGINS);
+      try {
+        const redirectOrigin = new URL(redirectUri).origin;
+        if (!allowAny && !set.has(redirectOrigin)) {
+          return jsonResponse({ error: 'invalid_redirect_uri' }, 400, corsHeaders);
+        }
+      } catch {
+        return jsonResponse({ error: 'invalid_redirect_uri' }, 400, corsHeaders);
+      }
       githubPayload.redirect_uri = redirectUri;
     }
 
@@ -154,6 +163,7 @@ export default {
         headers: {
           Accept: 'application/json',
           'Content-Type': 'application/json',
+          'User-Agent': 'mls-oer-github-oauth-relay',
         },
         body: JSON.stringify(githubPayload),
         signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),

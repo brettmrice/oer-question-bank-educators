@@ -9,15 +9,18 @@ This stateless Cloudflare Worker runs at **$0/month on Cloudflare's free tier**,
 1. Create a GitHub OAuth App (`Settings -> Developer settings -> OAuth Apps`):
    - **Homepage URL:** your GitHub Pages SPA URL
    - **Authorization callback URL:** your GitHub Pages SPA URL
-2. Set Worker secrets:
+2. Set Worker secrets (Educator app required; Learner app optional for a separate OAuth App):
    ```bash
    cd workers/github-oauth-relay
    npx wrangler secret put GITHUB_CLIENT_ID
    npx wrangler secret put GITHUB_CLIENT_SECRET
+   # Optional: separate OAuth App credentials used when POST /oauth/exchange sends { "app": "learner" }
+   npx wrangler secret put LEARNER_GITHUB_CLIENT_ID
+   npx wrangler secret put LEARNER_GITHUB_CLIENT_SECRET
    ```
-3. Update `ALLOWED_ORIGINS` in `wrangler.toml` with your GitHub Pages URL
+3. Update `ALLOWED_ORIGINS` in `wrangler.toml` with your Educator and Learner SPA origins. The relay fails closed on empty `ALLOWED_ORIGINS` and strictly validates that `redirect_uri` (when provided) matches an allowed origin.
 4. Deploy:
    ```bash
    npx wrangler deploy
    ```
-5. Set `VITE_GITHUB_CLIENT_ID` and `VITE_OAUTH_RELAY_URL` in your SPA GitHub Actions variables or `.env`
+5. Set `VITE_GITHUB_CLIENT_ID`, optional `VITE_LEARNER_GITHUB_CLIENT_ID`, and `VITE_OAUTH_RELAY_URL` in your SPA GitHub Actions variables or `.env`

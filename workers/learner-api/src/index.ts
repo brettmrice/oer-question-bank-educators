@@ -1,4 +1,6 @@
-import { ALLOWED_EDUCATOR_DOMAINS } from './allowedEducatorDomains';
+import { ALLOWED_EDUCATOR_DOMAINS, isVerifiedEducatorEmail } from './allowedEducatorDomains';
+
+export { isVerifiedEducatorEmail };
 
 export interface D1PreparedStatementLike {
   bind(...values: unknown[]): D1PreparedStatementLike;
@@ -63,6 +65,7 @@ interface AttemptUpsertBody {
 
 const DEFAULT_MIN_BENCHMARK_SAMPLE = 10;
 const AUTH_CACHE_TTL_MS = 5 * 60 * 1000;
+const AUTH_CACHE_MAX_ENTRIES = 500;
 const authCache = new Map<string, { expiresAt: number; user: VerifiedGitHubUser }>();
 
 export function clearAuthCacheForTests(): void {
@@ -84,25 +87,6 @@ function parseAllowlist(raw: string | undefined): string[] {
   return entries.length > 0 ? Array.from(new Set([...entries, ...defaults])) : defaults;
 }
 
-export function isVerifiedEducatorEmail(email: string, allowlist: readonly string[]): boolean {
-  const normalized = email.trim().toLowerCase();
-  if (!normalized.includes('@')) return false;
-  const domain = normalized.split('@')[1] ?? '';
-  if (domain.endsWith('.edu')) return true;
-  for (const rawRule of allowlist) {
-    const rule = rawRule.trim().toLowerCase();
-    if (!rule) continue;
-    if (rule.startsWith('@')) {
-      if (normalized.endsWith(rule)) return true;
-    } else if (rule.includes('@')) {
-      if (normalized === rule) return true;
-    } else if (domain === rule || domain.endsWith(`.${rule}`)) {
-      return true;
-    }
-  }
-  return false;
-}
-
 function resolveCorsHeaders(request: Request, env: LearnerApiEnv): Record<string, string> | null {
   const origin = request.headers.get('Origin')?.replace(/\/+$/, '') ?? '';
   const raw = env.ALLOWED_ORIGINS ?? '';
@@ -110,8 +94,9 @@ function resolveCorsHeaders(request: Request, env: LearnerApiEnv): Record<string
     .split(',')
     .map((s) => s.trim().replace(/\/+$/, ''))
     .filter(Boolean);
-  const allowAny = allowedEntries.length === 0 || allowedEntries.includes('*');
-  if (!allowAny && origin && !allowedEntries.includes(origin)) {
+  const allowAny = allowedEntries.includes('*');
+  const allowed = allowAny || (origin.length > 0 && allowedEntries.includes(origin));
+  if (!allowed) {
     return null;
   }
   return {
@@ -140,11 +125,20 @@ function json(
   });
 }
 
+function secureRandomInt(maxExclusive: number): number {
+  const buf = new Uint32Array(1);
+  crypto.getRandomValues(buf);
+  return buf[0] % maxExclusive;
+}
+
 function randomId(prefix: string): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return `${prefix}_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
   }
-  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+  const bytes = new Uint8Array(8);
+  crypto.getRandomValues(bytes);
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `${prefix}_${hex}`;
 }
 
 function generateInviteCode(title: string): string {
@@ -152,9 +146,9 @@ function generateInviteCode(title: string): string {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   let suffix = '';
   for (let i = 0; i < 4; i += 1) {
-    suffix += chars[Math.floor(Math.random() * chars.length)];
+    suffix += chars[secureRandomInt(chars.length)];
   }
-  const num = String(Math.floor(100 + Math.random() * 900));
+  const num = String(100 + secureRandomInt(900));
   return `${alpha}-${num}-${suffix}`;
 }
 
@@ -179,10 +173,14 @@ async function authenticateGitHub(
   const token = authHeader.slice('Bearer '.length).trim();
   if (!token) return null;
 
-  const cacheKey = await sha256Hex(token);
+  const cacheKey = await sha256Hex(`${token}|${env.EDUCATOR_EMAIL_ALLOWLIST ?? ''}`);
+  const nowMs = Date.now();
   const cached = authCache.get(cacheKey);
-  if (cached && cached.expiresAt > Date.now()) {
-    return cached.user;
+  if (cached) {
+    if (cached.expiresAt > nowMs) {
+      return cached.user;
+    }
+    authCache.delete(cacheKey);
   }
 
   const ghHeaders = {
@@ -245,6 +243,12 @@ async function authenticateGitHub(
     educatorEmail,
   };
 
+  if (authCache.size >= AUTH_CACHE_MAX_ENTRIES) {
+    const oldestKey = authCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      authCache.delete(oldestKey);
+    }
+  }
   authCache.set(cacheKey, { expiresAt: Date.now() + AUTH_CACHE_TTL_MS, user: verified });
   return verified;
 }
@@ -284,12 +288,27 @@ async function recordBenchmarksForCompletedAttempt(
   attemptId: string,
   body: AttemptUpsertBody,
 ): Promise<void> {
+  // Atomically claim benchmark recording so concurrent PUTs cannot double-count.
+  const claim = await db
+    .prepare(`UPDATE learner_attempts SET benchmark_recorded = 1 WHERE id = ? AND benchmark_recorded = 0`)
+    .bind(attemptId)
+    .run();
+  if ((claim.meta?.changes ?? 1) === 0) {
+    return;
+  }
+
   const now = new Date().toISOString();
-  const items = Array.isArray(body.items) ? body.items : [];
+  const rawItems = Array.isArray(body.items)
+    ? body.items
+    : Array.isArray(body.payload?.items)
+      ? (body.payload.items as AttemptItemPayload[])
+      : [];
   const disciplineScores = new Map<string, { correct: number; total: number }>();
 
-  for (const item of items) {
+  for (const item of rawItems) {
     if (!item?.questionId || !item.selectedOption) continue;
+    // Never pollute global benchmarks with educator-local remixed question IDs.
+    if (item.questionId.startsWith('remix_') || item.questionId.startsWith('rmx_')) continue;
     const existing = await db
       .prepare(
         `SELECT attempt_count, correct_count, total_time_ms, option_counts_json
@@ -389,11 +408,14 @@ async function recordBenchmarksForCompletedAttempt(
         : null;
 
   if (overallScore !== null) {
-    if (body.sourceType === 'prebuilt' && body.sourceId) {
-      await updateBucket(`prebuilt:${body.sourceId}`, 'prebuilt', overallScore);
-    }
     if (body.kind === 'adaptive' && body.sourceId) {
-      await updateBucket(`adaptive:${body.sourceId}`, 'adaptive', overallScore);
+      const adaptivePct =
+        typeof body.adaptiveScore === 'number' && Number.isFinite(body.adaptiveScore)
+          ? Number(Math.max(0, Math.min(100, (body.adaptiveScore / 999) * 100)).toFixed(2))
+          : overallScore;
+      await updateBucket(`adaptive:${body.sourceId}`, 'adaptive', adaptivePct);
+    } else if (body.sourceType === 'prebuilt' && body.sourceId) {
+      await updateBucket(`prebuilt:${body.sourceId}`, 'prebuilt', overallScore);
     }
   }
 
@@ -402,11 +424,6 @@ async function recordBenchmarksForCompletedAttempt(
       await updateBucket(`discipline:${disc}`, 'discipline', (counts.correct / counts.total) * 100);
     }
   }
-
-  await db
-    .prepare(`UPDATE learner_attempts SET benchmark_recorded = 1 WHERE id = ?`)
-    .bind(attemptId)
-    .run();
 }
 
 async function upsertAttemptRecord(
@@ -429,79 +446,86 @@ async function upsertAttemptRecord(
     return { ok: false, error: 'forbidden', status: 403 };
   }
 
+  // Enforce server-side max_attempts for assigned quizzes when starting or completing.
+  if (body.assignmentId && (!existing || (existing.status !== 'completed' && body.status === 'completed'))) {
+    const asg = await db
+      .prepare(`SELECT max_attempts FROM assignments WHERE id = ?`)
+      .bind(body.assignmentId)
+      .first<{ max_attempts: number | null }>();
+    if (asg && typeof asg.max_attempts === 'number' && asg.max_attempts > 0) {
+      const countRow = await db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM learner_attempts
+           WHERE assignment_id = ? AND learner_github_id = ? AND status = 'completed' AND id != ?`,
+        )
+        .bind(body.assignmentId, user.githubId, attemptId)
+        .first<{ cnt: number }>();
+      if ((countRow?.cnt ?? 0) >= asg.max_attempts) {
+        return { ok: false, error: 'max_attempts_reached', status: 409 };
+      }
+    }
+  }
+
   const scorePct =
-    typeof body.scorePct === 'number'
-      ? body.scorePct
-      : body.totalQuestions > 0
-        ? Number(((body.correctCount / body.totalQuestions) * 100).toFixed(2))
-        : null;
+    body.status === 'in_progress'
+      ? null
+      : typeof body.scorePct === 'number'
+        ? body.scorePct
+        : body.totalQuestions > 0
+          ? Number(((body.correctCount / body.totalQuestions) * 100).toFixed(2))
+          : null;
 
   const payloadJson = JSON.stringify(body.payload ?? {});
 
-  if (existing) {
-    await db
-      .prepare(
-        `UPDATE learner_attempts
-         SET kind = ?, source_type = ?, source_id = ?, assignment_id = ?, title = ?,
-             mode = ?, status = ?, total_questions = ?, correct_count = ?, score_pct = ?,
-             adaptive_score = ?, adaptive_theta = ?, elapsed_seconds = ?,
-             started_at = ?, completed_at = ?, updated_at = ?, payload_json = ?
-         WHERE id = ? AND learner_github_id = ?`,
-      )
-      .bind(
-        body.kind,
-        body.sourceType,
-        body.sourceId ?? null,
-        body.assignmentId ?? null,
-        body.title,
-        body.mode,
-        body.status,
-        body.totalQuestions,
-        body.correctCount,
-        scorePct,
-        body.adaptiveScore ?? null,
-        body.adaptiveTheta ?? null,
-        Math.max(0, Math.round(body.elapsedSeconds ?? 0)),
-        body.startedAt,
-        body.completedAt ?? null,
-        updatedAt,
-        payloadJson,
-        attemptId,
-        user.githubId,
-      )
-      .run();
-  } else {
-    await db
-      .prepare(
-        `INSERT INTO learner_attempts
-           (id, learner_github_id, kind, source_type, source_id, assignment_id, title, mode, status,
-            total_questions, correct_count, score_pct, adaptive_score, adaptive_theta, elapsed_seconds,
-            benchmark_recorded, started_at, completed_at, updated_at, payload_json)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`,
-      )
-      .bind(
-        attemptId,
-        user.githubId,
-        body.kind,
-        body.sourceType,
-        body.sourceId ?? null,
-        body.assignmentId ?? null,
-        body.title,
-        body.mode,
-        body.status,
-        body.totalQuestions,
-        body.correctCount,
-        scorePct,
-        body.adaptiveScore ?? null,
-        body.adaptiveTheta ?? null,
-        Math.max(0, Math.round(body.elapsedSeconds ?? 0)),
-        body.startedAt,
-        body.completedAt ?? null,
-        updatedAt,
-        payloadJson,
-      )
-      .run();
-  }
+  await db
+    .prepare(
+      `INSERT INTO learner_attempts
+         (id, learner_github_id, kind, source_type, source_id, assignment_id, title, mode, status,
+          total_questions, correct_count, score_pct, adaptive_score, adaptive_theta, elapsed_seconds,
+          benchmark_recorded, started_at, completed_at, updated_at, payload_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         kind = excluded.kind,
+         source_type = excluded.source_type,
+         source_id = excluded.source_id,
+         assignment_id = excluded.assignment_id,
+         title = excluded.title,
+         mode = excluded.mode,
+         status = excluded.status,
+         total_questions = excluded.total_questions,
+         correct_count = excluded.correct_count,
+         score_pct = excluded.score_pct,
+         adaptive_score = excluded.adaptive_score,
+         adaptive_theta = excluded.adaptive_theta,
+         elapsed_seconds = excluded.elapsed_seconds,
+         started_at = excluded.started_at,
+         completed_at = excluded.completed_at,
+         updated_at = excluded.updated_at,
+         payload_json = excluded.payload_json
+       WHERE learner_attempts.learner_github_id = excluded.learner_github_id`,
+    )
+    .bind(
+      attemptId,
+      user.githubId,
+      body.kind,
+      body.sourceType,
+      body.sourceId ?? null,
+      body.assignmentId ?? null,
+      body.title,
+      body.mode,
+      body.status,
+      body.totalQuestions,
+      body.correctCount,
+      scorePct,
+      body.adaptiveScore ?? null,
+      body.adaptiveTheta ?? null,
+      Math.max(0, Math.round(body.elapsedSeconds ?? 0)),
+      body.startedAt,
+      body.completedAt ?? null,
+      updatedAt,
+      payloadJson,
+    )
+    .run();
 
   const autoSharedCourseIds: string[] = [];
 
@@ -548,6 +572,52 @@ async function upsertAttemptRecord(
   return { ok: true, autoSharedCourseIds };
 }
 
+function isValidAttemptBody(body: AttemptUpsertBody | null): body is AttemptUpsertBody {
+  if (!body || typeof body !== 'object') return false;
+  if (body.kind !== 'fixed' && body.kind !== 'adaptive') return false;
+  if (!['assigned', 'prebuilt', 'custom', 'adaptive'].includes(body.sourceType)) return false;
+  if (body.mode !== 'tutor' && body.mode !== 'exam') return false;
+  if (body.status !== 'in_progress' && body.status !== 'completed') return false;
+  if (typeof body.title !== 'string' || !body.title.trim()) return false;
+  if (typeof body.totalQuestions !== 'number' || !Number.isFinite(body.totalQuestions) || body.totalQuestions < 0) return false;
+  if (typeof body.correctCount !== 'number' || !Number.isFinite(body.correctCount) || body.correctCount < 0) return false;
+  if (typeof body.startedAt !== 'string' || !body.startedAt.trim()) return false;
+  return true;
+}
+
+function redactAssignmentPayloadIfNeeded(
+  rawPayload: Record<string, unknown>,
+  feedbackPolicy: unknown,
+  dueAt: unknown,
+): Record<string, unknown> {
+  const isScoreOnly = feedbackPolicy === 'score_only';
+  const isBeforeDueDate =
+    feedbackPolicy === 'after_due_date' &&
+    (typeof dueAt !== 'string' || !dueAt.trim() || !Number.isFinite(Date.parse(dueAt)) || Date.now() < Date.parse(dueAt));
+  if (!isScoreOnly && !isBeforeDueDate) return rawPayload;
+  const overrides = rawPayload.questionOverrides;
+  if (!overrides || typeof overrides !== 'object') return rawPayload;
+  const redactedOverrides: Record<string, unknown> = {};
+  for (const [qid, rec] of Object.entries(overrides as Record<string, unknown>)) {
+    if (!rec || typeof rec !== 'object') continue;
+    const q = rec as Record<string, unknown>;
+    const options = Array.isArray(q.options)
+      ? q.options.map((opt) =>
+          opt && typeof opt === 'object'
+            ? { ...(opt as Record<string, unknown>), weight: 0, feedback: '' }
+            : opt,
+        )
+      : q.options;
+    redactedOverrides[qid] = { ...q, hint: '', options };
+  }
+  return { ...rawPayload, questionOverrides: redactedOverrides };
+}
+
+function isUniqueInviteCollision(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return msg.toLowerCase().includes('unique') && msg.toLowerCase().includes('invite_code');
+}
+
 export async function handleLearnerApiRequest(
   request: Request,
   env: LearnerApiEnv,
@@ -582,6 +652,8 @@ export async function handleLearnerApiRequest(
     return new Response(null, { status: 204, headers: corsHeaders });
   }
 
+  try {
+
   // --- Public / edge-cacheable Anonymous Global Benchmarks ---
   if (request.method === 'POST' && path === '/api/benchmarks/questions') {
     const body = (await request.json().catch(() => null)) as { questionIds?: unknown } | null;
@@ -601,18 +673,39 @@ export async function handleLearnerApiRequest(
       }
     > = {};
 
-    for (const qId of questionIds) {
-      const row = await env.DB.prepare(
-        `SELECT attempt_count, correct_count, total_time_ms, option_counts_json
-         FROM global_question_stats WHERE question_id = ?`,
+    const rowMap = new Map<
+      string,
+      {
+        question_id: string;
+        attempt_count: number;
+        correct_count: number;
+        total_time_ms: number;
+        option_counts_json: string;
+      }
+    >();
+    const chunkSize = 100;
+    for (let i = 0; i < questionIds.length; i += chunkSize) {
+      const chunk = questionIds.slice(i, i + chunkSize);
+      const placeholders = chunk.map(() => '?').join(', ');
+      const { results: rows } = await env.DB.prepare(
+        `SELECT question_id, attempt_count, correct_count, total_time_ms, option_counts_json
+         FROM global_question_stats WHERE question_id IN (${placeholders})`,
       )
-        .bind(qId)
-        .first<{
+        .bind(...chunk)
+        .all<{
+          question_id: string;
           attempt_count: number;
           correct_count: number;
           total_time_ms: number;
           option_counts_json: string;
         }>();
+      for (const r of rows) {
+        rowMap.set(r.question_id, r);
+      }
+    }
+
+    for (const qId of questionIds) {
+      const row = rowMap.get(qId);
       if (!row || row.attempt_count < minSample) {
         results[qId] = {
           insufficientSample: true,
@@ -845,7 +938,7 @@ export async function handleLearnerApiRequest(
   if (attemptMatch && request.method === 'PUT') {
     const attemptId = decodeURIComponent(attemptMatch[1]);
     const body = (await request.json().catch(() => null)) as AttemptUpsertBody | null;
-    if (!body || !body.title || !body.status) {
+    if (!isValidAttemptBody(body)) {
       return json({ error: 'invalid_attempt_payload' }, 400, corsHeaders);
     }
     const result = await upsertAttemptRecord(env.DB, user, attemptId, body);
@@ -870,8 +963,10 @@ export async function handleLearnerApiRequest(
     if (row.assignment_id) {
       return json({ error: 'cannot_delete_assigned_submission' }, 409, corsHeaders);
     }
-    await env.DB.prepare(`DELETE FROM shared_attempts WHERE attempt_id = ?`).bind(attemptId).run();
-    await env.DB.prepare(`DELETE FROM learner_attempts WHERE id = ?`).bind(attemptId).run();
+    await env.DB.batch([
+      env.DB.prepare(`DELETE FROM shared_attempts WHERE attempt_id = ?`).bind(attemptId),
+      env.DB.prepare(`DELETE FROM learner_attempts WHERE id = ?`).bind(attemptId),
+    ]);
     return json({ ok: true }, 200, corsHeaders);
   }
 
@@ -881,7 +976,7 @@ export async function handleLearnerApiRequest(
     const list = Array.isArray(body?.attempts) ? body.attempts : [];
     let imported = 0;
     for (const item of list.slice(0, 100)) {
-      if (!item?.id || !item.title || !item.status) continue;
+      if (!item?.id || !isValidAttemptBody(item)) continue;
       const res = await upsertAttemptRecord(env.DB, user, item.id, item);
       if (res.ok) imported += 1;
     }
@@ -899,7 +994,7 @@ export async function handleLearnerApiRequest(
     if (!code) return json({ error: 'missing_invite_code' }, 400, corsHeaders);
 
     const course = await env.DB.prepare(
-      `SELECT id, title, term, educator_login, archived FROM courses WHERE UPPER(invite_code) = ?`,
+      `SELECT id, title, term, educator_login, archived FROM courses WHERE invite_code = ?`,
     )
       .bind(code)
       .first<{ id: string; title: string; term: string | null; educator_login: string; archived: number }>();
@@ -949,7 +1044,7 @@ export async function handleLearnerApiRequest(
               e.status, e.joined_at, c.title AS course_title, c.term, c.educator_login, c.invite_code
        FROM enrollments e
        JOIN courses c ON c.id = e.course_id
-       WHERE e.learner_github_id = ? AND e.status = 'active'
+       WHERE e.learner_github_id = ? AND e.status = 'active' AND c.archived = 0
        ORDER BY e.joined_at DESC`,
     )
       .bind(user.githubId)
@@ -995,7 +1090,11 @@ export async function handleLearnerApiRequest(
           maxAttempts: a.max_attempts,
           dueAt: a.due_at,
           feedbackPolicy: a.feedback_policy,
-          payload: safeParseJson(a.payload_json, {}),
+          payload: redactAssignmentPayloadIfNeeded(
+            safeParseJson<Record<string, unknown>>(a.payload_json, {}),
+            a.feedback_policy,
+            a.due_at,
+          ),
           createdAt: a.created_at,
         })),
         sharedAttempts: shared.map((s) => ({
@@ -1052,17 +1151,17 @@ export async function handleLearnerApiRequest(
     if (!row) return json({ error: 'not_found' }, 404, corsHeaders);
     if (row.learner_github_id !== user.githubId) return json({ error: 'forbidden' }, 403, corsHeaders);
 
-    await env.DB.prepare(`UPDATE enrollments SET status = 'unlinked' WHERE id = ?`)
-      .bind(enrollmentId)
-      .run();
-    if (revokeShares) {
-      await env.DB.prepare(
-        `DELETE FROM shared_attempts
-         WHERE course_id = ? AND learner_github_id = ? AND share_source = 'manual'`,
-      )
-        .bind(row.course_id, user.githubId)
-        .run();
-    }
+    await env.DB.batch([
+      env.DB.prepare(`UPDATE enrollments SET status = 'unlinked' WHERE id = ?`).bind(enrollmentId),
+      ...(revokeShares
+        ? [
+            env.DB.prepare(
+              `DELETE FROM shared_attempts
+               WHERE course_id = ? AND learner_github_id = ? AND share_source = 'manual'`,
+            ).bind(row.course_id, user.githubId),
+          ]
+        : []),
+    ]);
     return json({ ok: true }, 200, corsHeaders);
   }
 
@@ -1083,11 +1182,11 @@ export async function handleLearnerApiRequest(
 
     for (const attemptId of attemptIds) {
       const attempt = await env.DB.prepare(
-        `SELECT id, learner_github_id, assignment_id FROM learner_attempts WHERE id = ?`,
+        `SELECT id, learner_github_id, assignment_id, status FROM learner_attempts WHERE id = ?`,
       )
         .bind(attemptId)
-        .first<{ id: string; learner_github_id: number; assignment_id: string | null }>();
-      if (!attempt || attempt.learner_github_id !== user.githubId) continue;
+        .first<{ id: string; learner_github_id: number; assignment_id: string | null; status: string }>();
+      if (!attempt || attempt.learner_github_id !== user.githubId || attempt.status !== 'completed') continue;
 
       for (const courseId of courseIds) {
         const enrolled = await env.DB.prepare(
@@ -1097,14 +1196,16 @@ export async function handleLearnerApiRequest(
           .first<{ id: string }>();
         if (!enrolled) continue;
 
-        await env.DB.prepare(
+        const ins = await env.DB.prepare(
           `INSERT INTO shared_attempts (id, attempt_id, course_id, learner_github_id, assignment_id, shared_at, share_source)
            VALUES (?, ?, ?, ?, ?, ?, 'manual')
            ON CONFLICT(attempt_id, course_id) DO NOTHING`,
         )
           .bind(randomId('shr'), attempt.id, courseId, user.githubId, attempt.assignment_id, now)
           .run();
-        created += 1;
+        if ((ins.meta?.changes ?? 0) > 0) {
+          created += 1;
+        }
       }
     }
 
@@ -1187,22 +1288,32 @@ export async function handleLearnerApiRequest(
 
       const id = randomId('crs');
       const now = new Date().toISOString();
-      const inviteCode = generateInviteCode(title);
-      await env.DB.prepare(
-        `INSERT INTO courses (id, educator_github_id, educator_login, educator_email, title, term, invite_code, archived, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)`,
-      )
-        .bind(
-          id,
-          user.githubId,
-          user.githubLogin,
-          user.educatorEmail,
-          title,
-          body?.term?.trim() || null,
-          inviteCode,
-          now,
-        )
-        .run();
+      let inviteCode = '';
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        inviteCode = generateInviteCode(title);
+        try {
+          await env.DB.prepare(
+            `INSERT INTO courses (id, educator_github_id, educator_login, educator_email, title, term, invite_code, archived, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+          )
+            .bind(
+              id,
+              user.githubId,
+              user.githubLogin,
+              user.educatorEmail,
+              title,
+              body?.term?.trim() || null,
+              inviteCode,
+              now,
+            )
+            .run();
+          break;
+        } catch (err) {
+          if (attempt === 4 || !isUniqueInviteCollision(err)) {
+            throw err;
+          }
+        }
+      }
 
       return json(
         {
@@ -1253,15 +1364,30 @@ export async function handleLearnerApiRequest(
       const nextTerm = body.term !== undefined ? body.term : course.term;
       const nextArchived =
         typeof body.archived === 'boolean' ? (body.archived ? 1 : 0) : course.archived;
-      const nextInvite = body.rotateInviteCode
-        ? generateInviteCode(nextTitle)
-        : course.invite_code;
-
-      await env.DB.prepare(
-        `UPDATE courses SET title = ?, term = ?, invite_code = ?, archived = ? WHERE id = ?`,
-      )
-        .bind(nextTitle, nextTerm, nextInvite, nextArchived, courseId)
-        .run();
+      let nextInvite = course.invite_code;
+      if (body.rotateInviteCode) {
+        for (let attempt = 0; attempt < 5; attempt += 1) {
+          nextInvite = generateInviteCode(nextTitle);
+          try {
+            await env.DB.prepare(
+              `UPDATE courses SET title = ?, term = ?, invite_code = ?, archived = ? WHERE id = ?`,
+            )
+              .bind(nextTitle, nextTerm, nextInvite, nextArchived, courseId)
+              .run();
+            break;
+          } catch (err) {
+            if (attempt === 4 || !isUniqueInviteCollision(err)) {
+              throw err;
+            }
+          }
+        }
+      } else {
+        await env.DB.prepare(
+          `UPDATE courses SET title = ?, term = ?, invite_code = ?, archived = ? WHERE id = ?`,
+        )
+          .bind(nextTitle, nextTerm, nextInvite, nextArchived, courseId)
+          .run();
+      }
 
       return json(
         {
@@ -1281,13 +1407,16 @@ export async function handleLearnerApiRequest(
     if (rosterMatch && request.method === 'GET') {
       const courseId = decodeURIComponent(rosterMatch[1]);
       const course = await env.DB.prepare(
-        `SELECT educator_github_id FROM courses WHERE id = ?`,
+        `SELECT educator_github_id, archived FROM courses WHERE id = ?`,
       )
         .bind(courseId)
-        .first<{ educator_github_id: number }>();
+        .first<{ educator_github_id: number; archived: number }>();
       if (!course) return json({ error: 'not_found' }, 404, corsHeaders);
       if (course.educator_github_id !== user.githubId) {
         return json({ error: 'forbidden' }, 403, corsHeaders);
+      }
+      if (course.archived === 1) {
+        return json({ error: 'course_archived' }, 409, corsHeaders);
       }
 
       const { results: learners } = await env.DB.prepare(
@@ -1329,7 +1458,11 @@ export async function handleLearnerApiRequest(
             maxAttempts: a.max_attempts,
             dueAt: a.due_at,
             feedbackPolicy: a.feedback_policy,
-            payload: safeParseJson(a.payload_json, {}),
+            payload: redactAssignmentPayloadIfNeeded(
+            safeParseJson<Record<string, unknown>>(a.payload_json, {}),
+            a.feedback_policy,
+            a.due_at,
+          ),
             createdAt: a.created_at,
           })),
         },
@@ -1343,13 +1476,16 @@ export async function handleLearnerApiRequest(
     if (assignMatch && request.method === 'POST') {
       const courseId = decodeURIComponent(assignMatch[1]);
       const course = await env.DB.prepare(
-        `SELECT educator_github_id FROM courses WHERE id = ?`,
+        `SELECT educator_github_id, archived FROM courses WHERE id = ?`,
       )
         .bind(courseId)
-        .first<{ educator_github_id: number }>();
+        .first<{ educator_github_id: number; archived: number }>();
       if (!course) return json({ error: 'not_found' }, 404, corsHeaders);
       if (course.educator_github_id !== user.githubId) {
         return json({ error: 'forbidden' }, 403, corsHeaders);
+      }
+      if (course.archived === 1) {
+        return json({ error: 'course_archived' }, 409, corsHeaders);
       }
       const body = (await request.json().catch(() => null)) as {
         title?: string;
@@ -1422,7 +1558,11 @@ export async function handleLearnerApiRequest(
         return json({ error: 'forbidden' }, 403, corsHeaders);
       }
       if (request.method === 'DELETE') {
-        await env.DB.prepare(`DELETE FROM assignments WHERE id = ?`).bind(assignmentId).run();
+        await env.DB.batch([
+          env.DB.prepare(`DELETE FROM shared_attempts WHERE assignment_id = ?`).bind(assignmentId),
+          env.DB.prepare(`UPDATE learner_attempts SET assignment_id = NULL WHERE assignment_id = ?`).bind(assignmentId),
+          env.DB.prepare(`DELETE FROM assignments WHERE id = ?`).bind(assignmentId),
+        ]);
         return json({ ok: true }, 200, corsHeaders);
       }
       const body = (await request.json().catch(() => ({}))) as {
@@ -1431,23 +1571,50 @@ export async function handleLearnerApiRequest(
         maxAttempts?: number | null;
         feedbackPolicy?: 'immediate' | 'after_due_date' | 'score_only';
       };
+      if (body.title !== undefined && (typeof body.title !== 'string' || !body.title.trim())) {
+        return json({ error: 'missing_title' }, 400, corsHeaders);
+      }
+      const current = await env.DB.prepare(
+        `SELECT title, due_at, max_attempts, feedback_policy FROM assignments WHERE id = ?`,
+      )
+        .bind(assignmentId)
+        .first<{
+          title: string;
+          due_at: string | null;
+          max_attempts: number | null;
+          feedback_policy: string;
+        }>();
+      if (!current) return json({ error: 'not_found' }, 404, corsHeaders);
+      const nextTitle = body.title !== undefined ? body.title.trim() : current.title;
+      const nextDueAt = Object.prototype.hasOwnProperty.call(body, 'dueAt')
+        ? (body.dueAt ?? null)
+        : current.due_at;
+      const nextMaxAttempts = Object.prototype.hasOwnProperty.call(body, 'maxAttempts')
+        ? (body.maxAttempts ?? null)
+        : current.max_attempts;
+      const nextFeedbackPolicy = body.feedbackPolicy ?? current.feedback_policy;
+
       await env.DB.prepare(
         `UPDATE assignments
-         SET title = COALESCE(?, title),
-             due_at = COALESCE(?, due_at),
-             max_attempts = COALESCE(?, max_attempts),
-             feedback_policy = COALESCE(?, feedback_policy)
+         SET title = ?, due_at = ?, max_attempts = ?, feedback_policy = ?
          WHERE id = ?`,
       )
-        .bind(
-          body.title ?? null,
-          body.dueAt ?? null,
-          body.maxAttempts ?? null,
-          body.feedbackPolicy ?? null,
-          assignmentId,
-        )
+        .bind(nextTitle, nextDueAt, nextMaxAttempts, nextFeedbackPolicy, assignmentId)
         .run();
-      return json({ ok: true }, 200, corsHeaders);
+      return json(
+        {
+          ok: true,
+          assignment: {
+            id: assignmentId,
+            title: nextTitle,
+            dueAt: nextDueAt,
+            maxAttempts: nextMaxAttempts,
+            feedbackPolicy: nextFeedbackPolicy,
+          },
+        },
+        200,
+        corsHeaders,
+      );
     }
 
     // GET /api/educator/courses/:id/attempts (STRICTLY ONLY shared_attempts for this course)
@@ -1455,13 +1622,16 @@ export async function handleLearnerApiRequest(
     if (courseAttemptsMatch && request.method === 'GET') {
       const courseId = decodeURIComponent(courseAttemptsMatch[1]);
       const course = await env.DB.prepare(
-        `SELECT educator_github_id FROM courses WHERE id = ?`,
+        `SELECT educator_github_id, archived FROM courses WHERE id = ?`,
       )
         .bind(courseId)
-        .first<{ educator_github_id: number }>();
+        .first<{ educator_github_id: number; archived: number }>();
       if (!course) return json({ error: 'not_found' }, 404, corsHeaders);
       if (course.educator_github_id !== user.githubId) {
         return json({ error: 'forbidden' }, 403, corsHeaders);
+      }
+      if (course.archived === 1) {
+        return json({ error: 'course_archived' }, 409, corsHeaders);
       }
 
       const { results } = await env.DB.prepare(
@@ -1469,12 +1639,13 @@ export async function handleLearnerApiRequest(
                 a.id AS attempt_id, a.learner_github_id, a.kind, a.source_type, a.title, a.mode,
                 a.status, a.total_questions, a.correct_count, a.score_pct, a.adaptive_score,
                 a.elapsed_seconds, a.completed_at, a.payload_json,
-                l.github_login, e.course_display_name, e.student_identifier
+                l.github_login, l.display_name, e.course_display_name, e.student_identifier, e.status AS enrollment_status
          FROM shared_attempts s
          JOIN learner_attempts a ON a.id = s.attempt_id
          JOIN learners l ON l.github_id = a.learner_github_id
          LEFT JOIN enrollments e ON e.course_id = s.course_id AND e.learner_github_id = a.learner_github_id
          WHERE s.course_id = ?
+           AND (s.share_source = 'assignment' OR e.status = 'active')
          ORDER BY s.shared_at DESC`,
       )
         .bind(courseId)
@@ -1490,7 +1661,7 @@ export async function handleLearnerApiRequest(
             attemptId: r.attempt_id,
             learnerGithubId: r.learner_github_id,
             githubLogin: r.github_login,
-            courseDisplayName: r.course_display_name || r.github_login,
+            courseDisplayName: r.course_display_name || r.display_name || r.github_login,
             studentIdentifier: r.student_identifier || '',
             kind: r.kind,
             sourceType: r.source_type,
@@ -1513,6 +1684,17 @@ export async function handleLearnerApiRequest(
   }
 
   return json({ error: 'not_found' }, 404, corsHeaders);
+  } catch (err) {
+    console.error(
+      JSON.stringify({
+        event: 'unhandled_error',
+        path,
+        method: request.method,
+        message: err instanceof Error ? err.message : String(err),
+      }),
+    );
+    return json({ error: 'internal_error' }, 500, corsHeaders);
+  }
 }
 
 export default {
