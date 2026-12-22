@@ -19,7 +19,13 @@ import {
   buildVariantSubmissionMarkdown,
   createGitHubIssue,
 } from '@/lib/githubApi';
-import { isEducatorContributor, type GitHubSession } from '@/lib/githubAuth';
+import { getGitHubConfig } from '@/config/github';
+import {
+  hasPublicRepoScope,
+  isEducatorContributor,
+  startGitHubOAuthFlow,
+  type GitHubSession,
+} from '@/lib/githubAuth';
 import { saveRemixedQuestion } from '@/lib/remixStore';
 import { formatAscpBreadcrumb, formatDisciplineName } from '@/lib/utils';
 import type { ManifestData, QuestionOption, QuestionRecord } from '@/types/question';
@@ -821,7 +827,8 @@ export function QuestionRemixModal({
               {savingLocal ? 'Saving…' : 'Save Locally'}
             </Button>
             {githubSession ? (
-              isEducatorContributor(githubSession) && (
+              isEducatorContributor(githubSession) &&
+              (hasPublicRepoScope(githubSession) ? (
                 <Button
                   type="submit"
                   variant="primary"
@@ -831,7 +838,20 @@ export function QuestionRemixModal({
                   <Send className="h-3.5 w-3.5" />
                   {submittingCommunity ? 'Submitting…' : 'Submit to OER Question Bank'}
                 </Button>
-              )
+              ) : (
+                getGitHubConfig().isOAuthConfigured && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() =>
+                      startGitHubOAuthFlow({ sharedDevice: githubSession.sharedDevice })
+                    }
+                  >
+                    Grant GitHub Contribution Access
+                  </Button>
+                )
+              ))
             ) : (
               onOpenFeedbackAuth && (
                 <Button type="button" variant="primary" size="sm" onClick={onOpenFeedbackAuth}>

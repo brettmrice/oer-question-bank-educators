@@ -168,6 +168,34 @@ export function isEducatorContributor(
   return session.verifiedEmails.some((email) => isEmailAllowed(email, allowlist));
 }
 
+export function hasGitHubScope(
+  session: GitHubSession | null | undefined,
+  requiredScope: string,
+): boolean {
+  if (!session || !Array.isArray(session.scopes)) {
+    return false;
+  }
+  const target = requiredScope.trim().toLowerCase();
+  if (!target) return false;
+  const normalized = session.scopes.map((s) => s.trim().toLowerCase());
+  if (target === 'public_repo') {
+    return normalized.includes('public_repo') || normalized.includes('repo');
+  }
+  return normalized.includes(target);
+}
+
+export function hasGistScope(session: GitHubSession | null | undefined): boolean {
+  return hasGitHubScope(session, 'gist');
+}
+
+export function hasPublicRepoScope(session: GitHubSession | null | undefined): boolean {
+  return hasGitHubScope(session, 'public_repo');
+}
+
+export function hasFullEducatorScopes(session: GitHubSession | null | undefined): boolean {
+  return hasGistScope(session) && hasPublicRepoScope(session);
+}
+
 function normalizeStoredSession(raw: unknown): GitHubSession | null {
   if (!raw || typeof raw !== 'object') {
     return null;
@@ -246,20 +274,108 @@ export async function saveGitHubSession(session: GitHubSession): Promise<void> {
   });
 }
 
+async function clearSharedSsoCookie(): Promise<void> {
+  const cfg = getGitHubConfig();
+  if (!cfg.oauthRelayUrl) return;
+  try {
+    await fetch(`${cfg.oauthRelayUrl}/oauth/logout`, {
+      method: 'POST',
+      credentials: 'include',
+    });
+  } catch {
+    // ignore network errors when clearing optional SSO cookie
+  }
+}
+
+export async function hydrateSharedGitHubSession(): Promise<GitHubSession | null> {
+  const cfg = getGitHubConfig();
+  if (!cfg.oauthRelayUrl) {
+    return null;
+  }
+  let res: Response;
+  try {
+    res = await fetch(`${cfg.oauthRelayUrl}/oauth/session`, {
+      method: 'GET',
+      credentials: 'include',
+    });
+  } catch {
+    return null;
+  }
+  if (!res.ok) {
+    return null;
+  }
+  let payload: { access_token?: string | null; scope?: string };
+  try {
+    payload = (await res.json()) as { access_token?: string | null; scope?: string };
+  } catch {
+    return null;
+  }
+  const accessToken =
+    typeof payload?.access_token === 'string' ? payload.access_token.trim() : '';
+  if (!accessToken) {
+    return null;
+  }
+  let viewer: Awaited<ReturnType<typeof fetchGitHubViewer>>;
+  try {
+    viewer = await fetchGitHubViewer(accessToken);
+  } catch {
+    await clearSharedSsoCookie();
+    return null;
+  }
+  const parsedScopes =
+    typeof payload.scope === 'string' && payload.scope.trim().length > 0
+      ? payload.scope.split(/[,\s]+/).filter(Boolean)
+      : viewer.scopes;
+
+  const session: GitHubSession = {
+    accessToken,
+    githubId: viewer.id,
+    username: viewer.login,
+    name: viewer.name,
+    avatarUrl: viewer.avatar_url,
+    authMethod: 'oauth',
+    scopes: parsedScopes,
+    verifiedEmails: viewer.verifiedEmails,
+    connectedAt: new Date().toISOString(),
+    sharedDevice: false,
+  };
+  await saveGitHubSession(session);
+  return session;
+}
+
+export async function restoreGitHubSession(): Promise<{
+  session: GitHubSession | null;
+  inheritedFromSso: boolean;
+}> {
+  const local = await getGitHubSession();
+  if (local) {
+    return { session: local, inheritedFromSso: false };
+  }
+  const shared = await hydrateSharedGitHubSession();
+  if (shared) {
+    return { session: shared, inheritedFromSso: true };
+  }
+  return { session: null, inheritedFromSso: false };
+}
+
 export async function signOutGitHub(
   options: { clearUserCache?: boolean } = {},
 ): Promise<void> {
   const current = await getGitHubSession();
-  const { idbKey, storageKey } = getModeSessionKeys();
   if (typeof window !== 'undefined') {
     try {
-      window.sessionStorage.removeItem(storageKey);
+      window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
+      window.sessionStorage.removeItem(LEARNER_SESSION_STORAGE_KEY);
       window.sessionStorage.removeItem(OAUTH_SHARED_DEVICE_KEY);
     } catch {
       // ignore sessionStorage errors
     }
   }
-  await localDb.appState.delete(idbKey);
+  await Promise.all([
+    localDb.appState.delete(SESSION_KEY),
+    localDb.appState.delete(LEARNER_SESSION_KEY),
+    clearSharedSsoCookie(),
+  ]);
   setActiveWorkspaceScope('local');
 
   const shouldClearUserCache = options.clearUserCache ?? Boolean(current?.sharedDevice);
@@ -429,10 +545,19 @@ export async function completeGitHubOAuthCallback(
       };
     }
 
+    let sharedDevice = false;
+    try {
+      sharedDevice = window.sessionStorage.getItem(OAUTH_SHARED_DEVICE_KEY) === '1';
+      window.sessionStorage.removeItem(OAUTH_SHARED_DEVICE_KEY);
+    } catch {
+      sharedDevice = false;
+    }
+
     const redirectUri = `${window.location.origin}${window.location.pathname}`;
     try {
       const relayRes = await fetch(`${cfg.oauthRelayUrl}/oauth/exchange`, {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
         },
@@ -440,6 +565,7 @@ export async function completeGitHubOAuthCallback(
           code,
           redirect_uri: redirectUri,
           app: getAppMode(),
+          shared_device: sharedDevice,
         }),
       });
 
@@ -465,14 +591,6 @@ export async function completeGitHubOAuthCallback(
       const parsedScopes = tokenPayload.scope
         ? tokenPayload.scope.split(/[,\s]+/).filter(Boolean)
         : viewer.scopes;
-
-      let sharedDevice = false;
-      try {
-        sharedDevice = window.sessionStorage.getItem(OAUTH_SHARED_DEVICE_KEY) === '1';
-        window.sessionStorage.removeItem(OAUTH_SHARED_DEVICE_KEY);
-      } catch {
-        sharedDevice = false;
-      }
 
       const session: GitHubSession = {
         accessToken: tokenPayload.access_token,

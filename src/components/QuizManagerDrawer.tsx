@@ -47,6 +47,7 @@ import {
   syncWorkspaceToPrivateGist,
 } from '@/lib/githubApi';
 import {
+  hasGistScope,
   signInWithPersonalToken,
   signOutGitHub,
   startGitHubOAuthFlow,
@@ -191,6 +192,7 @@ export function QuizManagerDrawer({
   const [copiedMode, setCopiedMode] = useState<string | null>(null);
 
   // GitHub Gist Sync & Public Pre-Built Gist state
+  const canUseGist = hasGistScope(githubSession);
   const [gistSyncBusy, setGistSyncBusy] = useState(false);
   const [showPatBox, setShowPatBox] = useState(false);
   const [patDraft, setPatDraft] = useState('');
@@ -634,26 +636,55 @@ export function QuizManagerDrawer({
               <div className="flex flex-wrap items-center gap-1.5">
                 {githubSession ? (
                   <>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      disabled={gistSyncBusy}
-                      onClick={handleSyncGist}
-                      className="bg-[var(--bg-surface)] h-7 text-xs"
-                    >
-                      <Cloud className="h-3 w-3 text-indigo-600" />
-                      {gistSyncBusy ? 'Syncing...' : 'Sync to Private Gist'}
-                    </Button>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      disabled={gistSyncBusy}
-                      onClick={handleRestoreGist}
-                      className="bg-[var(--bg-surface)] h-7 text-xs"
-                    >
-                      <RefreshCw className="h-3 w-3" />
-                      Restore Gist
-                    </Button>
+                    {canUseGist ? (
+                      <>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={gistSyncBusy}
+                          onClick={handleSyncGist}
+                          className="bg-[var(--bg-surface)] h-7 text-xs"
+                        >
+                          <Cloud className="h-3 w-3 text-indigo-600" />
+                          {gistSyncBusy ? 'Syncing...' : 'Sync to Private Gist'}
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={gistSyncBusy}
+                          onClick={handleRestoreGist}
+                          className="bg-[var(--bg-surface)] h-7 text-xs"
+                        >
+                          <RefreshCw className="h-3 w-3" />
+                          Restore Gist
+                        </Button>
+                      </>
+                    ) : (
+                      <>
+                        <span className="text-[11px] text-amber-800 dark:text-amber-300">
+                          Basic (Learner) permissions — Gist access required to sync.
+                        </span>
+                        {githubConfig.isOAuthConfigured && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => {
+                              try {
+                                startGitHubOAuthFlow({
+                                  sharedDevice: githubSession.sharedDevice,
+                                });
+                              } catch (err) {
+                                onNotice(err instanceof Error ? err.message : String(err));
+                              }
+                            }}
+                            className="bg-[var(--bg-surface)] h-7 text-xs"
+                          >
+                            <Cloud className="h-3 w-3 text-indigo-600" />
+                            Authorize Gist Sync
+                          </Button>
+                        )}
+                      </>
+                    )}
                     {localGuestCount > 0 && onOpenLocalImportModal && (
                       <Button
                         variant="outline"
@@ -2077,7 +2108,7 @@ export function QuizManagerDrawer({
                     <Button
                       variant="outline"
                       size="sm"
-                      disabled={!sharePayload || !githubSession || publishingGist}
+                      disabled={!sharePayload || !githubSession || !canUseGist || publishingGist}
                       onClick={handlePublishPrebuiltGist}
                       className="bg-[var(--bg-surface)] sm:col-span-2"
                     >
@@ -2085,7 +2116,9 @@ export function QuizManagerDrawer({
                       {publishingGist
                         ? 'Publishing Public Gist...'
                         : githubSession
-                          ? 'Publish Permanent Public Pre-Built Gist'
+                          ? canUseGist
+                            ? 'Publish Permanent Public Pre-Built Gist'
+                            : 'Authorize Gist Access Above to Publish Public Pre-Built Gist'
                           : 'Connect GitHub Above to Publish Public Pre-Built Gist'}
                     </Button>
                   </div>

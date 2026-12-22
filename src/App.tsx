@@ -120,8 +120,9 @@ import {
 import { fetchPrebuiltFromGist, restoreWorkspaceFromPrivateGist } from '@/lib/githubApi';
 import {
   completeGitHubOAuthCallback,
-  getGitHubSession,
   getUserScopeKey,
+  hasGistScope,
+  restoreGitHubSession,
   signOutGitHub,
   startGitHubOAuthFlow,
   type GitHubSession,
@@ -810,7 +811,11 @@ export function App(): React.ReactElement {
             listQuizzes(),
             listSavedQuestions(),
           ]);
-          if (existingQuizzes.length === 0 && existingBookmarks.length === 0) {
+          if (
+            existingQuizzes.length === 0 &&
+            existingBookmarks.length === 0 &&
+            hasGistScope(session)
+          ) {
             await restoreWorkspaceFromPrivateGist(session.accessToken, 'replace');
           }
         } catch {
@@ -927,7 +932,7 @@ export function App(): React.ReactElement {
           }
           return;
         }
-        const existing = await getGitHubSession();
+        const { session: existing } = await restoreGitHubSession();
         if (active && existing) {
           await activateAuthenticatedSession(existing, { isFreshLogin: false });
         }

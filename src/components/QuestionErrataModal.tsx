@@ -11,12 +11,18 @@ import {
 } from 'lucide-react';
 import { GitHubIcon } from '@/components/ui/GitHubIcon';
 import { QuestionComments } from '@/components/QuestionComments';
+import { getGitHubConfig } from '@/config/github';
 import {
   buildErrataDiffMarkdown,
   buildFallbackIssueUrl,
   createGitHubIssue,
 } from '@/lib/githubApi';
-import { isEducatorContributor, type GitHubSession } from '@/lib/githubAuth';
+import {
+  hasPublicRepoScope,
+  isEducatorContributor,
+  startGitHubOAuthFlow,
+  type GitHubSession,
+} from '@/lib/githubAuth';
 import { formatAscpBreadcrumb } from '@/lib/utils';
 import type { QuestionOption, QuestionRecord } from '@/types/question';
 import { Select } from '@/components/ui/Select';
@@ -489,17 +495,32 @@ export function QuestionErrataModal({
               </a>
             )}
 
-            {githubSession && canContribute && (
-              <Button
-                type="submit"
-                variant="primary"
-                size="sm"
-                disabled={submitting}
-              >
-                <Send className="h-3.5 w-3.5" />
-                {submitting ? 'Submitting...' : 'Submit Correction to GitHub'}
-              </Button>
-            )}
+            {githubSession &&
+              canContribute &&
+              (hasPublicRepoScope(githubSession) ? (
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="sm"
+                  disabled={submitting}
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  {submitting ? 'Submitting...' : 'Submit Correction to GitHub'}
+                </Button>
+              ) : (
+                getGitHubConfig().isOAuthConfigured && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() =>
+                      startGitHubOAuthFlow({ sharedDevice: githubSession.sharedDevice })
+                    }
+                  >
+                    Grant GitHub Contribution Access
+                  </Button>
+                )
+              ))}
           </div>
         </div>
         )}

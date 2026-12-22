@@ -6,8 +6,13 @@ import { Navbar } from '@/components/Navbar';
 import { db } from '@/lib/db';
 import {
   completeGitHubOAuthCallback,
+  hasFullEducatorScopes,
+  hasGistScope,
+  hasPublicRepoScope,
   isEducatorContributor,
   isEmailAllowed,
+  restoreGitHubSession,
+  signOutGitHub,
   type GitHubSession,
 } from '@/lib/githubAuth';
 import type { BackupStatus } from '@/lib/quizStore';
@@ -551,5 +556,157 @@ describe('Navbar brand header', () => {
 
     await user.click(educatorLabel);
     expect(screen.getByRole('dialog', { name: /About OER Question Bank/i })).toBeInTheDocument();
+  });
+});
+
+describe('Cross-subdomain SSO & scope upgrade helpers', () => {
+  beforeEach(async () => {
+    await db.appState.clear();
+    window.sessionStorage.clear();
+    vi.stubEnv('VITE_GITHUB_CLIENT_ID', 'Iv1.educator-test');
+    vi.stubEnv('VITE_OAUTH_RELAY_URL', 'https://auth.mlsascp.prof');
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+
+  it('checks gist, public_repo (including repo), and full educator scopes', () => {
+    const learnerSession: GitHubSession = {
+      ...SAMPLE_SESSION,
+      scopes: ['read:user', 'user:email'],
+    };
+    expect(hasGistScope(learnerSession)).toBe(false);
+    expect(hasPublicRepoScope(learnerSession)).toBe(false);
+    expect(hasFullEducatorScopes(learnerSession)).toBe(false);
+
+    const repoSession: GitHubSession = {
+      ...SAMPLE_SESSION,
+      scopes: ['gist', 'repo'],
+    };
+    expect(hasGistScope(repoSession)).toBe(true);
+    expect(hasPublicRepoScope(repoSession)).toBe(true);
+    expect(hasFullEducatorScopes(repoSession)).toBe(true);
+  });
+
+  it('hydrates session from /oauth/session when local storage is empty and logs out via /oauth/logout', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === 'https://auth.mlsascp.prof/oauth/session') {
+        expect(init?.credentials).toBe('include');
+        return new Response(
+          JSON.stringify({
+            access_token: 'gho_inherited',
+            scope: 'read:user user:email',
+            app: 'learner',
+            sso_configured: true,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url === 'https://api.github.com/user') {
+        return new Response(
+          JSON.stringify({
+            id: 42,
+            login: 'inherited_user',
+            name: 'Inherited User',
+            avatar_url: 'https://avatars.githubusercontent.com/u/42?v=4',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url === 'https://api.github.com/user/emails') {
+        return new Response(JSON.stringify([{ email: 'u@example.edu', verified: true }]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url === 'https://auth.mlsascp.prof/oauth/logout') {
+        expect(init?.method).toBe('POST');
+        expect(init?.credentials).toBe('include');
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const restored = await restoreGitHubSession();
+    expect(restored.inheritedFromSso).toBe(true);
+    expect(restored.session?.username).toBe('inherited_user');
+    expect(restored.session?.scopes).toEqual(['read:user', 'user:email']);
+
+    const localAgain = await restoreGitHubSession();
+    expect(localAgain.inheritedFromSso).toBe(false);
+    expect(localAgain.session?.username).toBe('inherited_user');
+
+    await signOutGitHub();
+    expect(
+      fetchMock.mock.calls.some(
+        ([callUrl]) => callUrl === 'https://auth.mlsascp.prof/oauth/logout',
+      ),
+    ).toBe(true);
+  });
+
+  it('shows Grant Gist & Contribution Access button only when missing educator scopes', async () => {
+    const user = userEvent.setup();
+    const learnerSession: GitHubSession = {
+      ...SAMPLE_SESSION,
+      scopes: ['read:user', 'user:email'],
+    };
+
+    const minimalManifest = {
+      totalQuestions: 10,
+      shards: [],
+      license: 'CC0-1.0',
+    } as unknown as ManifestData;
+
+    const { rerender } = render(
+      <Navbar
+        manifest={minimalManifest}
+        activeView="explore"
+        activeSemanticShardCount={0}
+        quizCount={0}
+        activeQuizQuestionCount={0}
+        backupStatus={null}
+        githubSession={learnerSession}
+        onSelectView={vi.fn()}
+        onOpenSemanticModal={vi.fn()}
+        onOpenQuizManager={vi.fn()}
+        onOpenFeedback={vi.fn()}
+        onGitHubLogin={vi.fn()}
+        onGitHubLogout={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByRole('button', { name: /@dr_mls/i }));
+    expect(
+      screen.getByRole('button', { name: /Grant Gist & Contribution Access/i }),
+    ).toBeInTheDocument();
+
+    rerender(
+      <Navbar
+        manifest={minimalManifest}
+        activeView="explore"
+        activeSemanticShardCount={0}
+        quizCount={0}
+        activeQuizQuestionCount={0}
+        backupStatus={null}
+        githubSession={SAMPLE_SESSION}
+        onSelectView={vi.fn()}
+        onOpenSemanticModal={vi.fn()}
+        onOpenQuizManager={vi.fn()}
+        onOpenFeedback={vi.fn()}
+        onGitHubLogin={vi.fn()}
+        onGitHubLogout={vi.fn()}
+      />,
+    );
+
+    expect(
+      screen.queryByRole('button', { name: /Grant Gist & Contribution Access/i }),
+    ).not.toBeInTheDocument();
   });
 });

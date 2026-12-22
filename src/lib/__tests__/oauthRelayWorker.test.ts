@@ -160,4 +160,167 @@ describe('github-oauth-relay worker', () => {
     expect(badRedirect.status).toBe(400);
     await expect(badRedirect.json()).resolves.toEqual({ error: 'invalid_redirect_uri' });
   });
+
+  it('sets encrypted HttpOnly .mlsascp.prof SSO cookie on exchange, hydrates via /oauth/session, and clears on /oauth/logout', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            access_token: 'gho_sso_token',
+            scope: 'read:user user:email',
+            token_type: 'bearer',
+          }),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'application/json; charset=utf-8' },
+          },
+        ),
+      ),
+    );
+
+    const ssoEnv: Env = {
+      ...BASE_ENV,
+      ALLOWED_ORIGINS: 'https://educators.mlsascp.prof,https://learners.mlsascp.prof',
+      SESSION_COOKIE_SECRET: 'super-secret-32-byte-encryption-key!',
+      SESSION_COOKIE_DOMAIN: '.mlsascp.prof',
+    };
+
+    const exchangeRes = await worker.fetch(
+      new Request('https://auth.mlsascp.prof/oauth/exchange', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ code: 'sso-code-123', app: 'learner' }),
+      }),
+      ssoEnv,
+    );
+    expect(exchangeRes.status).toBe(200);
+    expect(exchangeRes.headers.get('Access-Control-Allow-Credentials')).toBe('true');
+
+    const setCookie = exchangeRes.headers.get('Set-Cookie') ?? '';
+    expect(setCookie).toContain('mls_oer_sso=');
+    expect(setCookie).toContain('HttpOnly');
+    expect(setCookie).toContain('SameSite=Lax');
+    expect(setCookie).toContain('Secure');
+    expect(setCookie).toContain('Domain=.mlsascp.prof');
+
+    const cookiePair = setCookie.split(';')[0];
+
+    const sessionRes = await worker.fetch(
+      new Request('https://auth.mlsascp.prof/oauth/session', {
+        method: 'GET',
+        headers: {
+          Origin: 'https://educators.mlsascp.prof',
+          Cookie: cookiePair,
+        },
+      }),
+      ssoEnv,
+    );
+    expect(sessionRes.status).toBe(200);
+    expect(sessionRes.headers.get('Access-Control-Allow-Origin')).toBe(
+      'https://educators.mlsascp.prof',
+    );
+    expect(sessionRes.headers.get('Access-Control-Allow-Credentials')).toBe('true');
+    await expect(sessionRes.json()).resolves.toEqual({
+      access_token: 'gho_sso_token',
+      scope: 'read:user user:email',
+      app: 'learner',
+      sso_configured: true,
+    });
+
+    const missingRes = await worker.fetch(
+      new Request('https://auth.mlsascp.prof/oauth/session', {
+        method: 'GET',
+        headers: { Origin: 'https://educators.mlsascp.prof' },
+      }),
+      ssoEnv,
+    );
+    await expect(missingRes.json()).resolves.toEqual({
+      access_token: null,
+      sso_configured: true,
+    });
+
+    const tamperedRes = await worker.fetch(
+      new Request('https://auth.mlsascp.prof/oauth/session', {
+        method: 'GET',
+        headers: {
+          Origin: 'https://educators.mlsascp.prof',
+          Cookie: 'mls_oer_sso=not-a-valid-encrypted-cookie',
+        },
+      }),
+      ssoEnv,
+    );
+    await expect(tamperedRes.json()).resolves.toEqual({
+      access_token: null,
+      sso_configured: true,
+    });
+
+    const logoutRes = await worker.fetch(
+      new Request('https://auth.mlsascp.prof/oauth/logout', {
+        method: 'POST',
+        headers: { Origin: 'https://educators.mlsascp.prof' },
+      }),
+      ssoEnv,
+    );
+    expect(logoutRes.status).toBe(200);
+    await expect(logoutRes.json()).resolves.toEqual({ ok: true });
+    const clearCookie = logoutRes.headers.get('Set-Cookie') ?? '';
+    expect(clearCookie).toContain('mls_oer_sso=');
+    expect(clearCookie).toContain('Max-Age=0');
+    expect(clearCookie).toContain('Domain=.mlsascp.prof');
+  });
+
+  it('clears SSO cookie on shared_device exchange, supports CloudFront proxied Origin, and omits Domain on localhost', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async () =>
+        new Response(JSON.stringify({ access_token: 'gho_shared', scope: 'gist' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        }),
+      ),
+    );
+
+    const ssoEnv: Env = {
+      ...BASE_ENV,
+      ALLOWED_ORIGINS: 'https://educators.mlsascp.prof,http://localhost:5173',
+      SESSION_COOKIE_SECRET: 'super-secret-32-byte-encryption-key!',
+      SESSION_COOKIE_DOMAIN: '.mlsascp.prof',
+    };
+
+    const sharedRes = await worker.fetch(
+      new Request('https://mls-oer-github-oauth-relay.example.workers.dev/oauth/exchange', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://educators.mlsascp.prof',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ code: 'shared-code', shared_device: true }),
+      }),
+      ssoEnv,
+    );
+    expect(sharedRes.status).toBe(200);
+    const sharedCookie = sharedRes.headers.get('Set-Cookie') ?? '';
+    expect(sharedCookie).toContain('Max-Age=0');
+    expect(sharedCookie).toContain('Domain=.mlsascp.prof');
+
+    const localRes = await worker.fetch(
+      new Request('http://localhost:8787/oauth/exchange', {
+        method: 'POST',
+        headers: {
+          Origin: 'http://localhost:5173',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ code: 'local-code' }),
+      }),
+      ssoEnv,
+    );
+    expect(localRes.status).toBe(200);
+    const localCookie = localRes.headers.get('Set-Cookie') ?? '';
+    expect(localCookie).toContain('mls_oer_sso=');
+    expect(localCookie).not.toContain('Domain=');
+  });
 });

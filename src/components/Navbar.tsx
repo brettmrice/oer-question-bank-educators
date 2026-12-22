@@ -17,7 +17,12 @@ import { LocalOnlyGitHubButton } from '@/components/LocalOnlyGitHubButton';
 import { LocalOnlyModal } from '@/components/LocalOnlyModal';
 import { GitHubIcon } from '@/components/ui/GitHubIcon';
 import { Badge, Button, Separator } from '@/components/ui/primitives';
-import type { GitHubSession } from '@/lib/githubAuth';
+import { getGitHubConfig } from '@/config/github';
+import {
+  hasFullEducatorScopes,
+  startGitHubOAuthFlow,
+  type GitHubSession,
+} from '@/lib/githubAuth';
 import type { BackupStatus } from '@/lib/quizStore';
 import type { ManifestData } from '@/types/question';
 
@@ -270,6 +275,27 @@ export function Navbar({
                             </span>{' '}
                             {new Date(githubSession.connectedAt).toLocaleString()}
                           </div>
+                        </div>
+                      )}
+
+                      {githubSession && !hasFullEducatorScopes(githubSession) && (
+                        <div className="rounded-lg border border-amber-300/80 bg-amber-50/90 dark:border-amber-800/80 dark:bg-amber-950/40 px-2.5 py-2 text-[11px] text-amber-950 dark:text-amber-200 space-y-1.5">
+                          <p>Signed in with basic permissions (inherited from Learner).</p>
+                          {getGitHubConfig().isOAuthConfigured && (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => {
+                                setProfileOpen(false);
+                                startGitHubOAuthFlow({
+                                  sharedDevice: githubSession.sharedDevice,
+                                });
+                              }}
+                              className="w-full h-7 text-[11px] bg-[var(--bg-surface)]"
+                            >
+                              Grant Gist &amp; Contribution Access
+                            </Button>
+                          )}
                         </div>
                       )}
 

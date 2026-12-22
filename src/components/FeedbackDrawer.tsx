@@ -21,6 +21,7 @@ import {
   type GitHubIssueSummary,
 } from '@/lib/githubApi';
 import {
+  hasPublicRepoScope,
   signInWithPersonalToken,
   signOutGitHub,
   startGitHubOAuthFlow,
@@ -531,12 +532,26 @@ export function FeedbackDrawer({
                 <ExternalLink className="h-3 w-3" />
               </a>
 
-              {githubSession && (
-                <Button type="submit" variant="primary" size="sm" disabled={submittingIssue}>
-                  <Send className="h-3.5 w-3.5" />
-                  {submittingIssue ? 'Submitting...' : 'Submit via GitHub API'}
-                </Button>
-              )}
+              {githubSession &&
+                (hasPublicRepoScope(githubSession) ? (
+                  <Button type="submit" variant="primary" size="sm" disabled={submittingIssue}>
+                    <Send className="h-3.5 w-3.5" />
+                    {submittingIssue ? 'Submitting...' : 'Submit via GitHub API'}
+                  </Button>
+                ) : (
+                  cfg.isOAuthConfigured && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() =>
+                        startGitHubOAuthFlow({ sharedDevice: githubSession.sharedDevice })
+                      }
+                    >
+                      Grant GitHub Contribution Access
+                    </Button>
+                  )
+                ))}
             </div>
           </form>
         )}

@@ -47,9 +47,9 @@ import {
 import {
   completeGitHubOAuthCallback,
   consumePendingJoinCode,
-  getGitHubSession,
   getUserScopeKey,
   isEducatorContributor,
+  restoreGitHubSession,
   signOutGitHub,
   startGitHubOAuthFlow,
   type GitHubSession,
@@ -246,7 +246,7 @@ export function LearnerApp(): React.ReactElement {
         if (pendingJoin) {
           setInitialInviteCode(pendingJoin);
         }
-        const session = oauthResult.session ?? (await getGitHubSession());
+        const session = oauthResult.session ?? (await restoreGitHubSession()).session;
         if (session) {
           setActiveWorkspaceScope(`user:${getUserScopeKey(session)}`);
           setGithubSession(session);
