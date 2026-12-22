@@ -13,8 +13,10 @@ import {
   exportD2LGradebookCsv,
   type GradeAggregation,
 } from '@/lib/exporters/gradebookExporters';
+import { getLearnerAppBaseUrl } from '@/config/appMode';
 import {
   createEducatorCourse,
+  deleteCourseAssignment,
   fetchCourseRoster,
   fetchCourseSharedAttempts,
   fetchEducatorCourses,
@@ -146,6 +148,7 @@ export function CoursesLearnersView({
   };
 
   return (
+    <div className="flex-1 min-h-0 overflow-y-auto">
     <div className="mx-auto max-w-[1600px] space-y-6 px-4 py-6 sm:px-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
@@ -245,7 +248,7 @@ export function CoursesLearnersView({
                           variant="ghost"
                           size="sm"
                           onClick={() => {
-                            const url = `https://learners.mlsascp.prof/?join=${activeCourse.inviteCode}`;
+                            const url = `${getLearnerAppBaseUrl()}/?join=${encodeURIComponent(activeCourse.inviteCode)}`;
                             void navigator.clipboard?.writeText(url);
                             onNotice?.('Copied learner invite link!');
                           }}
@@ -346,12 +349,51 @@ export function CoursesLearnersView({
                       </div>
                     </Card>
                   )}
+                  {assignments.length > 0 && (
+                    <Card className="p-4">
+                      <h3 className="mb-3 text-sm font-bold text-[var(--text-primary)]">
+                        Assigned Quizzes ({assignments.length})
+                      </h3>
+                      <div className="space-y-2">
+                        {assignments.map((asg) => (
+                          <div
+                            key={asg.id}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-color)] px-3 py-2 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-semibold text-[var(--text-primary)]">{asg.title}</div>
+                              <div className="text-[11px] text-[var(--text-secondary)]">
+                                {asg.mode === 'exam' ? 'Exam' : 'Tutor'} • {asg.feedbackPolicy}
+                                {asg.dueAt ? ` • Due ${new Date(asg.dueAt).toLocaleString()}` : ''}
+                                {asg.maxAttempts ? ` • Max ${asg.maxAttempts} attempt(s)` : ''}
+                              </div>
+                            </div>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="h-7 text-xs text-rose-600 hover:bg-rose-50 dark:text-rose-400"
+                              onClick={async () => {
+                                if (!githubToken) return;
+                                await deleteCourseAssignment(githubToken, asg.id);
+                                await loadCourseDetail();
+                                await loadCourses();
+                                onNotice?.(`Removed assignment "${asg.title}".`);
+                              }}
+                            >
+                              Delete
+                            </Button>
+                          </div>
+                        ))}
+                      </div>
+                    </Card>
+                  )}
                 </>
               )}
             </div>
           </div>
         </>
       )}
+    </div>
     </div>
   );
 }

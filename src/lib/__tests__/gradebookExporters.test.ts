@@ -84,16 +84,25 @@ const attempts: EducatorSharedAttempt[] = [
 describe('gradebookExporters', () => {
   it('exports D2L Brightspace CSV with best/latest/average aggregation', () => {
     const best = exportD2LGradebookCsv(roster, assignments, attempts, 'best');
-    expect(best).toContain('OrgDefinedId,Username,Last Name,First Name,Week 1 Quiz Points Grade,End-of-Line Indicator');
+    expect(best).toContain(
+      'OrgDefinedId,Username,Last Name,First Name,Week 1 Quiz Points Grade <Numeric MaxPoints:100>,End-of-Line Indicator',
+    );
     expect(best).toContain('900111222,jdoe,Doe,Jane,90,#');
 
     const avg = exportD2LGradebookCsv(roster, assignments, attempts, 'average');
     expect(avg).toContain('900111222,jdoe,Doe,Jane,80,#');
   });
 
-  it('exports Canvas CSV format', () => {
+  it('exports Canvas CSV format with Points Possible row and formula sanitization', () => {
     const csv = exportCanvasGradebookCsv(roster, assignments, attempts, 'latest');
-    expect(csv).toContain('Student,ID,SIS User ID,Week 1 Quiz (asg_1)');
-    expect(csv).toContain('Jane Doe,900111222,jdoe,90');
+    expect(csv).toContain('Student,ID,SIS User ID,SIS Login ID,Section,Week 1 Quiz (asg_1)');
+    expect(csv).toContain('Points Possible,,,,,100');
+    expect(csv).toContain('Jane Doe,900111222,jdoe,jdoe,,90');
+
+    const formulaRoster: EducatorRosterLearner[] = [
+      { ...roster[0], courseDisplayName: '=CMD("calc")' },
+    ];
+    const safeCsv = exportCanvasGradebookCsv(formulaRoster, assignments, attempts, 'latest');
+    expect(safeCsv).toContain("'=CMD");
   });
 });

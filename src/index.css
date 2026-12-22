@@ -74,6 +74,10 @@
   --rocket-smoke: rgba(239, 225, 206, 0.34);
 }
 
+html {
+  scrollbar-gutter: stable;
+}
+
 body {
   font-family: var(--font-sans);
   background-color: var(--bg-primary);
@@ -174,6 +178,36 @@ body {
 
 .animate-card-enter {
   animation: card-enter 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes header-notice-in {
+  from {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes header-notice-out {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.98);
+  }
+}
+
+.animate-header-notice-in {
+  animation: header-notice-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-header-notice-out {
+  animation: header-notice-out 180ms cubic-bezier(0.4, 0, 1, 1) forwards;
 }
 
 @keyframes return-chevron-nudge {
@@ -327,17 +361,97 @@ body {
   opacity: 0;
 }
 
+.sliding-pill-indicator {
+  will-change: transform, width, height;
+}
+
+.sliding-pill-indicator-animated {
+  transition:
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    width 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes semantic-neon-trace {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.semantic-input-icon {
+  transition: opacity 200ms ease;
+}
+
+.semantic-input-neon-trace {
+  opacity: 0;
+  overflow: hidden;
+  transition: opacity 200ms ease;
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z'/%3E%3Cpath d='M20 3v4'/%3E%3Cpath d='M22 5h-4'/%3E%3Cpath d='M4 17v2'/%3E%3Cpath d='M5 18H3'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z'/%3E%3Cpath d='M20 3v4'/%3E%3Cpath d='M22 5h-4'/%3E%3Cpath d='M4 17v2'/%3E%3Cpath d='M5 18H3'/%3E%3C/svg%3E");
+  -webkit-mask-size: contain;
+  mask-size: contain;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  mask-position: center;
+}
+
+.semantic-input-neon-trace::before {
+  content: "";
+  position: absolute;
+  inset: -50%;
+  background: conic-gradient(
+    from 0deg,
+    #ff00e5,
+    #b026ff,
+    #00e5ff,
+    #00ff88,
+    #ff2a85,
+    #ff00e5
+  );
+  will-change: transform;
+  animation: semantic-neon-trace 3s linear infinite;
+  animation-play-state: paused;
+}
+
+.semantic-search-input-wrap:focus-within .semantic-input-icon {
+  opacity: 0;
+}
+
+.semantic-search-input-wrap:focus-within .semantic-input-neon-trace {
+  opacity: 1;
+}
+
+.semantic-search-input-wrap:focus-within .semantic-input-neon-trace::before {
+  animation-play-state: running;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-return-chevron-nudge,
   .return-card:hover .return-chevron-hover,
   .animate-return-border-pulse,
   .animate-drop-indicator-in,
-  .animate-drag-preview-squeeze {
+  .animate-drag-preview-squeeze,
+  .animate-header-notice-in,
+  .animate-header-notice-out,
+  .semantic-input-neon-trace::before {
     animation: none;
+  }
+
+  .animate-header-notice-in,
+  .animate-header-notice-out {
+    animation-duration: 0.01ms !important;
   }
 
   .quiz-morph-icon,
   .quiz-morph-icon line {
+    transition: none !important;
+  }
+
+  .sliding-pill-indicator-animated {
     transition: none !important;
   }
 }

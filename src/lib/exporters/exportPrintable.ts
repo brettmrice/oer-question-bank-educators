@@ -1,3 +1,4 @@
+import { formatMarkdownToHtml } from '@/lib/formattedText';
 import {
   buildFullPoolDelivery,
   hasQuizSectionsOrGroups,
@@ -176,12 +177,12 @@ export function buildPrintableHtml(
     const opts = q.options
       .map(
         (o) =>
-          `<li><strong>${escapeHtml(o.label)})</strong> ${escapeHtml(o.text)}</li>`,
+          `<li><strong>${escapeHtml(o.label)})</strong> ${formatMarkdownToHtml(o.text)}</li>`,
       )
       .join('');
     return `
         <article class="question">
-          <p class="stem"><strong>${escapeHtml(item.displayLabel)}.</strong> <span class="pts">(${pts} pt${pts === 1 ? '' : 's'})</span> ${escapeHtml(q.questionText)}</p>
+          <p class="stem"><strong>${escapeHtml(item.displayLabel)}.</strong> <span class="pts">(${pts} pt${pts === 1 ? '' : 's'})</span> ${formatMarkdownToHtml(q.questionText)}</p>
           <ul class="options">${opts}</ul>
         </article>`;
   };
@@ -225,7 +226,7 @@ export function buildPrintableHtml(
               .filter((o) => o.feedback)
               .map(
                 (o) =>
-                  `<li><strong>${escapeHtml(o.label)})</strong> ${escapeHtml(o.feedback)}</li>`,
+                  `<li><strong>${escapeHtml(o.label)})</strong> ${formatMarkdownToHtml(o.feedback)}</li>`,
               )
               .join('');
             return `
@@ -234,7 +235,7 @@ export function buildPrintableHtml(
                 <p class="meta">${escapeHtml(formatAscpBreadcrumb(q.ascpPath))}</p>
                 ${q.objective ? `<p class="meta"><strong>Objective:</strong> ${escapeHtml(q.objective)}</p>` : ''}
                 <ul>${fbs}</ul>
-                ${q.hint ? `<p class="meta"><strong>Hint:</strong> ${escapeHtml(q.hint)}</p>` : ''}
+                ${q.hint ? `<p class="meta"><strong>Hint:</strong> ${formatMarkdownToHtml(q.hint)}</p>` : ''}
               </div>`;
           })
           .join('\n')}

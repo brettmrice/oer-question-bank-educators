@@ -1,33 +1,63 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { AdaptiveExamView } from '@/components/AdaptiveExamView';
-import { Button, Card } from '@/components/ui/primitives';
-import { AssessmentBuilderView, type BuildRequest } from '@/learner/AssessmentBuilderView';
+import {
+  ASSESSMENT_PREPARE_HOLD_MS,
+  AssessmentDeliveryLayout,
+  AssessmentPreparingCard,
+} from '@/components/AssessmentDeliveryShell';
+import { LocalOnlyGitHubButton } from '@/components/LocalOnlyGitHubButton';
+import { Card } from '@/components/ui/primitives';
 import { AssessmentsHubView } from '@/learner/AssessmentsHubView';
+import {
+  createInitialAssessmentsSessionState,
+  createInitialCustomBuildSessionState,
+  type AssessmentsSessionState,
+} from '@/learner/assessmentsSessionState';
+import { type CustomBuildLaunchPayload } from '@/learner/CustomBuildPanel';
 import { AttemptHistoryView } from '@/learner/AttemptHistoryView';
 import { LearnerExamRunner } from '@/learner/LearnerExamRunner';
+import {
+  LearnerHeaderNoticeOverlay,
+  type LearnerNotice,
+  type LearnerNoticeTone,
+} from '@/learner/LearnerHeaderNoticeOverlay';
 import { LearnerNavbar, type LearnerTab } from '@/learner/LearnerNavbar';
 import { LearnerStatsView } from '@/learner/LearnerStatsView';
 import { MyEducatorsView } from '@/learner/MyEducatorsView';
 import {
+  db,
   setActiveWorkspaceScope,
+  type AdaptiveAttemptRecord,
   type LearnerAttemptRecord,
   type QuestionMasteryRecord,
 } from '@/lib/db';
 import {
+  allocateDisciplineQuotas,
+  buildInterleavedDisciplineSchedule,
+  calibrateItemDifficulty,
+  thetaToScaledScore,
+} from '@/lib/adaptiveEngine';
+import {
   ensureShardsRegistered,
   fetchQuestionsByIds,
   getDuckDB,
-  queryQuestions,
+  queryCandidateQuestionsForBuilder,
 } from '@/lib/duckdb';
 import {
   completeGitHubOAuthCallback,
+  consumePendingJoinCode,
   getGitHubSession,
   getUserScopeKey,
+  isEducatorContributor,
   signOutGitHub,
   startGitHubOAuthFlow,
   type GitHubSession,
 } from '@/lib/githubAuth';
+import { VocabularyIndex } from '@/lib/fuzzySearch';
+import { setSearchVocabulary } from '@/lib/queryBuilder';
+import { fetchPrebuiltFromGist } from '@/lib/githubApi';
+import { parsePrebuiltLocationHash } from '@/lib/prebuiltShare';
 import {
   fetchBenchmarkSummary,
   fetchEnrollments,
@@ -43,33 +73,33 @@ import {
   type GlobalBenchmarkSummary,
   type LearnerEnrollment,
   type QuestionBenchmark,
-  type RemoteAssignment,
 } from '@/lib/learnerApi';
 import {
+  deleteLearnerAttempt,
   getLocalGuestLearnerAttemptCount,
   importLocalLearnerAttemptsToAccount,
   listLearnerAttempts,
   listQuestionMastery,
+  recordAdaptiveAttemptAsLearnerAttempt,
+  recordAdaptiveCompletionAsLearnerAttempt,
   saveLearnerAttempt,
+  setLearnerAttemptArchived,
   syncAttemptsFromRemote,
   toggleQuestionBookmark,
 } from '@/lib/learnerAttemptStore';
+import { resolveCustomBuildHistoryTitle } from '@/lib/learnerAssessmentBuilder';
 import {
-  computeWeakestTopics,
-  countSpacedRepetitionDue,
-  getShardsForTopics,
-  selectBookmarkedQuestionIds,
-  selectMissedQuestionIds,
-  selectSpacedRepetitionDueIds,
   selectTopicGuidelineQuestions,
-  type BuilderMode,
+  type TopicBuilderCriteria,
 } from '@/lib/learnerBuilderEngine';
-import { fetchManifest, fetchPrebuiltCatalog } from '@/lib/manifest';
-import { DEFAULT_FILTERS, type ManifestData, type PreBuiltQuizSummary, type QuestionRecord } from '@/types/question';
+import { fetchManifest, fetchPrebuiltCatalog, fetchVocabulary } from '@/lib/manifest';
+import { DEFAULT_FILTERS, type AdaptiveMode, type ManifestData, type PreBuiltQuizSummary, type QuestionRecord } from '@/types/question';
+import { cn } from '@/lib/utils';
 
 interface ActiveRunnerSession {
   attemptId: string;
   title: string;
+  historyTitle?: string;
   mode: 'tutor' | 'exam';
   sourceType: LearnerAttemptRecord['sourceType'];
   sourceId?: string | null;
@@ -80,15 +110,31 @@ interface ActiveRunnerSession {
   dueAt?: string | null;
   timeLimitSeconds: number | null;
   questions: QuestionRecord[];
+  endless?: boolean;
+  resumeAttempt?: LearnerAttemptRecord;
+  reviewMode?: boolean;
+  fromCustomBuilder?: boolean;
+}
+
+interface PreparingAssessmentState {
+  action: 'preparing' | 'resuming' | 'reviewing';
+  title: string;
+  progress: number | null;
+  error: string | null;
+  retry: () => void;
 }
 
 export function LearnerApp(): React.ReactElement {
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     if (typeof window === 'undefined') return 'light';
-    return window.localStorage.getItem('mls_oer_theme') === 'dark' ? 'dark' : 'light';
+    const saved = window.localStorage.getItem('oer_theme') ?? window.localStorage.getItem('mls_oer_theme');
+    if (saved === 'dark' || saved === 'light') return saved;
+    return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
   });
   const [activeTab, setActiveTab] = useState<LearnerTab>('assessments');
-  const [builderInitialMode, setBuilderInitialMode] = useState<BuilderMode>('topics');
+  const [assessmentsSession, setAssessmentsSession] = useState<AssessmentsSessionState>(
+    createInitialAssessmentsSessionState,
+  );
   const [manifest, setManifest] = useState<ManifestData | null>(null);
   const [prebuilts, setPrebuilts] = useState<PreBuiltQuizSummary[]>([]);
   const [loadingInit, setLoadingInit] = useState(true);
@@ -96,6 +142,7 @@ export function LearnerApp(): React.ReactElement {
 
   const [githubSession, setGithubSession] = useState<GitHubSession | null>(null);
   const [githubAuthBusy, setGithubAuthBusy] = useState(false);
+  const [localOnlyOpen, setLocalOnlyOpen] = useState(false);
   const [contributeBenchmarks, setContributeBenchmarks] = useState(true);
   const [dailyGoalQuestions, setDailyGoalQuestions] = useState(20);
   const [syncStatusLabel, setSyncStatusLabel] = useState<string | null>(null);
@@ -108,30 +155,49 @@ export function LearnerApp(): React.ReactElement {
   const [questionBenchmarks, setQuestionBenchmarks] = useState<Record<string, QuestionBenchmark>>({});
 
   const [activeRunner, setActiveRunner] = useState<ActiveRunnerSession | null>(null);
-  const [activeAdaptive, setActiveAdaptive] = useState<PreBuiltQuizSummary | null>(null);
+  const [preparingSession, setPreparingSession] = useState<PreparingAssessmentState | null>(null);
+  const [exitedCustomBuild, setExitedCustomBuild] = useState<{
+    title: string;
+    historyTitle: string;
+    savedToHistory: boolean;
+    attemptRecord: LearnerAttemptRecord;
+  } | null>(null);
+  const [activeAdaptive, setActiveAdaptive] = useState<{
+    quiz: PreBuiltQuizSummary;
+    questionCount?: number;
+    mode?: AdaptiveMode;
+    endless?: boolean;
+    autoStart?: boolean;
+    resumeAttempt?: AdaptiveAttemptRecord;
+  } | null>(null);
   const [isBuilding, setIsBuilding] = useState(false);
-  const [buildError, setBuildError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<LearnerNotice | null>(null);
+  const noticeIdRef = useRef(0);
 
-  const [initialInviteCode] = useState<string>(() => {
+  const [initialInviteCode, setInitialInviteCode] = useState<string>(() => {
     if (typeof window === 'undefined') return '';
-    return new URLSearchParams(window.location.search).get('join')?.toUpperCase() ?? '';
+    return (
+      new URLSearchParams(window.location.search).get('join')?.toUpperCase() ||
+      consumePendingJoinCode()
+    );
   });
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
     try {
-      window.localStorage.setItem('mls_oer_theme', theme);
+      window.localStorage.setItem('oer_theme', theme);
     } catch {
       // ignore storage errors
     }
   }, [theme]);
 
+  const canAccessEducators = useMemo(() => isEducatorContributor(githubSession), [githubSession]);
+
   useEffect(() => {
-    if (initialInviteCode) {
-      setActiveTab('educators');
+    if (activeTab === 'educators' && !canAccessEducators) {
+      setActiveTab('assessments');
     }
-  }, [initialInviteCode]);
+  }, [activeTab, canAccessEducators]);
 
   const refreshLocalState = useCallback(async () => {
     const [att, mas] = await Promise.all([listLearnerAttempts(), listQuestionMastery()]);
@@ -173,6 +239,13 @@ export function LearnerApp(): React.ReactElement {
         setPrebuilts(loadedPrebuilts);
 
         const oauthResult = await completeGitHubOAuthCallback();
+        if (oauthResult.error) {
+          showNotice(oauthResult.error, 'error');
+        }
+        const pendingJoin = consumePendingJoinCode();
+        if (pendingJoin) {
+          setInitialInviteCode(pendingJoin);
+        }
         const session = oauthResult.session ?? (await getGitHubSession());
         if (session) {
           setActiveWorkspaceScope(`user:${getUserScopeKey(session)}`);
@@ -181,6 +254,93 @@ export function LearnerApp(): React.ReactElement {
           setGuestImportCount(pendingGuest);
         } else {
           setActiveWorkspaceScope('local');
+        }
+
+        // Load fuzzy search vocabulary lazily in background
+        fetchVocabulary(loadedManifest)
+          .then((entries) => {
+            if (!cancelled) setSearchVocabulary(new VocabularyIndex(entries));
+          })
+          .catch(() => undefined);
+
+        // Support #prebuilt=... share links on Learner app
+        if (typeof window !== 'undefined' && window.location.hash.includes('prebuilt=')) {
+          const parsedHash = parsePrebuiltLocationHash(window.location.hash);
+          if (parsedHash?.kind === 'catalog' && parsedHash.refId) {
+            const cat = loadedPrebuilts.find((p) => p.id === parsedHash.refId);
+            if (cat) {
+              if (cat.kind === 'adaptive') {
+                setActiveAdaptive({ quiz: cat, autoStart: false });
+              } else {
+                void handleStartPrebuilt(cat, parsedHash.mode === 'practice' ? 'tutor' : 'exam');
+              }
+            }
+          } else if (parsedHash?.kind === 'lz' && parsedHash.payload) {
+            const shared = parsedHash.payload;
+            void runWithPreparingScreen({
+              action: 'preparing',
+              title: shared.title,
+              retry: () => {
+                void runWithPreparingScreen({
+                  action: 'preparing',
+                  title: shared.title,
+                  retry: () => undefined,
+                  task: async (setProgress) => {
+                    setProgress(40);
+                    const qs = await loadQuestionsWithBenchmarks(shared.questionIds);
+                    if (qs.length === 0) throw new Error('Could not load questions for this link.');
+                    setProgress(85);
+                    return {
+                      attemptId: `att_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+                      title: shared.title,
+                      mode: parsedHash.mode === 'practice' ? 'tutor' : 'exam',
+                      sourceType: 'prebuilt',
+                      timeLimitSeconds: null,
+                      questions: qs,
+                    };
+                  },
+                });
+              },
+              task: async (setProgress) => {
+                setProgress(40);
+                const qs = await loadQuestionsWithBenchmarks(shared.questionIds);
+                if (cancelled || qs.length === 0) return null;
+                setProgress(85);
+                return {
+                  attemptId: `att_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+                  title: shared.title,
+                  mode: parsedHash.mode === 'practice' ? 'tutor' : 'exam',
+                  sourceType: 'prebuilt',
+                  timeLimitSeconds: null,
+                  questions: qs,
+                };
+              },
+            });
+          } else if (parsedHash?.kind === 'gist' && parsedHash.refId) {
+            const refId = parsedHash.refId;
+            void runWithPreparingScreen({
+              action: 'preparing',
+              title: 'Shared Assessment',
+              retry: () => undefined,
+              task: async (setProgress) => {
+                setProgress(25);
+                const shared = await fetchPrebuiltFromGist(refId);
+                setPreparingSession((prev) => (prev ? { ...prev, title: shared.title } : prev));
+                setProgress(55);
+                const qs = await loadQuestionsWithBenchmarks(shared.questionIds);
+                if (cancelled || qs.length === 0) return null;
+                setProgress(85);
+                return {
+                  attemptId: `att_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+                  title: shared.title,
+                  mode: parsedHash.mode === 'practice' ? 'tutor' : 'exam',
+                  sourceType: 'prebuilt',
+                  timeLimitSeconds: null,
+                  questions: qs,
+                };
+              },
+            });
+          }
         }
 
         await refreshLocalState();
@@ -205,12 +365,32 @@ export function LearnerApp(): React.ReactElement {
     };
   }, [refreshLocalState, refreshRemoteState]);
 
-  const showNotice = useCallback((msg: string) => {
-    setNotice(msg);
-    window.setTimeout(() => {
-      setNotice((curr) => (curr === msg ? null : curr));
-    }, 4500);
+  const showNotice = useCallback((message: string, tone: LearnerNoticeTone = 'info') => {
+    noticeIdRef.current += 1;
+    setNotice({ id: noticeIdRef.current, message, tone });
   }, []);
+
+  const handleAdaptiveNotice = useCallback(
+    (msg: string) => {
+      const tone: LearnerNoticeTone = /time expired/i.test(msg) ? 'info' : 'error';
+      showNotice(msg, tone);
+    },
+    [showNotice],
+  );
+
+  useEffect(() => {
+    if (loadingInit || !initialInviteCode) return;
+    if (canAccessEducators) {
+      setActiveTab('educators');
+      return;
+    }
+    showNotice(
+      githubSession
+        ? 'Course enrollment requires a verified institutional email on your GitHub account.'
+        : 'Sign in with a GitHub account that has a verified institutional email to join a course.',
+      'info',
+    );
+  }, [loadingInit, initialInviteCode, canAccessEducators, githubSession, showNotice]);
 
   const loadQuestionsWithBenchmarks = useCallback(
     async (questionIds: string[], overrides?: Record<string, QuestionRecord>): Promise<QuestionRecord[]> => {
@@ -233,156 +413,159 @@ export function LearnerApp(): React.ReactElement {
     [manifest],
   );
 
+  const runWithPreparingScreen = useCallback(
+    async (opts: {
+      action: 'preparing' | 'resuming' | 'reviewing';
+      title: string;
+      task: (setProgress: (pct: number) => void) => Promise<ActiveRunnerSession | null>;
+      retry: () => void;
+    }) => {
+      setIsBuilding(true);
+      setPreparingSession({
+        action: opts.action,
+        title: opts.title,
+        progress: 15,
+        error: null,
+        retry: opts.retry,
+      });
+      const setProgress = (pct: number) => {
+        setPreparingSession((prev) => (prev ? { ...prev, progress: pct } : prev));
+      };
+      try {
+        const nextRunner = await opts.task(setProgress);
+        if (!nextRunner) {
+          return;
+        }
+        setProgress(100);
+        await new Promise<void>((resolve) => setTimeout(resolve, ASSESSMENT_PREPARE_HOLD_MS));
+        setPreparingSession(null);
+        setActiveRunner(nextRunner);
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : opts.action === 'resuming'
+              ? 'Failed to resume assessment.'
+              : 'Failed to prepare assessment.';
+        setPreparingSession((prev) => (prev ? { ...prev, error: msg, progress: null } : prev));
+      } finally {
+        setIsBuilding(false);
+      }
+    },
+    [],
+  );
+
   const handleStartPrebuilt = async (quiz: PreBuiltQuizSummary, mode: 'tutor' | 'exam') => {
-    try {
-      setIsBuilding(true);
-      const questions = await loadQuestionsWithBenchmarks(quiz.questionIds);
-      if (questions.length === 0) {
-        showNotice('Could not load questions for this assessment.');
-        return;
-      }
-      setActiveRunner({
-        attemptId: `att_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
-        title: quiz.title,
-        mode,
-        sourceType: 'prebuilt',
-        sourceId: quiz.id,
-        timeLimitSeconds: mode === 'exam' ? Math.max(300, questions.length * 90) : null,
-        questions,
-      });
-    } finally {
-      setIsBuilding(false);
-    }
+    await runWithPreparingScreen({
+      action: 'preparing',
+      title: quiz.title,
+      retry: () => void handleStartPrebuilt(quiz, mode),
+      task: async (setProgress) => {
+        setProgress(35);
+        const questions = await loadQuestionsWithBenchmarks(quiz.questionIds);
+        if (questions.length === 0) {
+          throw new Error('Could not load questions for this assessment.');
+        }
+        setProgress(85);
+        return {
+          attemptId: `att_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+          title: quiz.title,
+          mode,
+          sourceType: 'prebuilt',
+          sourceId: quiz.id,
+          timeLimitSeconds:
+            mode === 'exam'
+              ? quiz.estimatedMinutes && quiz.estimatedMinutes > 0
+                ? quiz.estimatedMinutes * 60
+                : Math.max(300, questions.length * 90)
+              : null,
+          questions,
+        };
+      },
+    });
   };
 
-  const handleStartAssignment = async (assignment: RemoteAssignment, courseTitle: string) => {
-    const qIds = Array.isArray(assignment.payload?.questionIds) ? assignment.payload.questionIds : [];
-    if (qIds.length === 0) {
-      showNotice('This assignment has no questions configured.');
-      return;
-    }
-    try {
-      setIsBuilding(true);
-      const overrides = assignment.payload?.questionOverrides as Record<string, QuestionRecord> | undefined;
-      const questions = await loadQuestionsWithBenchmarks(qIds, overrides);
-      setActiveRunner({
-        attemptId: `att_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
-        title: assignment.title,
-        mode: assignment.mode,
-        sourceType: 'assigned',
-        sourceId: assignment.id,
-        assignmentId: assignment.id,
-        courseId: assignment.courseId,
-        courseTitle,
-        feedbackPolicy: assignment.feedbackPolicy,
-        dueAt: assignment.dueAt,
-        timeLimitSeconds: assignment.timeLimitSeconds,
-        questions,
-      });
-    } finally {
-      setIsBuilding(false);
-    }
+  const handleLaunchCustomBuild = async (payload: CustomBuildLaunchPayload) => {
+    if (!manifest || payload.questionIds.length === 0) return;
+    const displayTitle = payload.title.trim() || 'Custom Build';
+    await runWithPreparingScreen({
+      action: 'preparing',
+      title: displayTitle,
+      retry: () => void handleLaunchCustomBuild(payload),
+      task: async (setProgress) => {
+        setProgress(35);
+        const questions = await loadQuestionsWithBenchmarks(payload.questionIds);
+        if (questions.length === 0) {
+          throw new Error('Could not load questions for this custom build.');
+        }
+        setProgress(85);
+        const historyTitle = resolveCustomBuildHistoryTitle(
+          displayTitle,
+          attempts.map((a) => a.title),
+        );
+        setExitedCustomBuild(null);
+        return {
+          attemptId: `att_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+          title: displayTitle,
+          historyTitle,
+          mode: payload.mode,
+          sourceType: 'custom',
+          timeLimitSeconds: payload.timeLimitSeconds,
+          questions,
+          endless: Boolean(payload.endless),
+          fromCustomBuilder: true,
+        };
+      },
+    });
   };
 
-  const handleBuildAndStart = async (req: BuildRequest) => {
+  const handlePracticeWeakTopic = async (disciplineCode: string, topicCode: string) => {
     if (!manifest) return;
-    setBuildError(null);
-    setIsBuilding(true);
-    try {
-      let selected: QuestionRecord[] = [];
-      const masteryMap = new Map(mastery.map((m) => [m.questionId, m]));
-
-      if (req.mode === 'topics' && req.topicCriteria) {
-        const shards = getShardsForTopics(
+    const drillTitle = `Drill: ${topicCode}`;
+    await runWithPreparingScreen({
+      action: 'preparing',
+      title: drillTitle,
+      retry: () => void handlePracticeWeakTopic(disciplineCode, topicCode),
+      task: async (setProgress) => {
+        setProgress(30);
+        const masteryMap = new Map(mastery.map((m) => [m.questionId, m]));
+        const criteria: TopicBuilderCriteria = {
+          disciplines: [disciplineCode],
+          topicCodes: [topicCode],
+          guidelines: [],
+          bloomLevels: [],
+          difficultyMin: 1,
+          difficultyMax: 10,
+          unseenOnly: false,
+          questionCount: 10,
+        };
+        const candidates = await queryCandidateQuestionsForBuilder(
           manifest,
-          req.topicCriteria.disciplines,
-          req.topicCriteria.topicCodes,
-        );
-        const { db } = await getDuckDB();
-        await ensureShardsRegistered(db, shards);
-        const result = await queryQuestions(manifest, {
-          ...DEFAULT_FILTERS,
-          disciplines: req.topicCriteria.disciplines,
-          topicCodes: req.topicCriteria.topicCodes,
-          bloomLevels: req.topicCriteria.bloomLevels,
-          difficultyMin: req.topicCriteria.difficultyMin,
-          difficultyMax: req.topicCriteria.difficultyMax,
-          pageSize: Math.max(200, req.questionCount * 5),
-        });
-        selected = selectTopicGuidelineQuestions(result.items, req.topicCriteria, masteryMap);
-      } else if (req.mode === 'missed') {
-        const ids = selectMissedQuestionIds(mastery, {
-          disciplines: req.missedDisciplines,
-          limit: req.questionCount,
-        });
-        selected = await loadQuestionsWithBenchmarks(ids);
-      } else if (req.mode === 'bookmarks') {
-        const ids = selectBookmarkedQuestionIds(mastery, req.questionCount);
-        selected = await loadQuestionsWithBenchmarks(ids);
-      } else if (req.mode === 'spaced_repetition') {
-        const ids = selectSpacedRepetitionDueIds(mastery, new Date().toISOString(), req.questionCount);
-        selected = await loadQuestionsWithBenchmarks(ids);
-      } else if (req.mode === 'weakest') {
-        const weak = computeWeakestTopics(attempts, { maxTopics: 4 });
-        const shards = getShardsForTopics(
-          manifest,
-          [],
-          weak.map((w) => w.topicCode),
-        );
-        const { db } = await getDuckDB();
-        await ensureShardsRegistered(db, shards);
-        const result = await queryQuestions(manifest, {
-          ...DEFAULT_FILTERS,
-          topicCodes: weak.map((w) => w.topicCode),
-          pageSize: Math.max(120, req.questionCount * 4),
-        });
-        selected = selectTopicGuidelineQuestions(
-          result.items,
           {
-            disciplines: [],
-            topicCodes: weak.map((w) => w.topicCode),
-            guidelines: [],
-            bloomLevels: [],
-            difficultyMin: 1,
-            difficultyMax: 5,
-            unseenOnly: false,
-            questionCount: req.questionCount,
+            ...DEFAULT_FILTERS,
+            disciplines: criteria.disciplines,
+            topicCodes: criteria.topicCodes,
           },
-          masteryMap,
+          80,
         );
-      } else if (req.mode === 'semantic' && req.semanticQuery) {
-        const { db } = await getDuckDB();
-        await ensureShardsRegistered(db, manifest.shards);
-        const result = await queryQuestions(manifest, {
-          ...DEFAULT_FILTERS,
-          keyword: req.semanticQuery,
-          pageSize: Math.max(100, req.questionCount * 3),
-        });
-        selected = result.items.slice(0, req.questionCount);
-      }
-
-      if (selected.length === 0) {
-        setBuildError('No matching questions found for this configuration. Try broadening your filters.');
-        return;
-      }
-
-      fetchQuestionBenchmarks(selected.map((q) => q.id))
-        .then((res) => setQuestionBenchmarks((prev) => ({ ...prev, ...res.questions })))
-        .catch(() => undefined);
-
-      setActiveRunner({
-        attemptId: `att_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
-        title: req.title,
-        mode: req.deliveryMode,
-        sourceType: 'custom',
-        timeLimitSeconds: req.timeLimitMinutes ? req.timeLimitMinutes * 60 : null,
-        questions: selected,
-      });
-    } catch (err) {
-      setBuildError(err instanceof Error ? err.message : 'Failed to build assessment.');
-    } finally {
-      setIsBuilding(false);
-    }
+        setProgress(75);
+        const selected = selectTopicGuidelineQuestions(candidates, criteria, masteryMap);
+        if (selected.length === 0) {
+          throw new Error('No matching questions found for this topic.');
+        }
+        fetchQuestionBenchmarks(selected.map((q) => q.id))
+          .then((res) => setQuestionBenchmarks((prev) => ({ ...prev, ...res.questions })))
+          .catch(() => undefined);
+        return {
+          attemptId: `att_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+          title: drillTitle,
+          mode: 'tutor',
+          sourceType: 'custom',
+          timeLimitSeconds: null,
+          questions: selected,
+        };
+      },
+    });
   };
 
   const handleToggleBookmark = async (q: QuestionRecord) => {
@@ -399,14 +582,205 @@ export function LearnerApp(): React.ReactElement {
       .filter((i) => (missedOnly ? i.isCorrect === false : true))
       .map((i) => i.questionId);
     if (ids.length === 0) return;
-    const questions = await loadQuestionsWithBenchmarks(ids);
-    setActiveRunner({
-      attemptId: `att_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
-      title: missedOnly ? `Missed Retry: ${attempt.title}` : `Retake: ${attempt.title}`,
-      mode: 'tutor',
-      sourceType: 'custom',
-      timeLimitSeconds: null,
-      questions,
+    const retakeTitle = missedOnly ? `Missed Retry: ${attempt.title}` : `Retake: ${attempt.title}`;
+    await runWithPreparingScreen({
+      action: 'preparing',
+      title: retakeTitle,
+      retry: () => void handleRetakeAttempt(attempt, missedOnly),
+      task: async (setProgress) => {
+        setProgress(35);
+        const questions = await loadQuestionsWithBenchmarks(ids);
+        if (questions.length === 0) {
+          throw new Error('Could not load questions for this retry.');
+        }
+        setProgress(85);
+        return {
+          attemptId: `att_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+          title: retakeTitle,
+          mode: 'tutor',
+          sourceType: 'custom',
+          timeLimitSeconds: null,
+          questions,
+        };
+      },
+    });
+  };
+
+  const handleResumeAdaptiveAttempt = async (attempt: LearnerAttemptRecord) => {
+    const adaptiveId = attempt.id.startsWith('l_adp_') ? attempt.id.slice('l_adp_'.length) : attempt.id;
+    const quiz =
+      prebuilts.find((p) => p.id === attempt.sourceId && p.adaptiveConfig) ??
+      prebuilts.find((p) => p.adaptiveConfig);
+    if (!quiz || !quiz.adaptiveConfig) {
+      showNotice('Adaptive exam configuration could not be found for this attempt.', 'error');
+      return;
+    }
+
+    let savedAdaptive = await db.adaptiveAttempts.get(adaptiveId);
+    if (!savedAdaptive) {
+      const cfg = quiz.adaptiveConfig;
+      const availableDisciplines = new Set(cfg.allowedDisciplines);
+      const quotas = allocateDisciplineQuotas(
+        attempt.totalQuestions,
+        cfg.disciplineWeights,
+        availableDisciplines,
+      );
+      const disciplineSchedule = buildInterleavedDisciplineSchedule(quotas);
+      const scaled = thetaToScaledScore(attempt.adaptiveTheta ?? 0, 0.5);
+      const preset =
+        cfg.presets.find((p) => p.questionCount === attempt.totalQuestions) ?? cfg.presets[0];
+
+      savedAdaptive = {
+        id: adaptiveId,
+        catalogId: quiz.id,
+        title: attempt.title,
+        mode: attempt.mode,
+        presetId: preset?.id ?? 'full',
+        totalQuestions: attempt.totalQuestions,
+        timeLimitSeconds: attempt.timeLimitSeconds,
+        remainingSeconds: attempt.remainingSeconds,
+        elapsedSeconds: attempt.elapsedSeconds,
+        status: 'in_progress',
+        disciplineSchedule,
+        items: attempt.items.map((item) => ({
+          index: item.index,
+          questionId: item.questionId,
+          topicCode: item.topicCode,
+          disciplineCode: item.disciplineCode,
+          bloomLevel: item.bloomLevel,
+          difficulty: item.difficulty,
+          b: calibrateItemDifficulty(item.difficulty, item.bloomLevel),
+          selectedOption: item.selectedOption,
+          correctOption: item.correctOption ?? '',
+          isCorrect: item.isCorrect,
+          flagged: item.flagged,
+          eliminatedOptions: item.eliminatedOptions ?? [],
+          locked: attempt.mode === 'tutor' && item.selectedOption !== null,
+          thetaAfter: attempt.adaptiveTheta ?? 0,
+          seAfter: 0.5,
+          scaledAfter: scaled.score,
+          ciLowAfter: scaled.ciLow,
+          ciHighAfter: scaled.ciHigh,
+        })),
+        currentIndex: attempt.currentIndex,
+        currentTheta: attempt.adaptiveTheta ?? 0,
+        currentSe: 0.5,
+        startedAt: attempt.startedAt,
+        updatedAt: attempt.updatedAt,
+      };
+      await db.adaptiveAttempts.put(savedAdaptive);
+    }
+
+    setActiveAdaptive({
+      quiz,
+      mode: savedAdaptive.mode,
+      questionCount: savedAdaptive.totalQuestions,
+      autoStart: true,
+      resumeAttempt: savedAdaptive,
+    });
+  };
+
+  const handleResumeFixedAttempt = async (attempt: LearnerAttemptRecord) => {
+    const ids = attempt.items.map((i) => i.questionId).filter(Boolean);
+    if (ids.length === 0) {
+      showNotice('No saved questions were found for this attempt.', 'error');
+      return;
+    }
+    await runWithPreparingScreen({
+      action: 'resuming',
+      title: attempt.title,
+      retry: () => void handleResumeFixedAttempt(attempt),
+      task: async (setProgress) => {
+        setProgress(35);
+        const loaded = await loadQuestionsWithBenchmarks(ids);
+        const byId = new Map(loaded.map((q) => [q.id, q]));
+        const orderedQuestions = ids
+          .map((id) => byId.get(id))
+          .filter((q): q is QuestionRecord => Boolean(q));
+        if (orderedQuestions.length === 0) {
+          throw new Error('Could not load questions for this saved attempt.');
+        }
+        setProgress(85);
+        return {
+          attemptId: attempt.id,
+          title: attempt.title,
+          historyTitle: attempt.title,
+          mode: attempt.mode,
+          sourceType: attempt.sourceType,
+          sourceId: attempt.sourceId,
+          assignmentId: attempt.assignmentId,
+          courseId: attempt.courseId,
+          courseTitle: attempt.courseTitle,
+          feedbackPolicy: attempt.feedbackPolicy,
+          dueAt: attempt.dueAt,
+          timeLimitSeconds: attempt.timeLimitSeconds,
+          questions: orderedQuestions,
+          resumeAttempt: attempt,
+        };
+      },
+    });
+  };
+
+  const handleResumeAttempt = async (attempt: LearnerAttemptRecord) => {
+    if (attempt.kind === 'adaptive') {
+      await handleResumeAdaptiveAttempt(attempt);
+    } else {
+      await handleResumeFixedAttempt(attempt);
+    }
+  };
+
+  const handleDiscardAttempt = async (attempt: LearnerAttemptRecord) => {
+    await deleteLearnerAttempt(attempt.id, { githubToken: githubSession?.accessToken });
+    await refreshLocalState();
+    if (githubSession) void refreshRemoteState(githubSession);
+  };
+
+  const handleArchiveAttempt = async (attempt: LearnerAttemptRecord, archived: boolean) => {
+    await setLearnerAttemptArchived(attempt.id, archived, {
+      githubToken: githubSession?.accessToken,
+    });
+    await refreshLocalState();
+  };
+
+  const handleReviewAttempt = async (attempt: LearnerAttemptRecord) => {
+    const ids = attempt.items.map((i) => i.questionId).filter(Boolean);
+    if (ids.length === 0) {
+      showNotice('No saved questions were found for this attempt.', 'error');
+      return;
+    }
+    await runWithPreparingScreen({
+      action: 'reviewing',
+      title: attempt.title,
+      retry: () => void handleReviewAttempt(attempt),
+      task: async (setProgress) => {
+        setProgress(35);
+        const loaded = await loadQuestionsWithBenchmarks(ids);
+        const byId = new Map(loaded.map((q) => [q.id, q]));
+        const orderedQuestions = ids
+          .map((id) => byId.get(id))
+          .filter((q): q is QuestionRecord => Boolean(q));
+        if (orderedQuestions.length === 0) {
+          throw new Error('Could not load questions for this assessment review.');
+        }
+        setProgress(85);
+        return {
+          attemptId: attempt.id,
+          title: attempt.title,
+          historyTitle: attempt.title,
+          mode: attempt.mode,
+          sourceType: attempt.sourceType,
+          sourceId: attempt.sourceId,
+          assignmentId: attempt.assignmentId,
+          courseId: attempt.courseId,
+          courseTitle: attempt.courseTitle,
+          feedbackPolicy: attempt.feedbackPolicy,
+          dueAt: attempt.dueAt,
+          timeLimitSeconds: null,
+          questions: orderedQuestions,
+          resumeAttempt: attempt,
+          reviewMode: true,
+        };
+      },
     });
   };
 
@@ -414,12 +788,6 @@ export function LearnerApp(): React.ReactElement {
     () => new Set(mastery.filter((m) => m.bookmarked).map((m) => m.questionId)),
     [mastery],
   );
-  const dueReviewCount = useMemo(() => countSpacedRepetitionDue(mastery), [mastery]);
-  const missedCount = useMemo(
-    () => mastery.filter((m) => m.timesSeen > 0 && m.timesCorrect < m.timesSeen).length,
-    [mastery],
-  );
-  const weakestTopics = useMemo(() => computeWeakestTopics(attempts, { maxTopics: 1 }), [attempts]);
   const pendingAssignmentCount = useMemo(() => {
     let count = 0;
     for (const enr of enrollments) {
@@ -456,24 +824,28 @@ export function LearnerApp(): React.ReactElement {
   return (
     <div className="min-h-screen bg-[var(--bg-primary)] text-[var(--text-primary)] transition-colors">
       <LearnerNavbar
+        manifest={manifest}
         activeTab={activeTab}
         onSelectTab={(tab) => {
           setActiveRunner(null);
           setActiveAdaptive(null);
           setActiveTab(tab);
         }}
+        hideNavigation={Boolean(activeRunner || activeAdaptive)}
         pendingAssignmentCount={pendingAssignmentCount}
+        localAttemptCount={attempts.length}
+        localBookmarkCount={bookmarkedIds.size}
         theme={theme}
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
         githubSession={githubSession}
         githubAuthBusy={githubAuthBusy}
-        onGitHubLogin={() => {
+        onGitHubLogin={(options) => {
           setGithubAuthBusy(true);
           try {
-            startGitHubOAuthFlow();
+            startGitHubOAuthFlow(options);
           } catch (err) {
             setGithubAuthBusy(false);
-            showNotice(err instanceof Error ? err.message : 'GitHub sign-in unavailable.');
+            showNotice(err instanceof Error ? err.message : 'GitHub sign-in unavailable.', 'error');
           }
         }}
         onGitHubLogout={async () => {
@@ -493,165 +865,285 @@ export function LearnerApp(): React.ReactElement {
                 next
                   ? 'Anonymous global benchmark contribution enabled.'
                   : 'Opted out of anonymous global benchmarks.',
+                next ? 'success' : 'info',
               );
             } catch {
-              showNotice('Could not update benchmark preference.');
+              showNotice('Could not update benchmark preference.', 'error');
             }
           }
         }}
         syncStatusLabel={syncStatusLabel}
+        localOnlyOpen={localOnlyOpen}
+        onLocalOnlyOpenChange={setLocalOnlyOpen}
       />
 
-      {notice && (
-        <div className="mx-auto max-w-[1600px] px-4 pt-3 sm:px-6">
-          <div className="rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2 text-xs font-medium text-indigo-800 dark:border-indigo-900 dark:bg-indigo-950/50 dark:text-indigo-200">
-            {notice}
-          </div>
-        </div>
-      )}
+      <LearnerHeaderNoticeOverlay
+        notice={notice}
+        onDismissNotice={(id) => setNotice((curr) => (curr?.id === id ? null : curr))}
+        guestImportCount={guestImportCount}
+        showGuestImport={Boolean(
+          githubSession &&
+            guestImportCount > 0 &&
+            !preparingSession &&
+            !activeRunner &&
+            !activeAdaptive,
+        )}
+        onDismissGuestImport={() => setGuestImportCount(0)}
+        onImportGuestAttempts={async () => {
+          if (!githubSession) return;
+          const res = await importLocalLearnerAttemptsToAccount(githubSession.accessToken);
+          setGuestImportCount(0);
+          await refreshLocalState();
+          showNotice(`Imported ${res.imported} local attempt(s).`, 'success');
+        }}
+      />
 
-      {githubSession && guestImportCount > 0 && !activeRunner && !activeAdaptive && (
-        <div className="mx-auto max-w-[1600px] px-4 pt-3 sm:px-6">
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
-            <span>
-              Found <strong>{guestImportCount}</strong> local guest attempt(s) in this browser. Import them into your signed-in history?
-            </span>
-            <div className="flex gap-2">
-              <Button size="sm" variant="ghost" onClick={() => setGuestImportCount(0)}>
-                Dismiss
-              </Button>
-              <Button
-                size="sm"
-                onClick={async () => {
-                  const res = await importLocalLearnerAttemptsToAccount(githubSession.accessToken);
-                  setGuestImportCount(0);
-                  await refreshLocalState();
-                  showNotice(`Imported ${res.imported} local attempt(s).`);
-                }}
-              >
-                Import Attempts
-              </Button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      <main className="mx-auto max-w-[1600px] px-4 py-6 sm:px-6">
-        {activeAdaptive && manifest ? (
+      <main
+        className={cn(
+          'mx-auto max-w-[1600px] px-4 sm:px-6',
+          preparingSession || activeRunner || activeAdaptive
+            ? ''
+            : activeTab === 'assessments' || activeTab === 'history'
+              ? githubSession
+                ? 'pt-1 pb-20'
+                : 'pt-1 pb-32'
+              : githubSession
+                ? 'py-6 pb-24'
+                : 'py-6 pb-36',
+        )}
+      >
+        {preparingSession ? (
+          <AssessmentDeliveryLayout>
+            <AssessmentPreparingCard
+              action={preparingSession.action}
+              title={preparingSession.title}
+              progress={preparingSession.progress}
+              error={preparingSession.error}
+              onBack={() => setPreparingSession(null)}
+              onRetry={preparingSession.retry}
+            />
+          </AssessmentDeliveryLayout>
+        ) : activeAdaptive && manifest ? (
           <AdaptiveExamView
+            key={`${activeAdaptive.quiz.id}:${activeAdaptive.resumeAttempt?.id ?? 'new'}`}
             manifest={manifest}
-            catalogItem={activeAdaptive}
+            catalogItem={activeAdaptive.quiz}
+            initialMode={activeAdaptive.mode}
+            initialQuestionCount={activeAdaptive.questionCount}
+            endless={activeAdaptive.endless}
+            autoStart={activeAdaptive.autoStart}
+            resumeAttempt={activeAdaptive.resumeAttempt}
+            isEducatorPreview={false}
             isAuthenticated={Boolean(githubSession)}
+            githubAuthBusy={githubAuthBusy}
+            onOpenLocalOnlyModal={() => setLocalOnlyOpen(true)}
+            onPause={async (paused) => {
+              await recordAdaptiveAttemptAsLearnerAttempt(paused, {
+                githubToken: githubSession?.accessToken,
+              });
+              await refreshLocalState();
+              if (githubSession) void refreshRemoteState(githubSession);
+              setActiveTab('history');
+            }}
+            onComplete={async (completed) => {
+              await recordAdaptiveCompletionAsLearnerAttempt(completed, {
+                githubToken: githubSession?.accessToken,
+              });
+              await refreshLocalState();
+              if (githubSession) void refreshRemoteState(githubSession);
+            }}
             onExit={() => {
               setActiveAdaptive(null);
               void refreshLocalState();
             }}
-            onNotice={showNotice}
+            onNotice={handleAdaptiveNotice}
           />
         ) : activeRunner ? (
           <LearnerExamRunner
-            {...activeRunner}
+            attemptId={activeRunner.attemptId}
+            title={activeRunner.title}
+            mode={activeRunner.mode}
+            sourceType={activeRunner.sourceType}
+            sourceId={activeRunner.sourceId}
+            assignmentId={activeRunner.assignmentId}
+            courseId={activeRunner.courseId}
+            courseTitle={activeRunner.courseTitle}
+            feedbackPolicy={activeRunner.feedbackPolicy}
+            dueAt={activeRunner.dueAt}
+            timeLimitSeconds={activeRunner.timeLimitSeconds}
+            questions={activeRunner.questions}
+            endless={activeRunner.endless}
+            resumeAttempt={activeRunner.resumeAttempt}
+            reviewMode={activeRunner.reviewMode}
             bookmarkedIds={bookmarkedIds}
             questionBenchmarks={questionBenchmarks}
             onToggleBookmark={handleToggleBookmark}
             onSaveProgress={async (record) => {
-              await saveLearnerAttempt(record, { githubToken: githubSession?.accessToken });
-              await refreshLocalState();
+              await saveLearnerAttempt(
+                { ...record, title: activeRunner.historyTitle ?? record.title },
+                {
+                  githubToken: githubSession?.accessToken,
+                  syncRemote: false,
+                },
+              );
             }}
             onComplete={async (record) => {
-              await saveLearnerAttempt(record, { githubToken: githubSession?.accessToken });
+              await saveLearnerAttempt(
+                { ...record, title: activeRunner.historyTitle ?? record.title },
+                { githubToken: githubSession?.accessToken },
+              );
               await refreshLocalState();
               if (githubSession) void refreshRemoteState(githubSession);
               showNotice(
                 record.assignmentId
                   ? 'Assignment submitted and shared with your course!'
                   : 'Assessment saved to your history.',
+                'success',
               );
             }}
-            onExit={() => {
+            onExit={(info) => {
+              const exitingRunner = activeRunner;
+              if (
+                exitingRunner?.fromCustomBuilder &&
+                !info?.completed &&
+                info?.attemptRecord
+              ) {
+                setExitedCustomBuild({
+                  title: exitingRunner.title,
+                  historyTitle: exitingRunner.historyTitle ?? exitingRunner.title,
+                  savedToHistory: info.savedToHistory,
+                  attemptRecord: {
+                    ...info.attemptRecord,
+                    title: exitingRunner.historyTitle ?? info.attemptRecord.title,
+                  },
+                });
+              }
               setActiveRunner(null);
               void refreshLocalState();
             }}
           />
-        ) : activeTab === 'assessments' ? (
-          <AssessmentsHubView
-            prebuilts={prebuilts}
-            enrollments={enrollments}
-            attempts={attempts}
-            benchmarks={benchmarks}
-            dueReviewCount={dueReviewCount}
-            missedCount={missedCount}
-            bookmarkCount={bookmarkedIds.size}
-            weakestTopicLabel={weakestTopics[0]?.topicCode ?? null}
-            onStartPrebuilt={handleStartPrebuilt}
-            onStartAdaptive={(quiz) => setActiveAdaptive(quiz)}
-            onStartAssignment={handleStartAssignment}
-            onQuickStartMode={(mode) => {
-              setBuilderInitialMode(mode);
-              setActiveTab('build');
-            }}
-            onOpenBuildTab={() => {
-              setBuilderInitialMode('topics');
-              setActiveTab('build');
-            }}
-            onOpenEducatorsTab={() => setActiveTab('educators')}
-          />
-        ) : activeTab === 'build' ? (
-          <AssessmentBuilderView
-            manifest={manifest}
-            attempts={attempts}
-            mastery={mastery}
-            initialMode={builderInitialMode}
-            isBuilding={isBuilding}
-            buildError={buildError}
-            onBuildAndStart={handleBuildAndStart}
-          />
-        ) : activeTab === 'history' ? (
-          <AttemptHistoryView
-            attempts={attempts}
-            enrollments={enrollments}
-            isSignedIn={Boolean(githubSession)}
-            onShareAttempts={async (attemptIds, courseIds) => {
-              if (!githubSession) return;
-              await shareAttemptsWithCourses(githubSession.accessToken, attemptIds, courseIds);
-              await refreshRemoteState(githubSession);
-              showNotice('Selected attempt(s) shared with educator course.');
-            }}
-            onUnshareAttempt={async (shareId) => {
-              if (!githubSession) return;
-              await revokeSharedAttempt(githubSession.accessToken, shareId);
-              await refreshRemoteState(githubSession);
-              showNotice('Attempt share revoked.');
-            }}
-            onRetakeAttempt={handleRetakeAttempt}
-          />
+        ) : activeTab === 'assessments' || activeTab === 'history' ? (
+          <div className="mx-auto flex w-full max-w-3xl flex-col items-center">
+            <div className="w-full overflow-x-clip">
+              <div
+                className={cn(
+                  'flex w-[200%] items-start transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]',
+                  activeTab === 'history' ? '-translate-x-1/2' : 'translate-x-0',
+                )}
+              >
+                <div
+                  aria-hidden={activeTab !== 'assessments'}
+                  className={cn(
+                    'w-1/2 shrink-0',
+                    activeTab !== 'assessments' && 'pointer-events-none',
+                  )}
+                >
+                  <AssessmentsHubView
+                    manifest={manifest}
+                    prebuilts={prebuilts}
+                    mastery={mastery}
+                    sessionState={assessmentsSession}
+                    onSessionStateChange={setAssessmentsSession}
+                    isLaunching={isBuilding}
+                    isSignedIn={Boolean(githubSession)}
+                    hideLoginBanner={true}
+                    githubAuthBusy={githubAuthBusy}
+                    onOpenSignIn={() => setLocalOnlyOpen(true)}
+                    onStartAdaptive={(quiz, options) =>
+                      setActiveAdaptive({
+                        quiz,
+                        questionCount: options.questionCount,
+                        mode: options.mode,
+                        endless: Boolean(options.endless),
+                        autoStart: true,
+                      })
+                    }
+                    onLaunchCustomBuild={handleLaunchCustomBuild}
+                    exitedCustomBuild={
+                      exitedCustomBuild
+                        ? {
+                            title: exitedCustomBuild.title,
+                            savedToHistory: exitedCustomBuild.savedToHistory,
+                          }
+                        : null
+                    }
+                    onEditExistingCustomBuild={() => {
+                      setExitedCustomBuild(null);
+                      setAssessmentsSession((prev) => ({
+                        ...prev,
+                        subView: 'custom',
+                        customBuild: { ...prev.customBuild, step: 'build' },
+                      }));
+                    }}
+                    onStartNewCustomBuild={async () => {
+                      if (exitedCustomBuild && !exitedCustomBuild.savedToHistory) {
+                        await saveLearnerAttempt(exitedCustomBuild.attemptRecord, {
+                          githubToken: githubSession?.accessToken,
+                          syncRemote: false,
+                        });
+                        await refreshLocalState();
+                        showNotice(`"${exitedCustomBuild.historyTitle}" saved to your history.`, 'success');
+                      }
+                      setExitedCustomBuild(null);
+                      setAssessmentsSession((prev) => ({
+                        ...prev,
+                        subView: 'custom',
+                        customBuild: createInitialCustomBuildSessionState(),
+                      }));
+                    }}
+                  />
+                </div>
+                <div
+                  aria-hidden={activeTab !== 'history'}
+                  className={cn(
+                    'w-1/2 shrink-0',
+                    activeTab !== 'history' && 'pointer-events-none',
+                  )}
+                >
+                  <AttemptHistoryView
+                    attempts={attempts}
+                    enrollments={enrollments}
+                    isSignedIn={Boolean(githubSession)}
+                    hideLoginBanner={true}
+                    githubAuthBusy={githubAuthBusy}
+                    onOpenSignIn={() => setLocalOnlyOpen(true)}
+                    onShareAttempts={async (attemptIds, courseIds) => {
+                      if (!githubSession) return;
+                      await shareAttemptsWithCourses(githubSession.accessToken, attemptIds, courseIds);
+                      await refreshRemoteState(githubSession);
+                      showNotice('Selected attempt(s) shared with educator course.', 'success');
+                    }}
+                    onUnshareAttempt={async (shareId) => {
+                      if (!githubSession) return;
+                      await revokeSharedAttempt(githubSession.accessToken, shareId);
+                      await refreshRemoteState(githubSession);
+                      showNotice('Attempt share revoked.', 'info');
+                    }}
+                    onRetakeAttempt={handleRetakeAttempt}
+                    onReviewAttempt={(a) => void handleReviewAttempt(a)}
+                    onResumeAttempt={(a) => void handleResumeAttempt(a)}
+                    onDiscardAttempt={handleDiscardAttempt}
+                    onArchiveAttempt={handleArchiveAttempt}
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
         ) : activeTab === 'stats' ? (
           <LearnerStatsView
             attempts={attempts}
             manifest={manifest}
             benchmarks={benchmarks}
             dailyGoalQuestions={dailyGoalQuestions}
+            isSignedIn={Boolean(githubSession)}
+            hideLoginBanner={true}
+            githubAuthBusy={githubAuthBusy}
+            onOpenSignIn={() => setLocalOnlyOpen(true)}
             onPracticeWeakTopic={(disciplineCode, topicCode) => {
-              void handleBuildAndStart({
-                mode: 'topics',
-                deliveryMode: 'tutor',
-                questionCount: 10,
-                timeLimitMinutes: null,
-                title: `Drill: ${topicCode}`,
-                topicCriteria: {
-                  disciplines: [disciplineCode],
-                  topicCodes: [topicCode],
-                  guidelines: [],
-                  bloomLevels: [],
-                  difficultyMin: 1,
-                  difficultyMax: 5,
-                  unseenOnly: false,
-                  questionCount: 10,
-                },
-              });
+              void handlePracticeWeakTopic(disciplineCode, topicCode);
             }}
           />
-        ) : (
+        ) : activeTab === 'educators' && canAccessEducators ? (
           <MyEducatorsView
             isSignedIn={Boolean(githubSession)}
             enrollments={enrollments}
@@ -666,23 +1158,93 @@ export function LearnerApp(): React.ReactElement {
               if (!githubSession) return;
               await updateEnrollmentIdentity(githubSession.accessToken, enrollmentId, input);
               await refreshRemoteState(githubSession);
-              showNotice('Course roster details updated.');
+              showNotice('Course roster details updated.', 'success');
             }}
             onUnlinkCourse={async (enrollmentId, revokeShares) => {
               if (!githubSession) return;
               await unlinkEnrollment(githubSession.accessToken, enrollmentId, revokeShares);
               await refreshRemoteState(githubSession);
-              showNotice('Course unlinked.');
+              showNotice('Course unlinked.', 'info');
             }}
             onUnshareAttempt={async (shareId) => {
               if (!githubSession) return;
               await revokeSharedAttempt(githubSession.accessToken, shareId);
               await refreshRemoteState(githubSession);
-              showNotice('Attempt share revoked.');
+              showNotice('Attempt share revoked.', 'info');
+            }}
+          />
+        ) : (
+          <AssessmentsHubView
+            manifest={manifest}
+            prebuilts={prebuilts}
+            mastery={mastery}
+            sessionState={assessmentsSession}
+            onSessionStateChange={setAssessmentsSession}
+            isLaunching={isBuilding}
+            isSignedIn={Boolean(githubSession)}
+            hideLoginBanner={true}
+            githubAuthBusy={githubAuthBusy}
+            onOpenSignIn={() => setLocalOnlyOpen(true)}
+            onStartAdaptive={(quiz, options) =>
+              setActiveAdaptive({
+                quiz,
+                questionCount: options.questionCount,
+                mode: options.mode,
+                endless: Boolean(options.endless),
+                autoStart: true,
+              })
+            }
+            onLaunchCustomBuild={handleLaunchCustomBuild}
+            exitedCustomBuild={
+              exitedCustomBuild
+                ? {
+                    title: exitedCustomBuild.title,
+                    savedToHistory: exitedCustomBuild.savedToHistory,
+                  }
+                : null
+            }
+            onEditExistingCustomBuild={() => {
+              setExitedCustomBuild(null);
+              setAssessmentsSession((prev) => ({
+                ...prev,
+                subView: 'custom',
+                customBuild: { ...prev.customBuild, step: 'build' },
+              }));
+            }}
+            onStartNewCustomBuild={async () => {
+              if (exitedCustomBuild && !exitedCustomBuild.savedToHistory) {
+                await saveLearnerAttempt(exitedCustomBuild.attemptRecord, {
+                  githubToken: githubSession?.accessToken,
+                  syncRemote: false,
+                });
+                await refreshLocalState();
+                showNotice(`"${exitedCustomBuild.historyTitle}" saved to your history.`, 'success');
+              }
+              setExitedCustomBuild(null);
+              setAssessmentsSession((prev) => ({
+                ...prev,
+                subView: 'custom',
+                customBuild: createInitialCustomBuildSessionState(),
+              }));
             }}
           />
         )}
       </main>
+
+      {!githubSession && !preparingSession && !activeRunner && !activeAdaptive && (
+        <div
+          data-testid="learner-login-banner"
+          className="fixed bottom-[4.625rem] left-1/2 z-30 w-fit max-w-[calc(100vw-2rem)] -translate-x-1/2 print:hidden"
+        >
+          <div className="inline-flex flex-wrap items-center justify-center gap-2.5 rounded-2xl border border-amber-200 bg-amber-50/95 px-4 py-2 text-xs text-amber-900 shadow-md backdrop-blur-md dark:border-amber-900 dark:bg-amber-950/90 dark:text-amber-200">
+            <span>Not signed in — sign in to sync progress and track trends in Stats.</span>
+            <LocalOnlyGitHubButton
+              onClick={() => setLocalOnlyOpen(true)}
+              githubAuthBusy={githubAuthBusy}
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

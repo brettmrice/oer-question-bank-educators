@@ -1,3 +1,4 @@
+import { sanitizeCsvFormula } from '@/lib/formattedText';
 import {
   computeQuizNumbering,
   hasQuizSectionsOrGroups,
@@ -14,11 +15,13 @@ export interface D2LCsvExportOptions {
 }
 
 function csvCell(value: string | number): string {
-  const str = String(value ?? '').replace(/\r?\n/g, ' ').trim();
-  if (str.includes(',') || str.includes('"') || str.includes('\n')) {
-    return `"${str.replace(/"/g, '""')}"`;
+  const cleaned = typeof value === 'string'
+    ? sanitizeCsvFormula(value.replace(/\r?\n/g, ' ').trim())
+    : String(value ?? '');
+  if (cleaned.includes(',') || cleaned.includes('"')) {
+    return `"${cleaned.replace(/"/g, '""')}"`;
   }
-  return str;
+  return cleaned;
 }
 
 function csvRow5(
@@ -124,7 +127,8 @@ export function buildD2LCsv(
     const { question: q, points: pts, prefix } = rowsToExport[i];
     const title = `${prefix ?? ''}${q.bloomLevel}-${q.leafTopic}-${String(i + 1).padStart(2, '0')}`;
 
-    lines.push(csvRow5('NewQuestion', q.questionType || 'MC'));
+    const qType = (q.questionType || 'MC').toUpperCase();
+    lines.push(csvRow5('NewQuestion', qType));
     lines.push(csvRow5('ID', q.displayId || q.id));
     lines.push(csvRow5('Title', title));
     lines.push(csvRow5('QuestionText', q.questionText));
@@ -132,8 +136,20 @@ export function buildD2LCsv(
     lines.push(csvRow5('Difficulty', q.difficulty));
     lines.push(csvRow5('Image'));
 
-    for (const opt of q.options) {
-      lines.push(csvRow5('Option', opt.weight, opt.text, '', opt.feedback));
+    if (qType === 'TF') {
+      const trueOpt = q.options.find((o) => /^true$/i.test(o.text.trim())) ?? q.options[0];
+      const falseOpt = q.options.find((o) => /^false$/i.test(o.text.trim())) ?? q.options[1];
+      lines.push(csvRow5('TRUE', trueOpt?.weight ?? 0, trueOpt?.feedback ?? ''));
+      lines.push(csvRow5('FALSE', falseOpt?.weight ?? 0, falseOpt?.feedback ?? ''));
+    } else if (qType === 'MS') {
+      lines.push(csvRow5('Scoring', 'RightAnswers'));
+      for (const opt of q.options) {
+        lines.push(csvRow5('Option', opt.weight > 0 ? 1 : 0, opt.text, '', opt.feedback));
+      }
+    } else {
+      for (const opt of q.options) {
+        lines.push(csvRow5('Option', opt.weight, opt.text, '', opt.feedback));
+      }
     }
 
     lines.push(csvRow5('Hint', q.hint));

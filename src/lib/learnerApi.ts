@@ -230,18 +230,9 @@ export function serializeAttemptForApi(attempt: LearnerAttemptRecord) {
       courseTitle: attempt.courseTitle ?? null,
       feedbackPolicy: attempt.feedbackPolicy ?? null,
       dueAt: attempt.dueAt ?? null,
+      archivedAt: attempt.archivedAt ?? null,
       builderMeta: attempt.builderMeta ?? null,
     },
-    items: attempt.items.map((i) => ({
-      questionId: i.questionId,
-      disciplineCode: i.disciplineCode,
-      topicCode: i.topicCode,
-      guidelineCode: i.guidelineCode,
-      selectedOption: i.selectedOption,
-      correctOption: i.correctOption,
-      isCorrect: i.isCorrect,
-      timeSpentMs: i.timeSpentMs,
-    })),
   };
 }
 
@@ -277,15 +268,32 @@ export async function upsertRemoteAttempt(
   });
 }
 
+export async function deleteRemoteAttempt(
+  token: string,
+  attemptId: string,
+): Promise<{ ok: boolean }> {
+  return apiFetch(`/api/attempts/${encodeURIComponent(attemptId)}`, {
+    method: 'DELETE',
+    token,
+  });
+}
+
 export async function bulkImportRemoteAttempts(
   token: string,
   attempts: LearnerAttemptRecord[],
 ): Promise<{ ok: boolean; imported: number }> {
-  return apiFetch('/api/attempts/bulk-import', {
-    method: 'POST',
-    token,
-    body: { attempts: attempts.map(serializeAttemptForApi) },
-  });
+  let imported = 0;
+  const chunkSize = 100;
+  for (let i = 0; i < attempts.length; i += chunkSize) {
+    const chunk = attempts.slice(i, i + chunkSize).map(serializeAttemptForApi);
+    const res = await apiFetch<{ ok: boolean; imported: number }>('/api/attempts/bulk-import', {
+      method: 'POST',
+      token,
+      body: { attempts: chunk },
+    });
+    imported += res.imported ?? 0;
+  }
+  return { ok: true, imported };
 }
 
 export async function joinCourseByInviteCode(
@@ -401,6 +409,32 @@ export async function createCourseAssignment(
 ): Promise<{ assignment: RemoteAssignment }> {
   return apiFetch(`/api/educator/courses/${encodeURIComponent(courseId)}/assignments`, {
     method: 'POST',
+    token,
+    body: input,
+  });
+}
+
+export async function updateCourseAssignment(
+  token: string,
+  assignmentId: string,
+  input: {
+    title?: string;
+    dueAt?: string | null;
+    maxAttempts?: number | null;
+    feedbackPolicy?: 'immediate' | 'after_due_date' | 'score_only';
+  },
+): Promise<{
+  ok: boolean;
+  assignment: {
+    id: string;
+    title: string;
+    dueAt: string | null;
+    maxAttempts: number | null;
+    feedbackPolicy: 'immediate' | 'after_due_date' | 'score_only';
+  };
+}> {
+  return apiFetch(`/api/educator/assignments/${encodeURIComponent(assignmentId)}`, {
+    method: 'PATCH',
     token,
     body: input,
   });

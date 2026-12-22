@@ -1,259 +1,634 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Archive,
+  ArchiveRestore,
   CheckCircle2,
   Eye,
-  Lock,
+  Link2Off,
+  Play,
   RotateCcw,
   Share2,
-  Unlock,
+  Trash2,
   X,
   XCircle,
 } from 'lucide-react';
-import { Badge, Button, Card, Input } from '@/components/ui/primitives';
+import { LocalOnlyGitHubButton } from '@/components/LocalOnlyGitHubButton';
+import { Button, Card } from '@/components/ui/primitives';
+import { SlidingPillIndicator, useSlidingIndicator } from '@/components/ui/SlidingIndicator';
 import type { LearnerAttemptRecord } from '@/lib/db';
 import type { LearnerEnrollment } from '@/lib/learnerApi';
+import { canRevealAttemptFeedback } from '@/lib/learnerAttemptStore';
 import { cn, formatDisciplineName } from '@/lib/utils';
 
 export interface AttemptHistoryViewProps {
   attempts: LearnerAttemptRecord[];
   enrollments: LearnerEnrollment[];
   isSignedIn: boolean;
+  hideLoginBanner?: boolean;
+  githubAuthBusy?: boolean;
+  onOpenSignIn?: () => void;
   onShareAttempts: (attemptIds: string[], courseIds: string[]) => Promise<void>;
   onUnshareAttempt: (shareId: string) => Promise<void>;
   onRetakeAttempt: (attempt: LearnerAttemptRecord, missedOnly: boolean) => void;
+  onReviewAttempt?: (attempt: LearnerAttemptRecord) => void;
+  onResumeAttempt?: (attempt: LearnerAttemptRecord) => void;
+  onDiscardAttempt?: (attempt: LearnerAttemptRecord) => Promise<void> | void;
+  onArchiveAttempt?: (attempt: LearnerAttemptRecord, archived: boolean) => Promise<void> | void;
 }
 
-type HistoryFilter = 'all' | 'private' | 'shared' | 'assigned' | 'adaptive' | 'prebuilt' | 'custom';
+type HistoryTab = 'in_progress' | 'complete' | 'archived' | 'shared';
+
+const ACTION_ICON_BTN =
+  'inline-flex h-7 w-7 items-center justify-center rounded-lg border border-transparent text-[var(--text-secondary)] transition-colors hover:border-[var(--border-color)] hover:bg-[var(--cream-surface-soft)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-indigo-600 cursor-pointer';
+
+export function formatRelativeTimeCompact(iso: string, nowMs = Date.now()): string {
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return '—';
+  const diffSec = Math.max(0, (nowMs - ts) / 1000);
+  if (diffSec < 60) return '<1m';
+  const diffMin = diffSec / 60;
+  if (diffMin < 60) return `${Math.floor(diffMin)}m`;
+  const diffHr = diffMin / 60;
+  if (diffHr < 24) return `${Math.floor(diffHr)}h`;
+  const diffDay = diffHr / 24;
+  if (diffDay < 7) return `${Math.floor(diffDay)}d`;
+  if (diffDay < 30) return `${Math.floor(diffDay / 7)}w`;
+  if (diffDay < 365) return `${Math.floor(diffDay / 30)}mo`;
+  return `${Math.floor(diffDay / 365)}y`;
+}
 
 export function AttemptHistoryView({
   attempts,
   enrollments,
   isSignedIn,
+  hideLoginBanner = false,
+  githubAuthBusy = false,
+  onOpenSignIn,
   onShareAttempts,
   onUnshareAttempt,
   onRetakeAttempt,
+  onReviewAttempt,
+  onResumeAttempt,
+  onDiscardAttempt,
+  onArchiveAttempt,
 }: AttemptHistoryViewProps): React.ReactElement {
-  const [filter, setFilter] = useState<HistoryFilter>('all');
-  const [search, setSearch] = useState('');
-  const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [shareModalOpen, setShareModalOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState<HistoryTab>(() =>
+    attempts.some((a) => a.status === 'in_progress') ? 'in_progress' : 'complete',
+  );
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [shareAttempt, setShareAttempt] = useState<LearnerAttemptRecord | null>(null);
   const [targetCourseIds, setTargetCourseIds] = useState<string[]>([]);
   const [reviewAttempt, setReviewAttempt] = useState<LearnerAttemptRecord | null>(null);
   const [sharing, setSharing] = useState(false);
 
-  const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return attempts.filter((a) => {
-      const isShared = Boolean(a.assignmentId || (a.shares && a.shares.length > 0));
-      if (filter === 'private' && isShared) return false;
-      if (filter === 'shared' && !isShared) return false;
-      if (filter === 'assigned' && a.sourceType !== 'assigned') return false;
-      if (filter === 'adaptive' && a.sourceType !== 'adaptive') return false;
-      if (filter === 'prebuilt' && a.sourceType !== 'prebuilt') return false;
-      if (filter === 'custom' && a.sourceType !== 'custom') return false;
-      if (q && !a.title.toLowerCase().includes(q)) return false;
-      return true;
-    });
-  }, [attempts, filter, search]);
+  const canShare = isSignedIn && enrollments.length > 0;
 
-  const toggleSelect = (id: string) => {
-    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  const inProgressAttempts = useMemo(
+    () => attempts.filter((a) => a.status === 'in_progress'),
+    [attempts],
+  );
+  const completeAttempts = useMemo(
+    () => attempts.filter((a) => a.status === 'completed' && !a.archivedAt),
+    [attempts],
+  );
+  const archivedAttempts = useMemo(
+    () => attempts.filter((a) => a.status === 'completed' && Boolean(a.archivedAt)),
+    [attempts],
+  );
+  const sharedAttempts = useMemo(
+    () => attempts.filter((a) => Boolean(a.assignmentId || (a.shares && a.shares.length > 0))),
+    [attempts],
+  );
+
+  const visibleTabs = useMemo(() => {
+    const tabs: Array<{ id: HistoryTab; label: string }> = [
+      { id: 'in_progress', label: 'In-Progress' },
+      { id: 'complete', label: 'Complete' },
+    ];
+    if (archivedAttempts.length > 0) {
+      tabs.push({ id: 'archived', label: 'Archived' });
+    }
+    if (canShare) {
+      tabs.push({ id: 'shared', label: 'Shared' });
+    }
+    return tabs;
+  }, [archivedAttempts.length, canShare]);
+
+  useEffect(() => {
+    if (activeTab === 'archived' && archivedAttempts.length === 0) {
+      setActiveTab('complete');
+    } else if (activeTab === 'shared' && !canShare) {
+      setActiveTab('complete');
+    }
+  }, [activeTab, archivedAttempts.length, canShare]);
+
+  const tabSignature = visibleTabs.map((t) => t.id).join(',');
+  const tabSlider = useSlidingIndicator(activeTab, [tabSignature]);
+  const activeTabIndex = Math.max(
+    0,
+    visibleTabs.findIndex((t) => t.id === activeTab),
+  );
+
+  const getRowsForTab = (tab: HistoryTab): LearnerAttemptRecord[] => {
+    switch (tab) {
+      case 'in_progress':
+        return inProgressAttempts;
+      case 'complete':
+        return completeAttempts;
+      case 'archived':
+        return archivedAttempts;
+      case 'shared':
+        return sharedAttempts;
+    }
+  };
+
+  const handleSelectTab = (tab: HistoryTab) => {
+    setActiveTab(tab);
+    setConfirmDeleteId(null);
+  };
+
+  const handleOpenShare = (attempt: LearnerAttemptRecord) => {
+    setShareAttempt(attempt);
+    setTargetCourseIds([]);
   };
 
   const handleConfirmShare = async () => {
-    if (selectedIds.length === 0 || targetCourseIds.length === 0) return;
+    if (!shareAttempt || targetCourseIds.length === 0) return;
     setSharing(true);
     try {
-      await onShareAttempts(selectedIds, targetCourseIds);
-      setShareModalOpen(false);
-      setSelectedIds([]);
+      await onShareAttempts([shareAttempt.id], targetCourseIds);
+      setShareAttempt(null);
       setTargetCourseIds([]);
     } finally {
       setSharing(false);
     }
   };
 
+  const handleConfirmDelete = async (attempt: LearnerAttemptRecord) => {
+    if (!onDiscardAttempt) return;
+    await onDiscardAttempt(attempt);
+    setConfirmDeleteId((prev) => (prev === attempt.id ? null : prev));
+  };
+
+  const handleUnshareManual = async (attempt: LearnerAttemptRecord) => {
+    const manualShares = (attempt.shares ?? []).filter((s) => s.shareSource === 'manual');
+    for (const share of manualShares) {
+      await onUnshareAttempt(share.shareId);
+    }
+  };
+
+  const handleTriggerReview = (attempt: LearnerAttemptRecord) => {
+    if (onReviewAttempt) {
+      onReviewAttempt(attempt);
+    } else {
+      setReviewAttempt(attempt);
+    }
+  };
+
+  const handleRowClick = (attempt: LearnerAttemptRecord, tab: HistoryTab) => {
+    if (confirmDeleteId === attempt.id) return;
+    if (tab === 'in_progress') {
+      onResumeAttempt?.(attempt);
+    } else {
+      handleTriggerReview(attempt);
+    }
+  };
+
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-bold tracking-tight text-[var(--text-primary)] sm:text-2xl">
-            Attempt History
-          </h1>
-          <p className="text-sm text-[var(--text-secondary)]">
-            Every private and shared assessment attempt you&apos;ve taken. Select attempts to share with linked educators.
-          </p>
-        </div>
-
-        {isSignedIn && enrollments.length > 0 && selectedIds.length > 0 && (
-          <Button onClick={() => setShareModalOpen(true)} className="gap-1.5">
-            <Share2 className="h-4 w-4" />
-            Share {selectedIds.length} Selected
-          </Button>
-        )}
-      </div>
-
-      {/* Filters */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap gap-1.5">
-          {(['all', 'private', 'shared', 'assigned', 'prebuilt', 'custom', 'adaptive'] as HistoryFilter[]).map(
-            (f) => (
+    <div className="mx-auto flex w-full max-w-3xl flex-col items-center">
+      {/* Pinned top segmented pill switcher matching AssessmentsHubView */}
+      <div className="sticky top-[61px] z-20 flex w-full justify-center py-2.5">
+        <div
+          ref={tabSlider.containerRef}
+          role="tablist"
+          aria-label="History View"
+          className="relative inline-flex items-center gap-1 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface-blur)] p-1 shadow-xs backdrop-blur-md"
+        >
+          <SlidingPillIndicator
+            style={tabSlider.indicatorStyle}
+            animated={tabSlider.isAnimated}
+            className="rounded-xl bg-[var(--cream-icon-surface)] shadow-xs"
+          />
+          {visibleTabs.map(({ id, label }) => {
+            const isActive = activeTab === id;
+            return (
               <button
-                key={f}
+                key={id}
+                ref={tabSlider.setItemRef(id)}
                 type="button"
-                onClick={() => setFilter(f)}
+                role="tab"
+                aria-selected={isActive}
+                onClick={() => handleSelectTab(id)}
                 className={cn(
-                  'rounded-lg border px-2.5 py-1 text-xs font-medium capitalize transition-colors',
-                  filter === f
-                    ? 'border-indigo-600 bg-indigo-600 text-white'
-                    : 'border-[var(--border-color)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
+                  'relative z-10 rounded-xl px-4 py-1.5 text-sm font-medium transition-colors cursor-pointer',
+                  isActive
+                    ? cn(
+                        'text-[var(--cream-text)]',
+                        !tabSlider.hasIndicator && 'bg-[var(--cream-icon-surface)] shadow-xs',
+                      )
+                    : 'text-[var(--text-secondary)] hover:bg-[var(--cream-surface-soft)] hover:text-[var(--text-primary)]',
                 )}
               >
-                {f}
+                {label}
               </button>
-            ),
-          )}
-        </div>
-        <Input
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Search attempts..."
-          className="h-8 w-56 text-xs"
-        />
-      </div>
-
-      {filtered.length === 0 ? (
-        <Card className="p-8 text-center text-sm text-[var(--text-secondary)]">
-          No attempts match this filter yet.
-        </Card>
-      ) : (
-        <div className="space-y-2.5">
-          {filtered.map((a) => {
-            const shares = a.shares ?? [];
-            const isShared = Boolean(a.assignmentId || shares.length > 0);
-            const missedCount = a.items.filter((i) => i.isCorrect === false).length;
-
-            return (
-              <Card key={a.id} className="flex flex-wrap items-center justify-between gap-4 p-4">
-                <div className="flex items-start gap-3">
-                  {isSignedIn && enrollments.length > 0 && a.status === 'completed' && (
-                    <input
-                      type="checkbox"
-                      checked={selectedIds.includes(a.id)}
-                      onChange={() => toggleSelect(a.id)}
-                      className="mt-1 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-                    />
-                  )}
-                  <div className="space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-semibold text-[var(--text-primary)]">
-                        {a.title}
-                      </span>
-                      <Badge variant="outline" className="text-[10px] capitalize">
-                        {a.sourceType}
-                      </Badge>
-                      <Badge variant="accent" className="text-[10px] capitalize">
-                        {a.mode}
-                      </Badge>
-                      {isShared ? (
-                        <Badge className="gap-1 bg-indigo-600 text-[10px] text-white">
-                          <Unlock className="h-2.5 w-2.5" />
-                          Shared
-                        </Badge>
-                      ) : (
-                        <Badge variant="outline" className="gap-1 text-[10px]">
-                          <Lock className="h-2.5 w-2.5" />
-                          Private
-                        </Badge>
-                      )}
-                    </div>
-                    <div className="text-xs text-[var(--text-secondary)]">
-                      {new Date(a.completedAt ?? a.updatedAt).toLocaleString()} •{' '}
-                      {a.correctCount}/{a.totalQuestions} correct
-                      {a.adaptiveScore ? ` • Scaled: ${Math.round(a.adaptiveScore)}` : ''}
-                    </div>
-                    {shares.length > 0 && (
-                      <div className="flex flex-wrap gap-1.5 pt-0.5">
-                        {shares.map((s) => (
-                          <span
-                            key={s.shareId}
-                            className="inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10px] font-medium text-indigo-800 dark:border-indigo-900 dark:bg-indigo-950/50 dark:text-indigo-200"
-                          >
-                            {s.courseTitle}
-                            {s.shareSource === 'manual' && (
-                              <button
-                                type="button"
-                                title="Unshare from this course"
-                                onClick={() => onUnshareAttempt(s.shareId)}
-                                className="ml-0.5 hover:text-rose-600"
-                              >
-                                <X className="h-2.5 w-2.5" />
-                              </button>
-                            )}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <div className="mr-2 text-right">
-                    <div className="text-lg font-bold text-[var(--text-primary)]">
-                      {a.scorePct !== null ? `${Math.round(a.scorePct)}%` : '—'}
-                    </div>
-                  </div>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setReviewAttempt(a)}
-                    className="gap-1"
-                  >
-                    <Eye className="h-3.5 w-3.5" />
-                    Review
-                  </Button>
-                  {a.kind === 'fixed' && !a.assignmentId && (
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      onClick={() => onRetakeAttempt(a, false)}
-                      className="gap-1"
-                    >
-                      <RotateCcw className="h-3.5 w-3.5" />
-                      Retake
-                    </Button>
-                  )}
-                  {a.kind === 'fixed' && !a.assignmentId && missedCount > 0 && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => onRetakeAttempt(a, true)}
-                      className="text-xs text-rose-600 dark:text-rose-400"
-                    >
-                      Missed ({missedCount})
-                    </Button>
-                  )}
-                </div>
-              </Card>
             );
           })}
+        </div>
+      </div>
+
+      {/* Constant-height centered card matching AssessmentsHubView */}
+      <div className="relative mt-1 flex h-[min(680px,calc(100vh-16rem))] min-h-[520px] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] shadow-sm">
+        <div
+          className="flex h-full transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]"
+          style={{
+            width: `${visibleTabs.length * 100}%`,
+            transform: `translateX(-${(activeTabIndex * 100) / visibleTabs.length}%)`,
+          }}
+        >
+          {visibleTabs.map(({ id: tabId }) => {
+            const tabRows = getRowsForTab(tabId);
+            const isTabActive = activeTab === tabId;
+            const dateColumnLabel =
+              tabId === 'in_progress'
+                ? 'Accessed'
+                : tabId === 'shared'
+                  ? 'Shared'
+                  : 'Completed';
+            const thirdColumnLabel = tabId === 'in_progress' ? 'Progress' : 'Score';
+            const emptyMessage =
+              tabId === 'in_progress'
+                ? 'No in-progress assessments.'
+                : tabId === 'complete'
+                  ? 'No completed assessments yet.'
+                  : tabId === 'archived'
+                    ? 'No archived assessments.'
+                    : 'No shared assessments yet.';
+            const actionsColWidth = tabId === 'complete' ? 'w-36' : 'w-28';
+
+            return (
+              <div
+                key={tabId}
+                data-testid={`history-panel-${tabId}`}
+                aria-hidden={!isTabActive}
+                style={{ width: `${100 / visibleTabs.length}%` }}
+                className={cn(
+                  'flex h-full shrink-0 flex-col px-6 py-4 sm:px-8',
+                  !isTabActive && 'pointer-events-none',
+                )}
+              >
+                <div className="flex min-h-0 flex-1 flex-col">
+                  {tabRows.length === 0 ? (
+                    <div className="flex flex-1 items-center justify-center text-sm text-[var(--text-secondary)]">
+                      {emptyMessage}
+                    </div>
+                  ) : (
+                    <div className="min-h-0 flex-1 overflow-y-auto">
+                      <table className="w-full table-fixed border-collapse text-sm">
+                        <thead>
+                          <tr className="border-b border-[var(--border-color)] text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                            <th scope="col" className="w-20 pb-1.5 pr-2 text-left font-semibold">
+                              {dateColumnLabel}
+                            </th>
+                            <th scope="col" className="pb-1.5 px-2 text-left font-semibold">
+                              Assessment
+                            </th>
+                            <th scope="col" className="w-20 pb-1.5 px-2 text-right font-semibold">
+                              {thirdColumnLabel}
+                            </th>
+                            <th scope="col" className={cn(actionsColWidth, 'pb-1.5 pl-2 text-right font-semibold')}>
+                              <span className="sr-only">Actions</span>
+                            </th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[var(--border-color)]/60">
+                          {tabRows.map((a) => {
+                            const shares = a.shares ?? [];
+                            const manualShares = shares.filter((s) => s.shareSource === 'manual');
+                            const answeredCount = a.items.filter((i) => i.selectedOption !== null).length;
+                            const isConfirmingDelete = confirmDeleteId === a.id;
+
+                            const timestampIso =
+                              tabId === 'in_progress'
+                                ? a.updatedAt
+                                : tabId === 'shared'
+                                  ? (shares[0]?.sharedAt ?? a.completedAt ?? a.updatedAt)
+                                  : (a.completedAt ?? a.updatedAt);
+
+                            const fullTimestamp = Number.isFinite(Date.parse(timestampIso))
+                              ? new Date(timestampIso).toLocaleString()
+                              : undefined;
+
+                            const sharedCourseLabel =
+                              tabId === 'shared'
+                                ? a.courseTitle ||
+                                  shares
+                                    .map((s) => s.courseTitle)
+                                    .filter(Boolean)
+                                    .join(', ')
+                                : '';
+
+                            return (
+                              <tr
+                                key={a.id}
+                                onClick={() => handleRowClick(a, tabId)}
+                                className={cn(
+                                  'transition-colors hover:bg-[var(--cream-surface-soft)]',
+                                  !isConfirmingDelete && 'cursor-pointer',
+                                )}
+                              >
+                                <td
+                                  title={fullTimestamp}
+                                  className="py-2 pr-2 text-left font-mono text-xs tabular-nums text-[var(--text-secondary)]"
+                                >
+                                  {formatRelativeTimeCompact(timestampIso)}
+                                </td>
+                                <td className="py-2 px-2 text-left">
+                                  <div
+                                    title={a.title}
+                                    className="truncate font-medium text-[var(--text-primary)]"
+                                  >
+                                    {a.title}
+                                  </div>
+                                  {sharedCourseLabel && (
+                                    <div
+                                      title={sharedCourseLabel}
+                                      className="truncate text-[11px] text-[var(--text-secondary)]"
+                                    >
+                                      {sharedCourseLabel}
+                                    </div>
+                                  )}
+                                </td>
+                                <td
+                                  className={cn(
+                                    'py-2 px-2 text-right font-mono text-xs tabular-nums',
+                                    tabId === 'in_progress'
+                                      ? 'text-[var(--text-secondary)]'
+                                      : 'font-semibold text-[var(--text-primary)]',
+                                  )}
+                                >
+                                  {tabId === 'in_progress'
+                                    ? `${answeredCount}/${a.totalQuestions}`
+                                    : a.scorePct !== null
+                                      ? `${Math.round(a.scorePct)}%`
+                                      : '—'}
+                                </td>
+                                <td className="py-2 pl-2 text-right">
+                                  {isConfirmingDelete ? (
+                                    <div
+                                      className="inline-flex items-center justify-end gap-1"
+                                      onClick={(e) => e.stopPropagation()}
+                                    >
+                                      <button
+                                        type="button"
+                                        aria-label="Confirm delete"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          void handleConfirmDelete(a);
+                                        }}
+                                        className="rounded-lg bg-rose-600 px-2 py-1 text-[11px] font-semibold text-white transition-colors hover:bg-rose-700 cursor-pointer"
+                                      >
+                                        Delete
+                                      </button>
+                                      <button
+                                        type="button"
+                                        aria-label="Cancel delete"
+                                        title="Cancel"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setConfirmDeleteId(null);
+                                        }}
+                                        className={ACTION_ICON_BTN}
+                                      >
+                                        <X className="h-3.5 w-3.5" />
+                                      </button>
+                                    </div>
+                                  ) : tabId === 'in_progress' ? (
+                                    <div className="inline-flex items-center justify-end gap-0.5">
+                                      {onResumeAttempt && (
+                                        <button
+                                          type="button"
+                                          aria-label={`Resume ${a.title}`}
+                                          title="Resume"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            onResumeAttempt(a);
+                                          }}
+                                          className={ACTION_ICON_BTN}
+                                        >
+                                          <Play className="h-3.5 w-3.5" />
+                                        </button>
+                                      )}
+                                      {onDiscardAttempt && (
+                                        <button
+                                          type="button"
+                                          aria-label={`Delete ${a.title}`}
+                                          title="Delete"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            setConfirmDeleteId(a.id);
+                                          }}
+                                          className={cn(
+                                            ACTION_ICON_BTN,
+                                            'hover:text-rose-600 dark:hover:text-rose-400',
+                                          )}
+                                        >
+                                          <Trash2 className="h-3.5 w-3.5" />
+                                        </button>
+                                      )}
+                                    </div>
+                                  ) : tabId === 'complete' ? (
+                                    <div className="inline-flex items-center justify-end gap-0.5">
+                                      <button
+                                        type="button"
+                                        aria-label={`Review ${a.title}`}
+                                        title="Review"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          handleTriggerReview(a);
+                                        }}
+                                        className={ACTION_ICON_BTN}
+                                      >
+                                        <Eye className="h-3.5 w-3.5" />
+                                      </button>
+                                      {a.kind === 'fixed' && !a.assignmentId && (
+                                        <button
+                                          type="button"
+                                          aria-label={`Retake ${a.title}`}
+                                          title="Retake"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            onRetakeAttempt(a, false);
+                                          }}
+                                          className={ACTION_ICON_BTN}
+                                        >
+                                          <RotateCcw className="h-3.5 w-3.5" />
+                                        </button>
+                                      )}
+                                      {canShare && (
+                                        <button
+                                          type="button"
+                                          aria-label={`Share ${a.title}`}
+                                          title="Share"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            handleOpenShare(a);
+                                          }}
+                                          className={ACTION_ICON_BTN}
+                                        >
+                                          <Share2 className="h-3.5 w-3.5" />
+                                        </button>
+                                      )}
+                                      {onArchiveAttempt && (
+                                        <button
+                                          type="button"
+                                          aria-label={`Archive ${a.title}`}
+                                          title="Archive"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            void onArchiveAttempt(a, true);
+                                          }}
+                                          className={ACTION_ICON_BTN}
+                                        >
+                                          <Archive className="h-3.5 w-3.5" />
+                                        </button>
+                                      )}
+                                      {onDiscardAttempt && (
+                                        <button
+                                          type="button"
+                                          aria-label={`Delete ${a.title}`}
+                                          title="Delete"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            setConfirmDeleteId(a.id);
+                                          }}
+                                          className={cn(
+                                            ACTION_ICON_BTN,
+                                            'hover:text-rose-600 dark:hover:text-rose-400',
+                                          )}
+                                        >
+                                          <Trash2 className="h-3.5 w-3.5" />
+                                        </button>
+                                      )}
+                                    </div>
+                                  ) : tabId === 'archived' ? (
+                                    <div className="inline-flex items-center justify-end gap-0.5">
+                                      <button
+                                        type="button"
+                                        aria-label={`Review ${a.title}`}
+                                        title="Review"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          handleTriggerReview(a);
+                                        }}
+                                        className={ACTION_ICON_BTN}
+                                      >
+                                        <Eye className="h-3.5 w-3.5" />
+                                      </button>
+                                      {onArchiveAttempt && (
+                                        <button
+                                          type="button"
+                                          aria-label={`Unarchive ${a.title}`}
+                                          title="Unarchive"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            void onArchiveAttempt(a, false);
+                                          }}
+                                          className={ACTION_ICON_BTN}
+                                        >
+                                          <ArchiveRestore className="h-3.5 w-3.5" />
+                                        </button>
+                                      )}
+                                      {onDiscardAttempt && (
+                                        <button
+                                          type="button"
+                                          aria-label={`Delete ${a.title}`}
+                                          title="Delete"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            setConfirmDeleteId(a.id);
+                                          }}
+                                          className={cn(
+                                            ACTION_ICON_BTN,
+                                            'hover:text-rose-600 dark:hover:text-rose-400',
+                                          )}
+                                        >
+                                          <Trash2 className="h-3.5 w-3.5" />
+                                        </button>
+                                      )}
+                                    </div>
+                                  ) : (
+                                    <div className="inline-flex items-center justify-end gap-0.5">
+                                      <button
+                                        type="button"
+                                        aria-label={`Review ${a.title}`}
+                                        title="Review"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          handleTriggerReview(a);
+                                        }}
+                                        className={ACTION_ICON_BTN}
+                                      >
+                                        <Eye className="h-3.5 w-3.5" />
+                                      </button>
+                                      {manualShares.length > 0 && (
+                                        <button
+                                          type="button"
+                                          aria-label={`Unshare ${a.title}`}
+                                          title="Unshare"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            void handleUnshareManual(a);
+                                          }}
+                                          className={cn(
+                                            ACTION_ICON_BTN,
+                                            'hover:text-rose-600 dark:hover:text-rose-400',
+                                          )}
+                                        >
+                                          <Link2Off className="h-3.5 w-3.5" />
+                                        </button>
+                                      )}
+                                    </div>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Login banner matching AssessmentsHubView */}
+      {!isSignedIn && !hideLoginBanner && (
+        <div className="mt-3 inline-flex flex-wrap items-center justify-center gap-2.5 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900 shadow-xs dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+          <span>Not signed in — sign in to sync progress and track trends in Stats.</span>
+          <LocalOnlyGitHubButton
+            onClick={onOpenSignIn}
+            githubAuthBusy={githubAuthBusy}
+          />
         </div>
       )}
 
       {/* Share Modal */}
-      {shareModalOpen && (
+      {shareAttempt && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
           <Card className="w-full max-w-md space-y-4 p-6">
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-[var(--text-primary)]">
-                Share {selectedIds.length} Attempt(s)
+                Share &ldquo;{shareAttempt.title}&rdquo;
               </h3>
-              <button type="button" onClick={() => setShareModalOpen(false)}>
+              <button type="button" onClick={() => setShareAttempt(null)} aria-label="Close share modal">
                 <X className="h-4 w-4 text-[var(--text-secondary)]" />
               </button>
             </div>
             <p className="text-xs text-[var(--text-secondary)]">
-              Choose which linked educator course(s) should receive these attempts. You can revoke manual shares anytime.
+              Choose which linked educator course(s) should receive this attempt. You can revoke manual shares anytime.
             </p>
             <div className="space-y-2">
               {enrollments.map((enr) => (
@@ -281,15 +656,15 @@ export function AttemptHistoryView({
               ))}
             </div>
             <div className="flex justify-end gap-2">
-              <Button variant="outline" size="sm" onClick={() => setShareModalOpen(false)}>
+              <Button variant="outline" size="sm" onClick={() => setShareAttempt(null)}>
                 Cancel
               </Button>
               <Button
                 size="sm"
                 disabled={sharing || targetCourseIds.length === 0}
-                onClick={handleConfirmShare}
+                onClick={() => void handleConfirmShare()}
               >
-                {sharing ? 'Sharing...' : 'Share Selected'}
+                {sharing ? 'Sharing...' : 'Share'}
               </Button>
             </div>
           </Card>
@@ -310,14 +685,16 @@ export function AttemptHistoryView({
                   {Math.round(reviewAttempt.scorePct ?? 0)}%)
                 </p>
               </div>
-              <button type="button" onClick={() => setReviewAttempt(null)}>
+              <button type="button" onClick={() => setReviewAttempt(null)} aria-label="Close review modal">
                 <X className="h-5 w-5 text-[var(--text-secondary)]" />
               </button>
             </div>
             <div className="space-y-2 overflow-y-auto p-4">
-              {reviewAttempt.feedbackPolicy === 'score_only' ? (
+              {!canRevealAttemptFeedback(reviewAttempt.feedbackPolicy, reviewAttempt.dueAt) ? (
                 <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300">
-                  Your educator set this assignment to score-only feedback. Question-level answers are hidden.
+                  {reviewAttempt.feedbackPolicy === 'score_only'
+                    ? 'Your educator set this assignment to score-only feedback. Question-level answers are hidden.'
+                    : `Detailed answer keys will unlock after the due date (${reviewAttempt.dueAt ? new Date(reviewAttempt.dueAt).toLocaleString() : 'TBD'}).`}
                 </div>
               ) : (
                 reviewAttempt.items.map((item) => (

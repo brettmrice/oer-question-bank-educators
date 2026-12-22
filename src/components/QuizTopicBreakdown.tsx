@@ -152,7 +152,7 @@ export function buildQuizTopicTree(
       const effectivePick =
         poolSize > 0
           ? Math.min(Math.max(1, Math.floor(group.pickCount || 1)), poolSize)
-          : Math.max(1, Math.floor(group.pickCount || 1));
+          : 0;
 
       const catKey = `disc:${code}`;
       let cat = categoryMap.get(catKey);
@@ -176,6 +176,22 @@ export function buildQuizTopicTree(
       const nextPool = prevPool + poolSize;
       poolTotalsByCode.set(code, nextPool);
       cat.poolCount = nextPool;
+
+      const topicCodes = group.poolQuery.topicCodes ?? [];
+      if (topicCodes.length > 0 && effectivePick > 0) {
+        const topicKey = `${catKey}/topic:${topicCodes.join(',')}`;
+        let child = cat.children.find((n) => n.key === topicKey);
+        if (!child) {
+          child = {
+            key: topicKey,
+            label: group.title || topicCodes.join(', '),
+            count: 0,
+            children: [],
+          };
+          cat.children.push(child);
+        }
+        child.count += effectivePick;
+      }
     }
   }
 

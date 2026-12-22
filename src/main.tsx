@@ -5,8 +5,8 @@ import './index.css';
 
 const learnerMode = isLearnerMode();
 
-if (learnerMode && typeof document !== 'undefined') {
-  document.title = 'MLSASCP Learners — OER Practice & Assessment Hub';
+if (typeof document !== 'undefined') {
+  document.title = learnerMode ? 'OER QB | Learners' : 'OER QB | Educators';
 }
 
 const EducatorApp = lazy(() =>

@@ -2,9 +2,11 @@ import {
   db,
   getActiveWorkspaceScope,
   getCurrentLocalSessionId,
+  type AdaptiveAttemptRecord,
   type QuestionRating,
   type QuizRemixProvenance,
   type QuizWorkspaceRecord,
+  type RemixedQuestionRecord,
   type SavedQuestionRecord,
   type SemanticSearchHistoryRecord,
 } from '@/lib/db';
@@ -109,6 +111,8 @@ export interface WorkspaceBackupPayload {
   quizzes: QuizWorkspaceRecord[];
   savedQuestions: SavedQuestionRecord[];
   semanticSearchHistory?: SemanticSearchHistoryRecord[];
+  remixedQuestions?: RemixedQuestionRecord[];
+  adaptiveAttempts?: AdaptiveAttemptRecord[];
 }
 
 function createUuid(): string {
@@ -279,6 +283,10 @@ export async function renameQuiz(
   const existing = await db.quizzes.get(quizId);
   if (!existing) return null;
   const nextName = name.trim() || existing.name;
+  const nextDescription = description !== undefined ? description.trim() : existing.description;
+  if (nextName === existing.name && nextDescription === existing.description) {
+    return existing;
+  }
   const existingQuizzes = await db.quizzes.toArray();
   if (hasDuplicateQuizName(existingQuizzes, nextName, quizId)) {
     throw new DuplicateQuizNameError(nextName);
@@ -287,7 +295,7 @@ export async function renameQuiz(
   const updated: QuizWorkspaceRecord = withLocalSessionStamp({
     ...existing,
     name: nextName,
-    description: description !== undefined ? description.trim() : existing.description,
+    description: nextDescription,
     updatedAt: new Date().toISOString(),
   });
   await db.quizzes.put(updated);
@@ -311,6 +319,7 @@ export async function duplicateQuiz(
   }
   return createQuiz(targetName, existing.description, {
     questionIds: existing.questionIds,
+    topicCodes: existing.topicCodes,
     customPoints: existing.customPoints,
     structure: cloneQuizStructure(existing.structure),
     tags: existing.tags,
@@ -803,11 +812,13 @@ export async function updateSavedNote(
   personalNote: string,
 ): Promise<void> {
   const existing = await db.savedQuestions.get(questionId);
+  const now = new Date().toISOString();
   await db.savedQuestions.put(
     withLocalSessionStamp({
       ...(existing ?? {}),
       questionId,
-      bookmarkedAt: existing?.bookmarkedAt ?? new Date().toISOString(),
+      bookmarkedAt: existing?.bookmarkedAt ?? now,
+      updatedAt: now,
       personalNote: personalNote.slice(0, NOTE_MAX_LENGTH),
       rating: existing?.rating ?? null,
     }),
@@ -822,10 +833,12 @@ export async function updateQuestionMark(
   },
 ): Promise<SavedQuestionRecord | null> {
   const existing = await db.savedQuestions.get(questionId);
+  const now = new Date().toISOString();
   const next: SavedQuestionRecord = withLocalSessionStamp({
     ...(existing ?? {}),
     questionId,
-    bookmarkedAt: existing?.bookmarkedAt ?? new Date().toISOString(),
+    bookmarkedAt: existing?.bookmarkedAt ?? now,
+    updatedAt: now,
     personalNote: (patch.personalNote !== undefined
       ? patch.personalNote
       : existing?.personalNote ?? ''
@@ -867,7 +880,7 @@ export async function getBackupStatus(preloaded?: {
     (q) => Date.parse(q.updatedAt) > latestSafeMs,
   ).length;
   const unsyncedBookmarkCount = bookmarks.filter(
-    (b) => Date.parse(b.bookmarkedAt) > latestSafeMs,
+    (b) => Date.parse(b.updatedAt ?? b.bookmarkedAt) > latestSafeMs,
   ).length;
 
   return {
@@ -933,12 +946,15 @@ export function exportSingleQuizJson(quiz: QuizWorkspaceRecord): string {
 }
 
 export async function exportWorkspaceBackupJson(): Promise<string> {
-  const [quizzes, savedQuestions, activeQuizId, semanticSearchHistory] = await Promise.all([
-    listQuizzes(),
-    listSavedQuestions(),
-    getActiveQuizId(),
-    listSemanticSearchHistory(),
-  ]);
+  const [quizzes, savedQuestions, activeQuizId, semanticSearchHistory, remixedQuestions, adaptiveAttempts] =
+    await Promise.all([
+      listQuizzes(),
+      listSavedQuestions(),
+      getActiveQuizId(),
+      listSemanticSearchHistory(),
+      db.remixedQuestions.toArray(),
+      db.adaptiveAttempts.toArray(),
+    ]);
   const exportedAt = new Date().toISOString();
   await db.appState.put({ key: 'lastBackupAt', value: exportedAt });
 
@@ -950,6 +966,8 @@ export async function exportWorkspaceBackupJson(): Promise<string> {
     quizzes,
     savedQuestions,
     semanticSearchHistory,
+    remixedQuestions,
+    adaptiveAttempts,
   };
   return JSON.stringify(payload, null, 2);
 }
@@ -966,34 +984,51 @@ export async function importWorkspaceBackupJson(
   const searchHistory = Array.isArray(parsed.semanticSearchHistory)
     ? parsed.semanticSearchHistory
     : [];
+  const remixes = Array.isArray(parsed.remixedQuestions) ? parsed.remixedQuestions : [];
+  const adaptiveAttempts = Array.isArray(parsed.adaptiveAttempts) ? parsed.adaptiveAttempts : [];
   const now = new Date().toISOString();
+
+  let importedQuizzesCount = 0;
+  let importedBookmarksCount = 0;
 
   await db.transaction(
     'rw',
-    db.quizzes,
-    db.savedQuestions,
-    db.semanticSearchHistory,
-    db.appState,
+    [
+      db.quizzes,
+      db.savedQuestions,
+      db.semanticSearchHistory,
+      db.remixedQuestions,
+      db.adaptiveAttempts,
+      db.appState,
+    ],
     async () => {
       const quizzesToPut: QuizWorkspaceRecord[] = [];
       if (mode === 'replace') {
         await db.quizzes.clear();
         await db.savedQuestions.clear();
         await db.semanticSearchHistory.clear();
+        if (parsed.remixedQuestions !== undefined) {
+          await db.remixedQuestions.clear();
+        }
+        if (parsed.adaptiveAttempts !== undefined) {
+          await db.adaptiveAttempts.clear();
+        }
         for (const quiz of parsed.quizzes!) {
           if (!quiz?.id || !quiz?.name || !Array.isArray(quiz.questionIds)) continue;
-          const normalizedStructure = quiz.structure
-            ? pruneStructureIfFlat(normalizeQuizStructure(quiz.questionIds, quiz.structure))
+          const normalizedFull = quiz.structure
+            ? normalizeQuizStructure(quiz.questionIds, quiz.structure)
             : undefined;
+          const flattenedIds = normalizedFull
+            ? flattenStructureQuestionIds(normalizedFull)
+            : Array.from(new Set(quiz.questionIds));
+          const prunedStructure = normalizedFull ? pruneStructureIfFlat(normalizedFull) : undefined;
           const recordToPut: QuizWorkspaceRecord = {
-            ...quiz,
-            questionIds: normalizedStructure
-              ? flattenStructureQuestionIds(normalizedStructure)
-              : quiz.questionIds,
+            ...withLocalSessionStamp(quiz),
+            questionIds: flattenedIds,
             customPoints: quiz.customPoints ?? {},
           };
-          if (normalizedStructure) {
-            recordToPut.structure = normalizedStructure;
+          if (prunedStructure) {
+            recordToPut.structure = prunedStructure;
           } else {
             delete recordToPut.structure;
           }
@@ -1025,19 +1060,21 @@ export async function importWorkspaceBackupJson(
               ? makeUniqueQuizName(quiz.name, allNames)
               : quiz.name;
 
-          const normalizedStructure = quiz.structure
-            ? pruneStructureIfFlat(normalizeQuizStructure(quiz.questionIds, quiz.structure))
+          const normalizedFull = quiz.structure
+            ? normalizeQuizStructure(quiz.questionIds, quiz.structure)
             : undefined;
+          const flattenedIds = normalizedFull
+            ? flattenStructureQuestionIds(normalizedFull)
+            : Array.from(new Set(quiz.questionIds));
+          const prunedStructure = normalizedFull ? pruneStructureIfFlat(normalizedFull) : undefined;
           const recordToPut: QuizWorkspaceRecord = {
-            ...quiz,
+            ...withLocalSessionStamp(quiz),
             name: resolvedName,
-            questionIds: normalizedStructure
-              ? flattenStructureQuestionIds(normalizedStructure)
-              : quiz.questionIds,
+            questionIds: flattenedIds,
             customPoints: quiz.customPoints ?? {},
           };
-          if (normalizedStructure) {
-            recordToPut.structure = normalizedStructure;
+          if (prunedStructure) {
+            recordToPut.structure = prunedStructure;
           } else {
             delete recordToPut.structure;
           }
@@ -1050,6 +1087,7 @@ export async function importWorkspaceBackupJson(
       if (quizzesToPut.length > 0) {
         await db.quizzes.bulkPut(quizzesToPut);
       }
+      importedQuizzesCount = quizzesToPut.length;
 
       const bookmarksToPut: SavedQuestionRecord[] = [];
       for (const bm of bookmarks) {
@@ -1059,6 +1097,7 @@ export async function importWorkspaceBackupJson(
       if (bookmarksToPut.length > 0) {
         await db.savedQuestions.bulkPut(bookmarksToPut);
       }
+      importedBookmarksCount = bookmarksToPut.length;
 
       const historyToPut: SemanticSearchHistoryRecord[] = [];
       for (const entry of searchHistory) {
@@ -1069,15 +1108,28 @@ export async function importWorkspaceBackupJson(
         await db.semanticSearchHistory.bulkPut(historyToPut);
       }
 
-      if (parsed.activeQuizId) {
-        await db.appState.put({ key: 'activeQuizId', value: parsed.activeQuizId });
+      const remixesToPut = remixes.filter((r) => Boolean(r?.id && r?.question?.id));
+      if (remixesToPut.length > 0) {
+        await db.remixedQuestions.bulkPut(remixesToPut);
+      }
+
+      const adaptiveToPut = adaptiveAttempts.filter((a) => Boolean(a?.id && a?.catalogId));
+      if (adaptiveToPut.length > 0) {
+        await db.adaptiveAttempts.bulkPut(adaptiveToPut);
+      }
+
+      if (parsed.activeQuizId && quizzesToPut.some((q) => q.id === parsed.activeQuizId)) {
+        const existingActive = await db.appState.get('activeQuizId');
+        if (mode === 'replace' || !existingActive?.value) {
+          await db.appState.put({ key: 'activeQuizId', value: parsed.activeQuizId });
+        }
       }
       await db.appState.put({ key: 'lastBackupAt', value: now });
     },
   );
 
   return {
-    importedQuizzes: parsed.quizzes.length,
-    importedBookmarks: bookmarks.length,
+    importedQuizzes: importedQuizzesCount,
+    importedBookmarks: importedBookmarksCount,
   };
 }

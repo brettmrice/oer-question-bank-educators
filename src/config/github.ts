@@ -1,3 +1,6 @@
+import { isLearnerMode } from './appMode';
+import { ALLOWED_EDUCATOR_DOMAINS } from './allowedEducatorDomains';
+
 export interface GitHubConfig {
   repo: `${string}/${string}`;
   clientId: string | null;
@@ -10,7 +13,8 @@ export interface GitHubConfig {
   isGiscusConfigured: boolean;
 }
 
-const DEFAULT_EDUCATOR_ALLOWLIST = ['brrice@augusta.edu'];
+const DEFAULT_GITHUB_REPO = 'brettmrice/mls-oer-question-bank';
+const DEFAULT_EDUCATOR_ALLOWLIST = ['edu'];
 
 function cleanEnv(value: unknown): string | null {
   if (typeof value !== 'string') return null;
@@ -20,18 +24,24 @@ function cleanEnv(value: unknown): string | null {
 
 export function parseEducatorEmailAllowlist(raw: unknown): string[] {
   const cleaned = cleanEnv(raw);
-  if (!cleaned) return [...DEFAULT_EDUCATOR_ALLOWLIST];
-  const entries = cleaned
-    .split(',')
-    .map((item) => item.trim().toLowerCase())
-    .filter((item) => item.length > 0);
-  return entries.length > 0 ? entries : [...DEFAULT_EDUCATOR_ALLOWLIST];
+  const customEntries = cleaned
+    ? cleaned
+        .split(',')
+        .map((item) => item.trim().toLowerCase())
+        .filter((item) => item.length > 0)
+    : [];
+  return Array.from(
+    new Set([...customEntries, ...DEFAULT_EDUCATOR_ALLOWLIST, ...ALLOWED_EDUCATOR_DOMAINS]),
+  );
 }
 
 export function getGitHubConfig(): GitHubConfig {
-  const rawRepo = cleanEnv(import.meta.env.VITE_GITHUB_REPO) ?? 'mls-oer-question-bank/mls-oer-question-bank';
-  const repo = (rawRepo.includes('/') ? rawRepo : 'mls-oer-question-bank/mls-oer-question-bank') as `${string}/${string}`;
-  const clientId = cleanEnv(import.meta.env.VITE_GITHUB_CLIENT_ID);
+  const rawRepo = cleanEnv(import.meta.env.VITE_GITHUB_REPO) ?? DEFAULT_GITHUB_REPO;
+  const repo = (rawRepo.includes('/') ? rawRepo : DEFAULT_GITHUB_REPO) as `${string}/${string}`;
+  const clientId = isLearnerMode()
+    ? (cleanEnv(import.meta.env.VITE_LEARNER_GITHUB_CLIENT_ID) ??
+        cleanEnv(import.meta.env.VITE_GITHUB_CLIENT_ID))
+    : cleanEnv(import.meta.env.VITE_GITHUB_CLIENT_ID);
   const rawRelay = cleanEnv(import.meta.env.VITE_OAUTH_RELAY_URL);
   const oauthRelayUrl = rawRelay ? rawRelay.replace(/\/+$/, '') : null;
   const giscusRepoId = cleanEnv(import.meta.env.VITE_GISCUS_REPO_ID);
@@ -53,6 +63,6 @@ export function getGitHubConfig(): GitHubConfig {
 }
 
 export function getRepoOwnerAndName(repo: string): { owner: string; name: string } {
-  const [owner = 'mls-oer-question-bank', name = 'mls-oer-question-bank'] = repo.split('/');
+  const [owner = 'brettmrice', name = 'mls-oer-question-bank'] = repo.split('/');
   return { owner, name };
 }

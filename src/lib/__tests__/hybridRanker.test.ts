@@ -167,6 +167,24 @@ describe('hybridRanker & shardCache', () => {
     expect(ranked[0].keywordMatched).toBe(true);
   });
 
+  it('ranks stem/leafTopic matches above option-only distractor mentions in lexical-only mode', () => {
+    const optionOnly = makeQuestion(
+      'q_option_only',
+      'What laboratory finding is expected in this patient?',
+      'Cold agglutinin disease, warm agglutinin syndrome, or anti-I agglutinin',
+    );
+    const stemHit = makeQuestion(
+      'q_stem_hit',
+      'A patient presents with cold agglutinin hemolytic anemia. Which antibody class is most likely?',
+      'IgM kappa',
+    );
+
+    const ranked = computeHybridRrfRanking([optionOnly, stemHit], 'agglutinin', []);
+
+    expect(ranked[0].question.id).toBe('q_stem_hit');
+    expect(ranked[0].bm25Score).toBeGreaterThan(ranked[1].bm25Score);
+  });
+
   it('recommends Stage 1 shards by keywords and Stage 2 non-active shards by centroids', () => {
     const recs = recommendShardsByKeywords(MOCK_MANIFEST, 'hemolytic anemia HbA1c', 2);
     expect(recs[0].shard.shardId).toBe('CH_01');

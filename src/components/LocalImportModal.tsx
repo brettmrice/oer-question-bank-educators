@@ -11,6 +11,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { FormattedText } from '@/components/FormattedText';
 import { Badge, Button } from '@/components/ui/primitives';
 import {
   isFromCurrentLocalSession,
@@ -334,7 +335,7 @@ export function LocalImportModal({
                         Remix: {remix.question.displayId}
                       </div>
                       <div className="text-[11px] text-[var(--text-secondary)] truncate">
-                        {remix.question.questionText}
+                        <FormattedText text={remix.question.questionText} />
                       </div>
                     </div>
                   </label>
@@ -456,7 +457,7 @@ export function LocalImportModal({
                         Remix: {remix.question.displayId}
                       </div>
                       <div className="text-[11px] text-[var(--text-secondary)] truncate">
-                        {remix.question.questionText}
+                        <FormattedText text={remix.question.questionText} />
                       </div>
                     </div>
                   </label>

@@ -1,6 +1,7 @@
 import { getGitHubConfig } from '@/config/github';
 import type { QuestionOption, QuestionRecord } from '@/types/question';
 import { formatAscpBreadcrumb, formatDisciplineName } from '@/lib/utils';
+import { hasPoolBackedGroups } from '@/lib/quizStructure';
 import { db } from './db';
 import type { PrebuiltSharePayload } from './prebuiltShare';
 import { exportWorkspaceBackupJson, importWorkspaceBackupJson } from './quizStore';
@@ -266,7 +267,7 @@ export async function publishPrebuiltGist(
   const base =
     typeof window !== 'undefined'
       ? `${window.location.origin}${window.location.pathname}`
-      : 'https://mls-oer-question-bank.github.io/';
+      : 'https://educators.mlsascp.prof/';
   return {
     gistId: gist.id,
     htmlUrl: gist.html_url,
@@ -302,7 +303,8 @@ export async function fetchPrebuiltFromGist(gistId: string): Promise<PrebuiltSha
   }
 
   const parsed = JSON.parse(content) as Partial<PrebuiltSharePayload>;
-  if (!parsed || !Array.isArray(parsed.questionIds) || parsed.questionIds.length === 0) {
+  const isPoolBacked = hasPoolBackedGroups(parsed.structure);
+  if (!parsed || !Array.isArray(parsed.questionIds) || (parsed.questionIds.length === 0 && !isPoolBacked)) {
     throw new Error('Gist JSON is missing a non-empty "questionIds" array.');
   }
 
@@ -314,6 +316,7 @@ export async function fetchPrebuiltFromGist(gistId: string): Promise<PrebuiltSha
     tags: Array.isArray(parsed.tags) ? parsed.tags.filter((t): t is string => typeof t === 'string') : [],
     questionIds: parsed.questionIds.filter((id): id is string => typeof id === 'string'),
     customPoints: parsed.customPoints,
+    ...(parsed.structure ? { structure: parsed.structure } : {}),
     license: 'CC0-1.0',
   };
 }

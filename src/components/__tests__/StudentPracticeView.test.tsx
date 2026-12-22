@@ -35,7 +35,7 @@ const PRACTICE_QUESTIONS: QuestionRecord[] = [
 ];
 
 describe('StudentPracticeView', () => {
-  it('hides answers and rationales until submitted, toggles hint, and scores attempt', async () => {
+  it('delivers distraction-free Review mode with hints, Check Answer, and score report', async () => {
     const user = userEvent.setup();
     render(
       <StudentPracticeView
@@ -45,29 +45,30 @@ describe('StudentPracticeView', () => {
       />,
     );
 
+    expect(screen.getByText('Question 1 of 1')).toBeInTheDocument();
+    expect(screen.queryByText('BB Practice Set')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Exit Practice' })).toBeInTheDocument();
     expect(screen.queryByText(/Requires medical director sign-off/)).not.toBeInTheDocument();
     expect(screen.queryByText(/High vagal tone in marathon runners/)).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: /Show Hint/i }));
     expect(screen.getByText(/High vagal tone in marathon runners/)).toBeInTheDocument();
 
-    expect(screen.queryByText(/^A\)$/)).not.toBeInTheDocument();
-    expect(screen.queryByText(/^B\)$/)).not.toBeInTheDocument();
-
     const optB = screen.getByRole('radio', { name: /Medical director approval/i });
     await user.click(optB);
 
-    await user.click(screen.getByRole('button', { name: /Submit Attempt & Review Rationales/i }));
-
-    expect(screen.getByText(/Attempt Score: 1 \/ 1 \(100%\)/i)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /Check Answer/i }));
     expect(screen.getByText(/Requires medical director sign-off/)).toBeInTheDocument();
     expect(screen.getByText('Correct answer')).toBeInTheDocument();
     expect(screen.getByText('Your answer')).toBeInTheDocument();
-    expect(screen.queryByText(/^A\)$/)).not.toBeInTheDocument();
-    expect(screen.queryByText(/^B\)$/)).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /Finish & View Score Report/i }));
+
+    expect(screen.getByText(/Attempt Score: 1 \/ 1 \(100%\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/Requires medical director sign-off/)).toBeInTheDocument();
   });
 
-  it('shows Incorrect and Unanswered badges without option letters after submit', async () => {
+  it('allows skipping unanswered questions and shows Incorrect on wrong checked answer', async () => {
     const user = userEvent.setup();
     render(
       <StudentPracticeView
@@ -78,16 +79,17 @@ describe('StudentPracticeView', () => {
     );
 
     await user.click(screen.getByRole('radio', { name: /Permanent deferral/i }));
-    await user.click(screen.getByRole('button', { name: /Submit Attempt & Review Rationales/i }));
+    await user.click(screen.getByRole('button', { name: /Check Answer/i }));
+    await user.click(screen.getByRole('button', { name: /Finish & View Score Report/i }));
 
     expect(screen.getByText('Incorrect')).toBeInTheDocument();
-    expect(screen.queryByText(/Selected A • Answer B/i)).not.toBeInTheDocument();
     expect(screen.getByText('Your answer')).toBeInTheDocument();
     expect(screen.getByText('Correct answer')).toBeInTheDocument();
   });
 
-  it('renders sections, draws pick-N per group, and toggles educator Simulated Draw vs Show All Pool Variants', async () => {
+  it('delivers sampled structured pool one question at a time without pool-mode switcher in Educator Preview', async () => {
     const user = userEvent.setup();
+    const onExit = vi.fn();
     const q1 = PRACTICE_QUESTIONS[0];
     const q2: QuestionRecord = {
       ...q1,
@@ -129,24 +131,22 @@ describe('StudentPracticeView', () => {
         questions={[q1, q2, q3]}
         structure={structure}
         isEducatorPreview={true}
-        onExit={vi.fn()}
+        onExit={onExit}
       />,
     );
 
-    expect(screen.getByText('Donor Qualification')).toBeInTheDocument();
-    expect(screen.getByText('Select the best answer for each scenario.')).toBeInTheDocument();
-    expect(screen.getByText(/Answered:/)).toBeInTheDocument();
-    // In simulated draw, 2 questions are delivered (1 standalone + 1 drawn from pool of 2)
-    expect(screen.getByText('Question 1')).toBeInTheDocument();
-    expect(screen.getByText('Question 2')).toBeInTheDocument();
-    expect(screen.getByText(/Variant \d+ of 2/)).toBeInTheDocument();
+    // Strictly distraction-free: no title, section banner, or pool-mode switcher during delivery
+    expect(screen.queryByText('Donor Qualification')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Show All Pool Variants/i)).not.toBeInTheDocument();
+    expect(screen.getByText('Question 1 of 2')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Exit Preview' })).toBeInTheDocument();
 
-    // Switch to Show All Pool Variants
-    await user.click(screen.getByRole('button', { name: /Show All Pool Variants \(3\)/i }));
-    expect(screen.getByText('Pulse Variants')).toBeInTheDocument();
-    expect(screen.getByText('Question 2a')).toBeInTheDocument();
-    expect(screen.getByText('Question 2b')).toBeInTheDocument();
-    expect(screen.getByText('Variant A pool stem?')).toBeInTheDocument();
-    expect(screen.getByText('Variant B pool stem?')).toBeInTheDocument();
+    // Can advance without answering in Review mode
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    expect(screen.getByText('Question 2 of 2')).toBeInTheDocument();
+
+    // Exit Preview calls onExit
+    await user.click(screen.getByRole('button', { name: 'Exit Preview' }));
+    expect(onExit).toHaveBeenCalledTimes(1);
   });
 });

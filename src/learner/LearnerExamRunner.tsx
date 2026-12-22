@@ -1,22 +1,28 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Bookmark, CheckCircle2, Clock, XCircle } from 'lucide-react';
 import {
-  ArrowLeft,
-  ArrowRight,
-  Bookmark,
-  CheckCircle2,
-  Clock,
-  Flag,
-  GraduationCap,
-  Lightbulb,
-  Strikethrough,
-  XCircle,
-} from 'lucide-react';
+  AssessmentBottomDock,
+  AssessmentDeliveryLayout,
+  AssessmentPreSubmitReview,
+  AssessmentQuestionCard,
+  AssessmentRunnerHeaderCard,
+  formatDeliveryClock,
+} from '@/components/AssessmentDeliveryShell';
 import { FormattedText } from '@/components/FormattedText';
 import { Badge, Button, Card } from '@/components/ui/primitives';
+import { selectNextEndlessPoolQuestion } from '@/lib/adaptiveEngine';
 import type { LearnerAttemptItemRecord, LearnerAttemptRecord } from '@/lib/db';
 import type { QuestionBenchmark } from '@/lib/learnerApi';
+import { canRevealAttemptFeedback } from '@/lib/learnerAttemptStore';
+import { shuffleItems } from '@/lib/learnerBuilderEngine';
 import { cn, formatDisciplineName } from '@/lib/utils';
 import type { QuestionRecord } from '@/types/question';
+
+export interface LearnerExamExitInfo {
+  completed: boolean;
+  savedToHistory: boolean;
+  attemptRecord: LearnerAttemptRecord | null;
+}
 
 export interface LearnerExamRunnerProps {
   attemptId: string;
@@ -31,19 +37,37 @@ export interface LearnerExamRunnerProps {
   dueAt?: string | null;
   timeLimitSeconds: number | null;
   questions: QuestionRecord[];
+  endless?: boolean;
+  resumeAttempt?: LearnerAttemptRecord;
+  reviewMode?: boolean;
   bookmarkedIds: Set<string>;
   questionBenchmarks?: Record<string, QuestionBenchmark>;
   onToggleBookmark: (q: QuestionRecord) => void;
   onSaveProgress: (attempt: LearnerAttemptRecord) => Promise<void> | void;
   onComplete: (attempt: LearnerAttemptRecord) => Promise<void> | void;
-  onExit: () => void;
+  onExit: (info?: LearnerExamExitInfo) => void;
 }
 
-function formatTimer(seconds: number): string {
-  const safe = Math.max(0, Math.floor(seconds));
-  const m = Math.floor(safe / 60);
-  const s = safe % 60;
-  return `${m}:${String(s).padStart(2, '0')}`;
+function TimerBadge({
+  seconds,
+  suffix,
+}: {
+  seconds: number;
+  suffix?: string;
+}): React.ReactElement {
+  const timerWarnClass =
+    seconds <= 300
+      ? 'border-rose-300 bg-rose-50 text-rose-700 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-300'
+      : seconds <= 900
+        ? 'border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300'
+        : '';
+  return (
+    <Badge variant="outline" className={cn('font-mono text-xs', timerWarnClass)}>
+      <Clock className="h-3.5 w-3.5" />
+      {formatDeliveryClock(seconds)}
+      {suffix ?? ''}
+    </Badge>
+  );
 }
 
 export function LearnerExamRunner({
@@ -59,6 +83,9 @@ export function LearnerExamRunner({
   dueAt = null,
   timeLimitSeconds,
   questions,
+  endless = false,
+  resumeAttempt,
+  reviewMode = false,
   bookmarkedIds,
   questionBenchmarks = {},
   onToggleBookmark,
@@ -66,30 +93,179 @@ export function LearnerExamRunner({
   onComplete,
   onExit,
 }: LearnerExamRunnerProps): React.ReactElement {
-  const [currentIndex, setCurrentIndex] = useState(0);
-  const [answers, setAnswers] = useState<Record<string, string>>({});
-  const [checked, setChecked] = useState<Record<string, boolean>>({});
-  const [flagged, setFlagged] = useState<Record<string, boolean>>({});
-  const [eliminated, setEliminated] = useState<Record<string, string[]>>({});
+  const [deliveredQuestions, setDeliveredQuestions] = useState<QuestionRecord[]>(() =>
+    endless ? (questions.length > 0 ? [questions[0]] : []) : questions,
+  );
+  const currentCyclePoolRef = useRef<QuestionRecord[]>(questions);
+  const poolCursorRef = useRef<number>(1);
+  const usedInCycleRef = useRef<Set<string>>(
+    new Set(endless && questions.length > 0 ? [questions[0].id] : []),
+  );
+  const activeQuestionsList = endless ? deliveredQuestions : questions;
+  const itemKey = (idx: number, q: QuestionRecord) => (endless ? String(idx) : q.id);
+
+  const initialIndex = useMemo(() => {
+    if (reviewMode) return 0;
+    if (!resumeAttempt) return 0;
+    const maxIdx = Math.max(0, activeQuestionsList.length - 1);
+    return Math.min(maxIdx, Math.max(0, resumeAttempt.currentIndex ?? 0));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const [currentIndex, setCurrentIndex] = useState(initialIndex);
+  const [maxReachedIndex, setMaxReachedIndex] = useState(() => {
+    if (reviewMode) return Math.max(0, activeQuestionsList.length - 1);
+    if (!resumeAttempt) return 0;
+    let maxIdx = initialIndex;
+    resumeAttempt.items.forEach((item, idx) => {
+      if (item.selectedOption !== null || item.flagged) {
+        maxIdx = Math.max(maxIdx, idx);
+      }
+    });
+    return Math.min(Math.max(0, activeQuestionsList.length - 1), maxIdx);
+  });
+  const [stage, setStage] = useState<'running' | 'review'>('running');
+  const [showTimer, setShowTimer] = useState(true);
+  const [showNavigator, setShowNavigator] = useState(false);
+
+  const [answers, setAnswers] = useState<Record<string, string>>(() => {
+    const map: Record<string, string> = {};
+    if (resumeAttempt) {
+      resumeAttempt.items.forEach((item, idx) => {
+        if (item.selectedOption !== null) {
+          const key = endless ? String(idx) : item.questionId;
+          map[key] = item.selectedOption;
+        }
+      });
+    }
+    return map;
+  });
+  const [checked, setChecked] = useState<Record<string, boolean>>(() => {
+    const map: Record<string, boolean> = {};
+    if (resumeAttempt && mode === 'tutor') {
+      resumeAttempt.items.forEach((item, idx) => {
+        if (item.selectedOption !== null) {
+          const key = endless ? String(idx) : item.questionId;
+          map[key] = true;
+        }
+      });
+    }
+    return map;
+  });
+  const [flagged, setFlagged] = useState<Record<string, boolean>>(() => {
+    const map: Record<string, boolean> = {};
+    if (resumeAttempt) {
+      resumeAttempt.items.forEach((item, idx) => {
+        if (item.flagged) {
+          const key = endless ? String(idx) : item.questionId;
+          map[key] = true;
+        }
+      });
+    }
+    return map;
+  });
+  const [eliminated, setEliminated] = useState<Record<string, string[]>>(() => {
+    const map: Record<string, string[]> = {};
+    if (resumeAttempt) {
+      resumeAttempt.items.forEach((item, idx) => {
+        if (item.eliminatedOptions && item.eliminatedOptions.length > 0) {
+          const key = endless ? String(idx) : item.questionId;
+          map[key] = item.eliminatedOptions;
+        }
+      });
+    }
+    return map;
+  });
   const [showHint, setShowHint] = useState<Record<string, boolean>>({});
-  const [timeSpentMs, setTimeSpentMs] = useState<Record<string, number>>({});
-  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [timeSpentMs, setTimeSpentMs] = useState<Record<string, number>>(() => {
+    const map: Record<string, number> = {};
+    if (resumeAttempt) {
+      resumeAttempt.items.forEach((item, idx) => {
+        if (item.timeSpentMs > 0) {
+          const key = endless ? String(idx) : item.questionId;
+          map[key] = item.timeSpentMs;
+        }
+      });
+    }
+    return map;
+  });
+  const [elapsedSeconds, setElapsedSeconds] = useState(() => resumeAttempt?.elapsedSeconds ?? 0);
   const [submitted, setSubmitted] = useState(false);
 
-  const startedAtRef = useRef<string>(new Date().toISOString());
+  const startedAtRef = useRef<string>(resumeAttempt?.startedAt || new Date().toISOString());
   const questionStartMsRef = useRef<number>(Date.now());
-  const activeQuestion = questions[currentIndex];
+  const activeQuestion = activeQuestionsList[currentIndex];
+  const activeKey = activeQuestion ? itemKey(currentIndex, activeQuestion) : '';
+
+  const startNextEndlessCycle = (lastDeliveredId: string | undefined) => {
+    const nextCycle = shuffleItems([...questions], Math.random);
+    if (nextCycle.length > 1 && lastDeliveredId && nextCycle[0].id === lastDeliveredId) {
+      const tmp = nextCycle[0];
+      nextCycle[0] = nextCycle[1];
+      nextCycle[1] = tmp;
+    }
+    currentCyclePoolRef.current = nextCycle;
+    poolCursorRef.current = 0;
+    usedInCycleRef.current = new Set();
+  };
+
+  const getNextEndlessQuestion = (
+    lastQuestion: QuestionRecord | undefined,
+    preferSameOrEasier: boolean,
+  ): QuestionRecord | null => {
+    if (questions.length === 0) return null;
+    const lastDeliveredId = lastQuestion?.id;
+
+    if (preferSameOrEasier && lastQuestion) {
+      let remaining = currentCyclePoolRef.current.filter(
+        (q) => !usedInCycleRef.current.has(q.id),
+      );
+      if (remaining.length === 0) {
+        startNextEndlessCycle(lastDeliveredId);
+        remaining = currentCyclePoolRef.current;
+      }
+      const picked = selectNextEndlessPoolQuestion(
+        remaining,
+        lastQuestion.difficulty,
+        lastDeliveredId,
+        Math.random,
+      );
+      if (picked) {
+        usedInCycleRef.current.add(picked.id);
+        return picked;
+      }
+    }
+
+    // Standard cycle order, skipping any already-used ID in this cycle
+    while (poolCursorRef.current < currentCyclePoolRef.current.length) {
+      const candidate = currentCyclePoolRef.current[poolCursorRef.current];
+      poolCursorRef.current += 1;
+      if (candidate && !usedInCycleRef.current.has(candidate.id)) {
+        usedInCycleRef.current.add(candidate.id);
+        return candidate;
+      }
+    }
+
+    startNextEndlessCycle(lastDeliveredId);
+    const nextQ = currentCyclePoolRef.current[poolCursorRef.current];
+    poolCursorRef.current += 1;
+    if (nextQ) {
+      usedInCycleRef.current.add(nextQ.id);
+    }
+    return nextQ ?? null;
+  };
 
   // Track elapsed timer
   useEffect(() => {
-    if (submitted) return;
+    if (submitted || reviewMode) return;
     const handle = window.setInterval(() => {
       setElapsedSeconds((prev) => prev + 1);
     }, 1000);
     return () => window.clearInterval(handle);
-  }, [submitted]);
+  }, [submitted, reviewMode]);
 
-  const remainingSeconds = timeLimitSeconds !== null ? Math.max(0, timeLimitSeconds - elapsedSeconds) : null;
+  const remainingSeconds =
+    !reviewMode && timeLimitSeconds !== null ? Math.max(0, timeLimitSeconds - elapsedSeconds) : null;
 
   const commitQuestionTime = () => {
     if (!activeQuestion) return timeSpentMs;
@@ -97,7 +273,7 @@ export function LearnerExamRunner({
     questionStartMsRef.current = Date.now();
     const updated = {
       ...timeSpentMs,
-      [activeQuestion.id]: (timeSpentMs[activeQuestion.id] ?? 0) + delta,
+      [activeKey]: (timeSpentMs[activeKey] ?? 0) + delta,
     };
     setTimeSpentMs(updated);
     return updated;
@@ -107,8 +283,9 @@ export function LearnerExamRunner({
     status: 'in_progress' | 'completed',
     timeMap: Record<string, number>,
   ): LearnerAttemptRecord => {
-    const items: LearnerAttemptItemRecord[] = questions.map((q, idx) => {
-      const selectedOption = answers[q.id] ?? null;
+    const rawItems: LearnerAttemptItemRecord[] = activeQuestionsList.map((q, idx) => {
+      const k = itemKey(idx, q);
+      const selectedOption = answers[k] ?? null;
       const correctOpt = q.options.find((o) => o.weight === 100)?.label ?? '';
       const isCorrect = selectedOption !== null ? selectedOption === correctOpt : null;
       return {
@@ -122,16 +299,24 @@ export function LearnerExamRunner({
         selectedOption,
         correctOption: correctOpt,
         isCorrect,
-        flagged: Boolean(flagged[q.id]),
-        eliminatedOptions: eliminated[q.id] ?? [],
-        timeSpentMs: timeMap[q.id] ?? 0,
+        flagged: Boolean(flagged[k]),
+        eliminatedOptions: eliminated[k] ?? [],
+        timeSpentMs: timeMap[k] ?? 0,
         answeredAt: selectedOption ? new Date().toISOString() : undefined,
       };
     });
+    const items =
+      endless && status === 'completed'
+        ? rawItems
+            .filter((item) => item.selectedOption !== null)
+            .map((item, idx) => ({ ...item, index: idx }))
+        : rawItems;
     const correctCount = items.filter((i) => i.isCorrect === true).length;
-    const totalQuestions = questions.length;
+    const totalQuestions = items.length;
     const scorePct =
-      totalQuestions > 0 ? Number(((correctCount / totalQuestions) * 100).toFixed(1)) : 0;
+      status === 'completed' && totalQuestions > 0
+        ? Number(((correctCount / totalQuestions) * 100).toFixed(1))
+        : null;
 
     return {
       id: attemptId,
@@ -161,59 +346,106 @@ export function LearnerExamRunner({
   };
 
   const handleSubmit = async () => {
-    if (submitted) return;
+    if (submitted || reviewMode) return;
     const finalTimes = commitQuestionTime();
     setSubmitted(true);
+    setStage('running');
     const record = buildAttemptRecord('completed', finalTimes);
     await onComplete(record);
   };
 
   // Auto-submit on timer expiration
   useEffect(() => {
-    if (!submitted && remainingSeconds === 0 && timeLimitSeconds !== null) {
+    if (!reviewMode && !submitted && remainingSeconds === 0 && timeLimitSeconds !== null) {
       void handleSubmit();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [remainingSeconds, submitted, timeLimitSeconds]);
+  }, [remainingSeconds, submitted, timeLimitSeconds, reviewMode]);
 
-  const navigateTo = (nextIdx: number) => {
-    if (nextIdx < 0 || nextIdx >= questions.length) return;
+  const navigateTo = (nextIdx: number, preferSameOrEasier = false) => {
+    if (nextIdx < 0) return;
+    if (reviewMode) {
+      if (nextIdx >= activeQuestionsList.length) return;
+      setCurrentIndex(nextIdx);
+      setStage('running');
+      return;
+    }
+    if (endless && nextIdx >= deliveredQuestions.length) {
+      const lastDelivered = deliveredQuestions[deliveredQuestions.length - 1];
+      const nextQ = getNextEndlessQuestion(lastDelivered, preferSameOrEasier);
+      if (!nextQ) return;
+      const nextTimes = commitQuestionTime();
+      setDeliveredQuestions((prev) => [...prev, nextQ]);
+      setCurrentIndex(nextIdx);
+      setMaxReachedIndex((prev) => Math.max(prev, nextIdx));
+      setShowNavigator(false);
+      setStage('running');
+      if (!submitted) {
+        void onSaveProgress(buildAttemptRecord('in_progress', nextTimes));
+      }
+      return;
+    }
+    if (nextIdx >= activeQuestionsList.length) return;
     const nextTimes = commitQuestionTime();
     setCurrentIndex(nextIdx);
+    setMaxReachedIndex((prev) => Math.max(prev, nextIdx));
+    setShowNavigator(false);
+    setStage('running');
     if (!submitted) {
       void onSaveProgress(buildAttemptRecord('in_progress', nextTimes));
     }
   };
 
-  const toggleEliminate = (qId: string, label: string) => {
+  const toggleEliminate = (key: string, label: string) => {
     setEliminated((prev) => {
-      const list = prev[qId] ?? [];
+      const list = prev[key] ?? [];
       return {
         ...prev,
-        [qId]: list.includes(label) ? list.filter((x) => x !== label) : [...list, label],
+        [key]: list.includes(label) ? list.filter((x) => x !== label) : [...list, label],
       };
     });
   };
 
-  const canRevealFeedback = useMemo(() => {
-    if (feedbackPolicy === 'score_only') return false;
-    if (feedbackPolicy === 'after_due_date' && dueAt) {
-      return Date.now() >= Date.parse(dueAt);
-    }
-    return true;
-  }, [feedbackPolicy, dueAt]);
+  const canRevealFeedback = useMemo(
+    () => canRevealAttemptFeedback(feedbackPolicy, dueAt),
+    [feedbackPolicy, dueAt],
+  );
 
-  const answeredCount = questions.filter((q) => Boolean(answers[q.id])).length;
+  const answeredCount = activeQuestionsList.filter((q, idx) =>
+    Boolean(answers[itemKey(idx, q)]),
+  ).length;
+
+  const handleExit = async () => {
+    if (submitted) {
+      onExit({ completed: true, savedToHistory: true, attemptRecord: null });
+      return;
+    }
+    const nextTimes = commitQuestionTime();
+    const record = buildAttemptRecord('in_progress', nextTimes);
+    const savedToHistory = answeredCount > 0 || Boolean(resumeAttempt);
+    if (savedToHistory) {
+      await onSaveProgress(record);
+    }
+    onExit({
+      completed: false,
+      savedToHistory,
+      attemptRecord: record,
+    });
+  };
 
   if (submitted) {
-    const correctCount = questions.filter((q) => {
+    const summaryEntries = activeQuestionsList
+      .map((q, idx) => ({ q, idx, key: itemKey(idx, q) }))
+      .filter(({ key }) => !endless || Boolean(answers[key]));
+    const correctCount = summaryEntries.filter(({ q, key }) => {
       const correctOpt = q.options.find((o) => o.weight === 100)?.label;
-      return answers[q.id] && answers[q.id] === correctOpt;
+      return answers[key] && answers[key] === correctOpt;
     }).length;
-    const pct = questions.length > 0 ? Math.round((correctCount / questions.length) * 100) : 0;
+    const pct =
+      summaryEntries.length > 0 ? Math.round((correctCount / summaryEntries.length) * 100) : 0;
 
     return (
-      <div className="mx-auto max-w-4xl space-y-6">
+      <div className="mx-auto max-w-4xl space-y-6 py-6">
         <Card className="space-y-4 p-6">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div>
@@ -222,11 +454,14 @@ export function LearnerExamRunner({
               </Badge>
               <h2 className="text-2xl font-bold text-[var(--text-primary)]">{title}</h2>
               <p className="text-sm text-[var(--text-secondary)]">
-                Elapsed time: {formatTimer(elapsedSeconds)} • {correctCount} / {questions.length} correct
+                Elapsed time: {formatDeliveryClock(elapsedSeconds)} • {correctCount} /{' '}
+                {summaryEntries.length} correct
               </p>
             </div>
             <div className="text-right">
-              <div className="text-4xl font-extrabold text-indigo-600 dark:text-indigo-400">{pct}%</div>
+              <div className="text-4xl font-extrabold text-indigo-600 dark:text-indigo-400">
+                {pct}%
+              </div>
               <div className="text-xs text-[var(--text-secondary)]">Final Score</div>
             </div>
           </div>
@@ -238,22 +473,30 @@ export function LearnerExamRunner({
             </div>
           )}
           <div className="flex flex-wrap gap-2">
-            <Button onClick={onExit}>Return to Hub</Button>
+            <Button
+              onClick={() =>
+                onExit({ completed: true, savedToHistory: true, attemptRecord: null })
+              }
+            >
+              Return to Hub
+            </Button>
           </div>
         </Card>
 
         {canRevealFeedback && (
           <div className="space-y-4">
-            {questions.map((q, idx) => {
-              const selected = answers[q.id];
+            {summaryEntries.map(({ q, key }, displayIdx) => {
+              const selected = answers[key];
               const correctOpt = q.options.find((o) => o.weight === 100);
               const isRight = selected && correctOpt && selected === correctOpt.label;
               const bench = questionBenchmarks[q.id];
               return (
-                <Card key={q.id} className="space-y-3 p-5">
+                <Card key={key} className="space-y-3 p-5">
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
-                      <span className="font-semibold text-[var(--text-primary)]">Q{idx + 1}</span>
+                      <span className="font-semibold text-[var(--text-primary)]">
+                        Q{displayIdx + 1}
+                      </span>
                       <span>{formatDisciplineName(q.disciplineCode)}</span>
                       {isRight ? (
                         <Badge className="gap-1 bg-emerald-600 text-white">
@@ -275,7 +518,10 @@ export function LearnerExamRunner({
                           : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
                       )}
                     >
-                      <Bookmark className="h-4 w-4" fill={bookmarkedIds.has(q.id) ? 'currentColor' : 'none'} />
+                      <Bookmark
+                        className="h-4 w-4"
+                        fill={bookmarkedIds.has(q.id) ? 'currentColor' : 'none'}
+                      />
                     </button>
                   </div>
                   <div className="text-sm font-medium text-[var(--text-primary)]">
@@ -286,7 +532,9 @@ export function LearnerExamRunner({
                       const isCorrectOpt = opt.weight === 100;
                       const isSelected = selected === opt.label;
                       const peerPct =
-                        bench && !bench.insufficientSample ? bench.optionPcts?.[opt.label] : undefined;
+                        bench && !bench.insufficientSample
+                          ? bench.optionPcts?.[opt.label]
+                          : undefined;
                       return (
                         <div
                           key={opt.label}
@@ -328,247 +576,204 @@ export function LearnerExamRunner({
     );
   }
 
-  if (!activeQuestion) return <Card className="p-6">No questions in this assessment.</Card>;
+  if (!activeQuestion) {
+    return (
+      <AssessmentDeliveryLayout>
+        <Card className="p-6">No questions in this assessment.</Card>
+      </AssessmentDeliveryLayout>
+    );
+  }
 
-  const selectedLabel = answers[activeQuestion.id];
-  const isTutorChecked = mode === 'tutor' && Boolean(checked[activeQuestion.id]);
-  const eliminatedList = eliminated[activeQuestion.id] ?? [];
+  const isExam = mode === 'exam';
+  const allQuestionsAnswered =
+    !endless &&
+    activeQuestionsList.length > 0 &&
+    activeQuestionsList.every((q, idx) => Boolean(answers[itemKey(idx, q)]));
+
+  if (stage === 'review' && !endless) {
+    const reviewItems = activeQuestionsList.map((q, idx) => {
+      const k = itemKey(idx, q);
+      return {
+        key: k,
+        answered: Boolean(answers[k]),
+        flagged: Boolean(flagged[k]),
+      };
+    });
+    return (
+      <AssessmentDeliveryLayout>
+        <AssessmentPreSubmitReview
+          items={reviewItems}
+          timerNode={
+            remainingSeconds !== null ? (
+              <TimerBadge seconds={remainingSeconds} suffix=" remaining" />
+            ) : undefined
+          }
+          onJumpToIndex={(idx) => navigateTo(idx)}
+          onReturn={() => navigateTo(Math.max(0, activeQuestionsList.length - 1))}
+          onSubmit={() => void handleSubmit()}
+        />
+      </AssessmentDeliveryLayout>
+    );
+  }
+
+  const selectedLabel = answers[activeKey] ?? null;
+  const isTutorChecked = !isExam && Boolean(checked[activeKey]);
+  const eliminatedList = eliminated[activeKey] ?? [];
   const bench = questionBenchmarks[activeQuestion.id];
+  const optionPeerPcts =
+    (isTutorChecked || (reviewMode && canRevealFeedback)) &&
+    bench &&
+    !bench.insufficientSample
+      ? bench.optionPcts
+      : undefined;
+  const isLastQuestion = !endless && currentIndex + 1 >= activeQuestionsList.length;
+  const hasSelectedCurrent = selectedLabel !== null;
+  const showCheckAnswer =
+    !reviewMode && !isExam && !isTutorChecked && hasSelectedCurrent && canRevealFeedback;
+  const nextLabel: 'Next' | 'Review & Submit' | 'Finish & View Score Report' = reviewMode
+    ? 'Next'
+    : isLastQuestion
+      ? isExam
+        ? 'Review & Submit'
+        : 'Finish & View Score Report'
+      : 'Next';
+  const nextDisabled = reviewMode ? isLastQuestion : isExam && !endless && !hasSelectedCurrent;
+
+  const reachedCount = reviewMode
+    ? activeQuestionsList.length
+    : Math.min(activeQuestionsList.length, maxReachedIndex + 1);
+  const navigatorItems = activeQuestionsList.slice(0, reachedCount).map((q, idx) => {
+    const k = itemKey(idx, q);
+    const savedItem = resumeAttempt?.items[idx];
+    const correctOpt = q.options.find((o) => o.weight === 100)?.label;
+    const isCorrect =
+      reviewMode && canRevealFeedback
+        ? typeof savedItem?.isCorrect === 'boolean'
+          ? savedItem.isCorrect
+          : answers[k] && correctOpt
+            ? answers[k] === correctOpt
+            : false
+        : undefined;
+    return {
+      key: k,
+      answered: Boolean(answers[k]),
+      flagged: Boolean(flagged[k]),
+      isCorrect,
+    };
+  });
+
+  const handleNextAction = () => {
+    if (reviewMode) {
+      if (!isLastQuestion) navigateTo(currentIndex + 1);
+      return;
+    }
+    if (isExam && !endless && !hasSelectedCurrent) return;
+    if (isLastQuestion) {
+      if (isExam) {
+        setStage('review');
+      } else {
+        void handleSubmit();
+      }
+      return;
+    }
+    const isSkippingEndless = endless && !hasSelectedCurrent;
+    navigateTo(currentIndex + 1, isSkippingEndless);
+  };
+
+  const reviewScoreBadge =
+    reviewMode && resumeAttempt ? (
+      <Badge variant="outline" className="font-mono text-xs">
+        {resumeAttempt.correctCount}/{resumeAttempt.totalQuestions} (
+        {Math.round(resumeAttempt.scorePct ?? 0)}%)
+      </Badge>
+    ) : undefined;
 
   return (
-    <div className="mx-auto max-w-5xl space-y-4">
-      {assignmentId && (
-        <div className="flex items-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2.5 text-xs text-indigo-800 dark:border-indigo-900 dark:bg-indigo-950/40 dark:text-indigo-200">
-          <GraduationCap className="h-4 w-4 shrink-0" />
-          <span>
-            Assigned by <strong>{courseTitle ?? 'your educator'}</strong> — this attempt will be automatically shared with the course when submitted.
-          </span>
-        </div>
-      )}
+    <AssessmentDeliveryLayout>
+      <div
+        data-testid="assessment-runner-content"
+        className="w-full space-y-4 pb-20"
+      >
+        <AssessmentRunnerHeaderCard
+          currentIndex={currentIndex}
+          totalQuestions={activeQuestionsList.length}
+          endless={endless}
+          statusBadge={reviewScoreBadge}
+          timerNode={
+            !reviewMode && isExam && remainingSeconds !== null ? (
+              <TimerBadge seconds={remainingSeconds} />
+            ) : undefined
+          }
+          showTimer={showTimer}
+          onToggleTimer={() => setShowTimer((prev) => !prev)}
+          answeredCount={answeredCount}
+          onFinishEndless={reviewMode ? undefined : () => void handleSubmit()}
+        />
 
-      {/* Top runner bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-4 py-3">
-        <div className="flex items-center gap-3">
-          <Button variant="ghost" size="sm" onClick={onExit} className="gap-1">
-            <ArrowLeft className="h-4 w-4" />
-            Exit
-          </Button>
-          <div>
-            <div className="text-sm font-semibold text-[var(--text-primary)]">{title}</div>
-            <div className="text-xs text-[var(--text-secondary)]">
-              Question {currentIndex + 1} of {questions.length} • {answeredCount} answered
-            </div>
-          </div>
-        </div>
-        <div className="flex items-center gap-3">
-          <Badge variant="outline">{mode === 'tutor' ? 'Tutor Mode' : 'Exam Sim'}</Badge>
-          <span className="inline-flex items-center gap-1 rounded-lg bg-[var(--bg-primary)] px-2.5 py-1 font-mono text-xs font-semibold text-[var(--text-primary)]">
-            <Clock className="h-3.5 w-3.5" />
-            {remainingSeconds !== null ? formatTimer(remainingSeconds) : formatTimer(elapsedSeconds)}
-          </span>
-          <Button size="sm" onClick={handleSubmit}>
-            Submit
-          </Button>
-        </div>
+        {reviewMode && !canRevealFeedback && (
+          <Card className="border-amber-200 bg-amber-50 p-4 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300">
+            {feedbackPolicy === 'score_only'
+              ? 'Your educator set this assignment to score-only feedback. Question-level answers are hidden.'
+              : `Detailed answer keys will unlock after the due date (${dueAt ? new Date(dueAt).toLocaleString() : 'TBD'}).`}
+          </Card>
+        )}
+
+        <AssessmentQuestionCard
+          question={activeQuestion}
+          radioName={`learner_${activeKey}`}
+          selectedOption={selectedLabel}
+          eliminatedOptions={eliminatedList}
+          isRevealed={reviewMode ? true : isTutorChecked}
+          canRevealFeedback={canRevealFeedback}
+          optionPeerPcts={optionPeerPcts}
+          showHintToggle={reviewMode ? canRevealFeedback : !isExam}
+          hintRevealed={Boolean(showHint[activeKey])}
+          onToggleHint={() => setShowHint((p) => ({ ...p, [activeKey]: !p[activeKey] }))}
+          onSelectOption={(label) => {
+            if (reviewMode || isTutorChecked) return;
+            setAnswers((prev) => ({ ...prev, [activeKey]: label }));
+          }}
+          onToggleEliminate={(label) => {
+            if (reviewMode) return;
+            toggleEliminate(activeKey, label);
+          }}
+          canGoPrevious={currentIndex > 0}
+          onPrevious={() => navigateTo(currentIndex - 1)}
+          showReviewScreenShortcut={!reviewMode && isExam && !endless && allQuestionsAnswered}
+          onOpenReviewScreen={() => setStage('review')}
+          showCheckAnswer={showCheckAnswer}
+          checkAnswerDisabled={!hasSelectedCurrent}
+          onCheckAnswer={() => setChecked((p) => ({ ...p, [activeKey]: true }))}
+          nextLabel={nextLabel}
+          nextDisabled={nextDisabled}
+          onNext={handleNextAction}
+        />
+
+        <AssessmentBottomDock
+          currentIndex={currentIndex}
+          totalQuestions={activeQuestionsList.length}
+          endless={endless}
+          navigatorItems={navigatorItems}
+          showNavigator={showNavigator}
+          onToggleNavigator={() => setShowNavigator((prev) => !prev)}
+          onJumpToIndex={(idx) => navigateTo(idx)}
+          showReviewShortcut={!reviewMode && isExam && !endless && allQuestionsAnswered}
+          onOpenReview={() => {
+            setShowNavigator(false);
+            setStage('review');
+          }}
+          leftActionLabel={reviewMode ? 'Back to History' : 'Pause & Save'}
+          leftActionIcon={reviewMode ? 'exit' : 'pause'}
+          onLeftAction={() => (reviewMode ? onExit() : void handleExit())}
+          currentFlagged={Boolean(flagged[activeKey])}
+          onToggleFlag={() => {
+            if (reviewMode) return;
+            setFlagged((p) => ({ ...p, [activeKey]: !p[activeKey] }));
+          }}
+          hideFlagButton={reviewMode}
+          hideProgressBar={reviewMode}
+        />
       </div>
-
-      <div className="grid gap-4 lg:grid-cols-4">
-        {/* Main Question Card */}
-        <Card className="space-y-5 p-6 lg:col-span-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Badge variant="accent">{formatDisciplineName(activeQuestion.disciplineCode)}</Badge>
-              <Badge variant="outline">{activeQuestion.bloomLevel}</Badge>
-            </div>
-            <div className="flex items-center gap-1">
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() =>
-                  setFlagged((p) => ({ ...p, [activeQuestion.id]: !p[activeQuestion.id] }))
-                }
-                className={cn(flagged[activeQuestion.id] && 'text-amber-600')}
-              >
-                <Flag className="h-4 w-4" fill={flagged[activeQuestion.id] ? 'currentColor' : 'none'} />
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => onToggleBookmark(activeQuestion)}
-                className={cn(bookmarkedIds.has(activeQuestion.id) && 'text-amber-500')}
-              >
-                <Bookmark
-                  className="h-4 w-4"
-                  fill={bookmarkedIds.has(activeQuestion.id) ? 'currentColor' : 'none'}
-                />
-              </Button>
-            </div>
-          </div>
-
-          <div className="text-base leading-relaxed font-medium text-[var(--text-primary)]">
-            <FormattedText text={activeQuestion.questionText} />
-          </div>
-
-          <div className="space-y-2.5">
-            {activeQuestion.options.map((opt) => {
-              const isSelected = selectedLabel === opt.label;
-              const isElim = eliminatedList.includes(opt.label);
-              const isCorrectOpt = opt.weight === 100;
-              const peerPct =
-                isTutorChecked && bench && !bench.insufficientSample
-                  ? bench.optionPcts?.[opt.label]
-                  : undefined;
-
-              return (
-                <div
-                  key={opt.label}
-                  className={cn(
-                    'rounded-xl border p-3.5 transition-colors',
-                    isTutorChecked && isCorrectOpt
-                      ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/30'
-                      : isTutorChecked && isSelected && !isCorrectOpt
-                        ? 'border-rose-500 bg-rose-50/70 dark:bg-rose-950/30'
-                        : isSelected
-                          ? 'border-indigo-600 bg-indigo-50/70 dark:bg-indigo-950/40'
-                          : 'border-[var(--border-color)] hover:border-indigo-300',
-                    isElim && !isSelected && 'opacity-50',
-                  )}
-                >
-                  <div className="flex items-start gap-3">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAnswers((prev) => ({ ...prev, [activeQuestion.id]: opt.label }));
-                      }}
-                      className="flex flex-1 items-start gap-2.5 text-left text-sm"
-                    >
-                      <span
-                        className={cn(
-                          'mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full border text-xs font-bold',
-                          isSelected
-                            ? 'border-indigo-600 bg-indigo-600 text-white'
-                            : 'border-[var(--border-color)] text-[var(--text-secondary)]',
-                        )}
-                      >
-                        {opt.label}
-                      </span>
-                      <span className={cn('text-[var(--text-primary)]', isElim && 'line-through')}>
-                        <FormattedText text={opt.text} />
-                      </span>
-                    </button>
-                    {peerPct !== undefined && (
-                      <span className="shrink-0 font-mono text-xs text-[var(--text-secondary)]">
-                        {peerPct}%
-                      </span>
-                    )}
-                    <button
-                      type="button"
-                      title="Strike through option"
-                      onClick={() => toggleEliminate(activeQuestion.id, opt.label)}
-                      className="rounded p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-primary)] hover:text-[var(--text-primary)]"
-                    >
-                      <Strikethrough className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                  {isTutorChecked && canRevealFeedback && opt.feedback && (isCorrectOpt || isSelected) && (
-                    <div className="mt-2 pl-8 text-xs text-[var(--text-secondary)]">
-                      <FormattedText text={opt.feedback} />
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-
-          {mode === 'tutor' && activeQuestion.hint && (
-            <div className="space-y-2">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setShowHint((p) => ({ ...p, [activeQuestion.id]: !p[activeQuestion.id] }))}
-                className="gap-1.5"
-              >
-                <Lightbulb className="h-3.5 w-3.5" />
-                {showHint[activeQuestion.id] ? 'Hide Hint' : 'Show Hint'}
-              </Button>
-              {showHint[activeQuestion.id] && (
-                <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-3 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200">
-                  <FormattedText text={activeQuestion.hint} />
-                </div>
-              )}
-            </div>
-          )}
-
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={currentIndex === 0}
-              onClick={() => navigateTo(currentIndex - 1)}
-              className="gap-1"
-            >
-              <ArrowLeft className="h-4 w-4" />
-              Previous
-            </Button>
-
-            <div className="flex items-center gap-2">
-              {mode === 'tutor' && !isTutorChecked && selectedLabel && canRevealFeedback && (
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => setChecked((p) => ({ ...p, [activeQuestion.id]: true }))}
-                >
-                  Check Answer
-                </Button>
-              )}
-              {currentIndex < questions.length - 1 ? (
-                <Button size="sm" onClick={() => navigateTo(currentIndex + 1)} className="gap-1">
-                  Next
-                  <ArrowRight className="h-4 w-4" />
-                </Button>
-              ) : (
-                <Button size="sm" onClick={handleSubmit}>
-                  Finish &amp; Submit
-                </Button>
-              )}
-            </div>
-          </div>
-        </Card>
-
-        {/* Question Navigator Grid */}
-        <Card className="h-fit space-y-3 p-4">
-          <div className="text-xs font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
-            Navigator
-          </div>
-          <div className="grid grid-cols-5 gap-1.5">
-            {questions.map((q, idx) => {
-              const isCurr = idx === currentIndex;
-              const isAns = Boolean(answers[q.id]);
-              const isFlag = Boolean(flagged[q.id]);
-              return (
-                <button
-                  key={q.id}
-                  type="button"
-                  onClick={() => navigateTo(idx)}
-                  className={cn(
-                    'relative h-8 rounded-lg border text-xs font-semibold transition-colors',
-                    isCurr
-                      ? 'border-indigo-600 bg-indigo-600 text-white'
-                      : isAns
-                        ? 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200'
-                        : 'border-[var(--border-color)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
-                  )}
-                >
-                  {idx + 1}
-                  {isFlag && (
-                    <span className="absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-amber-500" />
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        </Card>
-      </div>
-    </div>
+    </AssessmentDeliveryLayout>
   );
 }

@@ -630,10 +630,13 @@ export function buildAdaptiveStructureScopeItems(
           diffCounts.set(level, (diffCounts.get(level) ?? 0) + count);
         }
       }
+      const qTypeScale =
+        gStats && s.questionCount > 0 ? gStats.questionCount / s.questionCount : 1;
       for (const [qt, count] of Object.entries(s.questionTypeHistogram ?? {})) {
         const key = qt.trim() || 'Unknown';
-        if (count > 0) {
-          qTypeCounts.set(key, (qTypeCounts.get(key) ?? 0) + count);
+        const scaled = count * qTypeScale;
+        if (scaled > 0) {
+          qTypeCounts.set(key, (qTypeCounts.get(key) ?? 0) + scaled);
         }
       }
     }

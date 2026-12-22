@@ -1,27 +1,29 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
-  ArrowLeft,
-  ArrowRight,
   Award,
   CheckCircle2,
   ChevronsRight,
   Clock,
-  Eye,
-  EyeOff,
-  Flag,
-  Grid,
-  Lightbulb,
   Loader2,
   PauseCircle,
   Play,
-  Strikethrough,
   Trash2,
-  XCircle,
 } from 'lucide-react';
+import { AdaptiveHistoryStatsCard } from '@/components/AdaptiveHistoryStatsCard';
 import { AdaptiveScoreReport } from '@/components/AdaptiveScoreReport';
-import { FormattedText } from '@/components/FormattedText';
+import {
+  ASSESSMENT_PREPARE_HOLD_MS,
+  AssessmentBottomDock,
+  AssessmentDeliveryLayout,
+  AssessmentPreparingCard,
+  AssessmentPreSubmitReview,
+  AssessmentQuestionCard,
+  AssessmentRunnerHeaderCard,
+  formatDeliveryClock,
+} from '@/components/AssessmentDeliveryShell';
 import { LocalOnlyGitHubButton } from '@/components/LocalOnlyGitHubButton';
 import { ReturnChevronsIcon, ReturnFinishLine } from '@/components/ReturnChevronsIcon';
+import { StatsBarsIcon } from '@/components/StatsBarsIcon';
 import { Badge, Button, Card, Separator } from '@/components/ui/primitives';
 import { buildAdaptiveBucketMap, formatAdaptiveBucketLabel } from '@/lib/adaptiveCatalog';
 import {
@@ -32,6 +34,7 @@ import {
   selectNextAdaptiveItem,
   thetaToScaledScore,
   type AdaptivePoolItem,
+  type DifficultyPreference,
 } from '@/lib/adaptiveEngine';
 import {
   deleteAdaptiveAttempt,
@@ -44,12 +47,7 @@ import {
   queryAdaptivePoolIndex,
   resolveCandidateShards,
 } from '@/lib/duckdb';
-import {
-  BLOOM_META,
-  cn,
-  formatAscpBreadcrumb,
-  formatDisciplineName,
-} from '@/lib/utils';
+import { cn, formatDisciplineName } from '@/lib/utils';
 import type {
   AdaptiveMode,
   AdaptivePresetId,
@@ -60,34 +58,31 @@ import type {
   ShardManifest,
 } from '@/types/question';
 
-const LOAD_COMPLETE_HOLD_MS = 260;
-
 export interface AdaptiveExamViewProps {
   manifest: ManifestData;
   catalogItem: PreBuiltQuizSummary;
   initialPresetId?: AdaptivePresetId;
+  initialMode?: AdaptiveMode;
+  initialQuestionCount?: number;
+  endless?: boolean;
+  autoStart?: boolean;
+  resumeAttempt?: AdaptiveAttemptRecord | null;
   isEducatorPreview?: boolean;
   isAuthenticated?: boolean;
   githubAuthBusy?: boolean;
   onOpenLocalOnlyModal?: () => void;
   onExit: () => void;
+  onPause?: (attempt: AdaptiveAttemptRecord) => void | Promise<void>;
+  onComplete?: (attempt: AdaptiveAttemptRecord) => void | Promise<void>;
   onCreateRemediationQuiz?: (questionIds: string[], suggestedTitle: string) => Promise<void>;
   onNotice?: (msg: string) => void;
 }
 
 type ViewStage = 'setup' | 'running' | 'review' | 'report';
 type SetupPane = 'config' | 'history';
+type HistorySubView = 'list' | 'stats';
 
-function formatClock(totalSeconds: number): string {
-  const safe = Math.max(0, Math.floor(totalSeconds));
-  const hrs = Math.floor(safe / 3600);
-  const mins = Math.floor((safe % 3600) / 60);
-  const secs = safe % 60;
-  if (hrs > 0) {
-    return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
-  }
-  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
-}
+const formatClock = formatDeliveryClock;
 
 function createAttemptId(): string {
   if (typeof globalThis.crypto?.randomUUID === 'function') {
@@ -170,6 +165,7 @@ const AdaptiveClockBadge = React.memo(function AdaptiveClockBadge({
 function recomputeTrajectory(
   items: AdaptiveAttemptItemRecord[],
   config: AdaptiveQuizConfig,
+  treatUnansweredAsIncorrectBeforeIndex?: number,
 ): {
   items: AdaptiveAttemptItemRecord[];
   theta: number;
@@ -180,6 +176,11 @@ function recomputeTrajectory(
     const item = items[i];
     if (item.selectedOption !== null && item.isCorrect !== null) {
       responses.push({ b: item.b, correct: item.isCorrect });
+    } else if (
+      treatUnansweredAsIncorrectBeforeIndex !== undefined &&
+      i <= treatUnansweredAsIncorrectBeforeIndex
+    ) {
+      responses.push({ b: item.b, correct: false });
     }
   }
   const trajectory = estimateAbilityTrajectoryEAP(responses);
@@ -188,8 +189,12 @@ function recomputeTrajectory(
   let latestSe = 1.25;
   let trajIdx = 0;
 
-  const updated = items.map((item) => {
-    if (item.selectedOption !== null && item.isCorrect !== null) {
+  const updated = items.map((item, idx) => {
+    const countsForTrajectory =
+      (item.selectedOption !== null && item.isCorrect !== null) ||
+      (treatUnansweredAsIncorrectBeforeIndex !== undefined &&
+        idx <= treatUnansweredAsIncorrectBeforeIndex);
+    if (countsForTrajectory) {
       const est = trajectory[trajIdx];
       trajIdx += 1;
       latestTheta = est.theta;
@@ -218,11 +223,18 @@ export function AdaptiveExamView({
   manifest,
   catalogItem,
   initialPresetId,
+  initialMode,
+  initialQuestionCount,
+  endless = false,
+  autoStart = false,
+  resumeAttempt = null,
   isEducatorPreview = true,
   isAuthenticated = false,
   githubAuthBusy = false,
   onOpenLocalOnlyModal,
   onExit,
+  onPause,
+  onComplete,
   onCreateRemediationQuiz,
   onNotice,
 }: AdaptiveExamViewProps): React.ReactElement {
@@ -243,10 +255,23 @@ export function AdaptiveExamView({
   const [exitRacing, setExitRacing] = useState(false);
   const [historyReturnHovered, setHistoryReturnHovered] = useState(false);
   const [historyReturnRacing, setHistoryReturnRacing] = useState(false);
+  const [historySubView, setHistorySubView] = useState<HistorySubView>('list');
+  const [historySubViewTransition, setHistorySubViewTransition] = useState<{
+    from: HistorySubView;
+    to: HistorySubView;
+    slid: boolean;
+  } | null>(null);
+  const historySubViewTimerRef = useRef<number | null>(null);
+  const historySubViewRaf1Ref = useRef<number | null>(null);
+  const historySubViewRaf2Ref = useRef<number | null>(null);
+  const [historyStatsHovered, setHistoryStatsHovered] = useState(false);
   const [selectedPresetId, setSelectedPresetId] = useState<AdaptivePresetId>(
     initialPresetId ?? adaptiveConfig.defaultPresetId,
   );
-  const [selectedMode, setSelectedMode] = useState<AdaptiveMode>(adaptiveConfig.defaultMode);
+  const [selectedMode, setSelectedMode] = useState<AdaptiveMode>(
+    initialMode ?? adaptiveConfig.defaultMode,
+  );
+  const didAutoStartRef = useRef(false);
 
   const [inProgressAttempts, setInProgressAttempts] = useState<AdaptiveAttemptRecord[]>([]);
   const [completedAttempts, setCompletedAttempts] = useState<AdaptiveAttemptRecord[]>([]);
@@ -255,6 +280,13 @@ export function AdaptiveExamView({
   const [poolLoading, setPoolLoading] = useState(false);
   const [loadProgress, setLoadProgress] = useState<number | null>(null);
   const [poolError, setPoolError] = useState<string | null>(null);
+  const [launchingAction, setLaunchingAction] = useState<'preparing' | 'resuming' | null>(() =>
+    resumeAttempt ? 'resuming' : autoStart ? 'preparing' : null,
+  );
+  const retryTargetRef = useRef<{
+    action: 'preparing' | 'resuming';
+    saved?: AdaptiveAttemptRecord;
+  } | null>(resumeAttempt ? { action: 'resuming', saved: resumeAttempt } : autoStart ? { action: 'preparing' } : null);
 
   const poolRef = useRef<AdaptivePoolItem[]>([]);
   const poolByIdRef = useRef<Map<string, AdaptivePoolItem>>(new Map());
@@ -294,19 +326,72 @@ export function AdaptiveExamView({
     }
   }, []);
 
+  const clearHistorySubViewTimers = useCallback(() => {
+    if (historySubViewTimerRef.current !== null) {
+      window.clearTimeout(historySubViewTimerRef.current);
+      historySubViewTimerRef.current = null;
+    }
+    if (historySubViewRaf1Ref.current !== null) {
+      window.cancelAnimationFrame(historySubViewRaf1Ref.current);
+      historySubViewRaf1Ref.current = null;
+    }
+    if (historySubViewRaf2Ref.current !== null) {
+      window.cancelAnimationFrame(historySubViewRaf2Ref.current);
+      historySubViewRaf2Ref.current = null;
+    }
+  }, []);
+
+  const resetHistorySubView = useCallback(
+    (targetView: HistorySubView = 'list') => {
+      clearHistorySubViewTimers();
+      setHistorySubViewTransition(null);
+      setHistorySubView(targetView);
+      setHistoryStatsHovered(false);
+    },
+    [clearHistorySubViewTimers],
+  );
+
+  const handleHistorySubViewChange = useCallback(
+    (nextView: HistorySubView) => {
+      if (nextView === historySubView) return;
+      clearHistorySubViewTimers();
+      setHistoryStatsHovered(false);
+
+      setHistorySubViewTransition({ from: historySubView, to: nextView, slid: false });
+      historySubViewRaf1Ref.current = window.requestAnimationFrame(() => {
+        historySubViewRaf1Ref.current = null;
+        historySubViewRaf2Ref.current = window.requestAnimationFrame(() => {
+          historySubViewRaf2Ref.current = null;
+          setHistorySubViewTransition((prev) => (prev ? { ...prev, slid: true } : null));
+        });
+      });
+      historySubViewTimerRef.current = window.setTimeout(() => {
+        setHistorySubViewTransition(null);
+        historySubViewTimerRef.current = null;
+      }, 340);
+
+      setHistorySubView(nextView);
+    },
+    [historySubView, clearHistorySubViewTimers],
+  );
+
   const resetSetupPane = useCallback(
     (targetPane: SetupPane = 'config') => {
       clearSetupPaneTimers();
       setSetupPaneTransition(null);
       setSetupPane(targetPane);
+      resetHistorySubView('list');
     },
-    [clearSetupPaneTimers],
+    [clearSetupPaneTimers, resetHistorySubView],
   );
 
   const handleSetupPaneChange = useCallback(
     (nextPane: SetupPane) => {
       if (nextPane === setupPane) return;
       clearSetupPaneTimers();
+      if (nextPane === 'history') {
+        resetHistorySubView('list');
+      }
 
       setSetupPaneTransition({ from: setupPane, to: nextPane, slid: false });
       setupPaneRaf1Ref.current = window.requestAnimationFrame(() => {
@@ -323,14 +408,15 @@ export function AdaptiveExamView({
 
       setSetupPane(nextPane);
     },
-    [setupPane, clearSetupPaneTimers],
+    [setupPane, clearSetupPaneTimers, resetHistorySubView],
   );
 
   useEffect(() => {
     return () => {
       clearSetupPaneTimers();
+      clearHistorySubViewTimers();
     };
-  }, [clearSetupPaneTimers]);
+  }, [clearSetupPaneTimers, clearHistorySubViewTimers]);
 
   const refreshAttemptHistory = useCallback(async () => {
     setHistoryLoading(true);
@@ -356,6 +442,23 @@ export function AdaptiveExamView({
   useEffect(() => {
     void refreshAttemptHistory();
   }, [refreshAttemptHistory, isAuthenticated]);
+
+  useEffect(() => {
+    poolRef.current = [];
+    poolByIdRef.current = new Map();
+    shardsByTopicRef.current = new Map();
+    setQuestionsById(new Map());
+    setStage('setup');
+    setAttempt(null);
+    setSelectedPresetId(initialPresetId ?? adaptiveConfig.defaultPresetId);
+    setSelectedMode(initialMode ?? adaptiveConfig.defaultMode);
+  }, [
+    catalogItem.id,
+    initialPresetId,
+    initialMode,
+    adaptiveConfig.defaultPresetId,
+    adaptiveConfig.defaultMode,
+  ]);
 
   const ensurePoolLoaded = useCallback(async () => {
     if (poolRef.current.length > 0) {
@@ -428,6 +531,7 @@ export function AdaptiveExamView({
       targetIndex: number,
       theta: number,
       se: number,
+      difficultyPreference?: DifficultyPreference,
     ): Promise<AdaptiveAttemptItemRecord | null> => {
       const pool = poolRef.current;
       const usedIds = new Set(currentAttempt.items.map((i) => i.questionId));
@@ -449,11 +553,15 @@ export function AdaptiveExamView({
       }
 
       const targetDiscipline =
-        currentAttempt.disciplineSchedule[targetIndex] ??
+        currentAttempt.disciplineSchedule[
+          currentAttempt.disciplineSchedule.length > 0
+            ? targetIndex % currentAttempt.disciplineSchedule.length
+            : 0
+        ] ??
         adaptiveConfig.allowedDisciplines[0] ??
         'BB';
 
-      const picked = selectNextAdaptiveItem({
+      let picked = selectNextAdaptiveItem({
         pool,
         targetDiscipline,
         theta,
@@ -463,7 +571,24 @@ export function AdaptiveExamView({
         subtopicCounts,
         topK: adaptiveConfig.topKRandomization,
         cutDifficulty: adaptiveConfig.cutDifficulty,
+        difficultyPreference,
       });
+      if (!picked && currentAttempt.endless && pool.length > 0) {
+        const lastId = currentAttempt.items[currentAttempt.items.length - 1]?.questionId;
+        const cycleUsedIds = pool.length > 1 && lastId ? new Set([lastId]) : new Set<string>();
+        picked = selectNextAdaptiveItem({
+          pool,
+          targetDiscipline,
+          theta,
+          usedIds: cycleUsedIds,
+          blockedEnemyIds: new Set<string>(),
+          topicCounts: new Map<string, number>(),
+          subtopicCounts: new Map<string, number>(),
+          topK: adaptiveConfig.topKRandomization,
+          cutDifficulty: adaptiveConfig.cutDifficulty,
+          difficultyPreference,
+        });
+      }
       if (!picked) return null;
 
       const fullQuestion = await fetchSingleQuestion(picked.id, picked.topicCode);
@@ -511,10 +636,15 @@ export function AdaptiveExamView({
       adaptiveConfig.presets.find((p) => p.id === selectedPresetId) ??
       adaptiveConfig.presets[0];
     setPoolError(null);
+    setLaunchingAction('preparing');
+    retryTargetRef.current = { action: 'preparing' };
     autoSubmittedRef.current = false;
 
     try {
       const didLoadPool = poolRef.current.length === 0;
+      if (!didLoadPool) {
+        setLoadProgress(15);
+      }
       const { items: pool } = await ensurePoolLoaded();
       if (pool.length === 0) {
         setLoadProgress(null);
@@ -523,7 +653,8 @@ export function AdaptiveExamView({
       }
 
       const availableDiscs = new Set(pool.map((i) => i.disciplineCode));
-      const effectiveTotal = Math.min(preset.questionCount, pool.length);
+      const targetQuestionCount = initialQuestionCount ?? preset.questionCount;
+      const effectiveTotal = Math.min(targetQuestionCount, pool.length);
       const quotas = allocateDisciplineQuotas(
         effectiveTotal,
         adaptiveConfig.disciplineWeights,
@@ -535,7 +666,11 @@ export function AdaptiveExamView({
 
       const nowIso = new Date().toISOString();
       const timeLimitSeconds =
-        selectedMode === 'exam' ? preset.timeLimitMinutes * 60 : null;
+        !endless && selectedMode === 'exam'
+          ? initialQuestionCount !== undefined
+            ? Math.round(effectiveTotal * 1.5) * 60
+            : preset.timeLimitMinutes * 60
+          : null;
 
       const draftAttempt: AdaptiveAttemptRecord = {
         id: createAttemptId(),
@@ -544,6 +679,7 @@ export function AdaptiveExamView({
         mode: selectedMode,
         presetId: preset.id,
         totalQuestions: schedule.length,
+        endless,
         timeLimitSeconds,
         remainingSeconds: timeLimitSeconds,
         elapsedSeconds: 0,
@@ -572,18 +708,15 @@ export function AdaptiveExamView({
         items: [firstItem],
       };
 
-      if (didLoadPool) {
-        setLoadProgress(100);
-        await Promise.all([
-          saveAdaptiveAttempt(initialized),
-          new Promise<void>((resolve) => setTimeout(resolve, LOAD_COMPLETE_HOLD_MS)),
-        ]);
-      } else {
-        await saveAdaptiveAttempt(initialized);
-      }
+      setLoadProgress(100);
+      await Promise.all([
+        saveAdaptiveAttempt(initialized),
+        new Promise<void>((resolve) => setTimeout(resolve, ASSESSMENT_PREPARE_HOLD_MS)),
+      ]);
 
       setQuestionLoading(false);
       setLoadProgress(null);
+      setLaunchingAction(null);
       setAttempt(initialized);
       setHintRevealed(false);
       setShowNavigator(false);
@@ -598,9 +731,14 @@ export function AdaptiveExamView({
 
   const handleResumeAttempt = async (saved: AdaptiveAttemptRecord) => {
     setPoolError(null);
+    setLaunchingAction('resuming');
+    retryTargetRef.current = { action: 'resuming', saved };
     autoSubmittedRef.current = false;
     try {
       const didLoadPool = poolRef.current.length === 0;
+      if (!didLoadPool) {
+        setLoadProgress(15);
+      }
       await ensurePoolLoaded();
       setQuestionLoading(true);
       const ids = saved.items.map((i) => i.questionId);
@@ -617,12 +755,11 @@ export function AdaptiveExamView({
         for (const q of fetched) next.set(q.id, q);
         return next;
       });
-      if (didLoadPool) {
-        setLoadProgress(100);
-        await new Promise<void>((resolve) => setTimeout(resolve, LOAD_COMPLETE_HOLD_MS));
-      }
+      setLoadProgress(100);
+      await new Promise<void>((resolve) => setTimeout(resolve, ASSESSMENT_PREPARE_HOLD_MS));
       setQuestionLoading(false);
       setLoadProgress(null);
+      setLaunchingAction(null);
       setAttempt(saved);
       setHintRevealed(false);
       setShowNavigator(false);
@@ -673,8 +810,13 @@ export function AdaptiveExamView({
       if (autoSubmittedRef.current && sourceAttempt.status === 'completed') return;
       autoSubmittedRef.current = true;
 
+      const sourceItems = sourceAttempt.endless
+        ? sourceAttempt.items
+            .filter((item) => item.selectedOption !== null)
+            .map((item, idx) => ({ ...item, index: idx }))
+        : sourceAttempt.items;
       const { items: recomputedItems, theta, se } = recomputeTrajectory(
-        sourceAttempt.items,
+        sourceItems,
         adaptiveConfig,
       );
       const finalScaled = thetaToScaledScore(
@@ -686,6 +828,7 @@ export function AdaptiveExamView({
       const nowIso = new Date().toISOString();
       const completed: AdaptiveAttemptRecord = {
         ...sourceAttempt,
+        totalQuestions: sourceAttempt.endless ? recomputedItems.length : sourceAttempt.totalQuestions,
         items: recomputedItems,
         currentTheta: theta,
         currentSe: se,
@@ -699,11 +842,12 @@ export function AdaptiveExamView({
       };
 
       await saveAdaptiveAttempt(completed);
+      await onComplete?.(completed);
       setAttempt(completed);
       setStage('report');
       await refreshAttemptHistory();
     },
-    [adaptiveConfig, refreshAttemptHistory],
+    [adaptiveConfig, onComplete, refreshAttemptHistory],
   );
 
   // Timer tick (Exam Simulation countdown / Tutor elapsed clock)
@@ -841,13 +985,13 @@ export function AdaptiveExamView({
   const handleNextOrReview = async () => {
     if (!attempt) return;
     const activeItem = attempt.items[attempt.currentIndex];
-    if (
-      !activeItem ||
-      activeItem.selectedOption === null ||
-      (attempt.mode === 'tutor' && !activeItem.locked)
-    ) {
-      return;
-    }
+    if (!activeItem) return;
+
+    const isFiniteExam = attempt.mode === 'exam' && !attempt.endless;
+    const isUnanswered = activeItem.selectedOption === null;
+    if (isFiniteExam && isUnanswered) return;
+    if (attempt.mode === 'tutor' && !isUnanswered && !activeItem.locked) return;
+
     const nextIdx = attempt.currentIndex + 1;
 
     // If navigating forward into an already-generated item
@@ -861,8 +1005,8 @@ export function AdaptiveExamView({
       return;
     }
 
-    // Reached end of exam
-    if (nextIdx >= attempt.totalQuestions) {
+    // Reached end of exam (finite mode only)
+    if (!attempt.endless && nextIdx >= attempt.totalQuestions) {
       if (attempt.mode === 'exam') {
         setStage('review');
       } else {
@@ -871,14 +1015,30 @@ export function AdaptiveExamView({
       return;
     }
 
-    // Draw the next adaptive item based on current theta
+    // Draw the next adaptive item based on current theta.
+    // When skipping an unanswered item in Review or Endless mode, assume incorrect for theta
+    // and prefer an easier item (finite Review) or same difficulty > easier (Endless).
+    let selectionTheta = attempt.currentTheta;
+    let selectionSe = attempt.currentSe;
+    let difficultyPreference: DifficultyPreference | undefined;
+    if (isUnanswered) {
+      const simulated = recomputeTrajectory(attempt.items, adaptiveConfig, attempt.currentIndex);
+      selectionTheta = simulated.theta;
+      selectionSe = simulated.se;
+      difficultyPreference = {
+        currentDifficulty: activeItem.difficulty,
+        mode: attempt.endless ? 'same_then_easier' : 'easier_first',
+      };
+    }
+
     setQuestionLoading(true);
     try {
       const nextItem = await buildNextItemRecord(
         attempt,
         nextIdx,
-        attempt.currentTheta,
-        attempt.currentSe,
+        selectionTheta,
+        selectionSe,
+        difficultyPreference,
       );
       if (!nextItem) {
         await finalizeAndSubmit(attempt);
@@ -911,19 +1071,35 @@ export function AdaptiveExamView({
   const handlePauseAndSave = async () => {
     const current = attemptRef.current;
     if (current) {
-      await saveAdaptiveAttempt({
+      const saved: AdaptiveAttemptRecord = {
         ...current,
         updatedAt: new Date().toISOString(),
-      });
+      };
+      await saveAdaptiveAttempt(saved);
       await refreshAttemptHistory();
+      await onPause?.(saved);
     }
-    resetSetupPane(returnSetupPaneRef.current);
-    setStage('setup');
-    onNotice?.('Adaptive exam progress saved locally. You can resume anytime.');
+    if (autoStart || resumeAttempt) {
+      onExit();
+    } else {
+      resetSetupPane(returnSetupPaneRef.current);
+      setStage('setup');
+    }
   };
 
   const exitLabel = isEducatorPreview ? 'Exit Preview' : 'Exit Exam';
   const beginLabel = isEducatorPreview ? 'Begin Preview' : 'Begin Assessment';
+
+  // Auto-start or auto-resume immediately when launched from Learner Pre-Builts or History
+  useEffect(() => {
+    if ((!autoStart && !resumeAttempt) || didAutoStartRef.current) return;
+    didAutoStartRef.current = true;
+    if (resumeAttempt) {
+      void handleResumeAttempt(resumeAttempt);
+    } else {
+      void handleStartNewExam();
+    }
+  });
 
   const includedCategoriesText = useMemo(() => {
     const seen = new Set<string>();
@@ -953,40 +1129,8 @@ export function AdaptiveExamView({
     return names.join(', ');
   }, [adaptiveConfig, manifest.disciplines]);
 
-  const exitAsideButton = (
-    <button
-      type="button"
-      onMouseEnter={() => setExitHovered(true)}
-      onMouseLeave={() => setExitHovered(false)}
-      onClick={onExit}
-      className="inline-flex min-h-[58px] w-full items-center justify-center gap-1.5 overflow-hidden rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-3 text-sm font-medium text-[var(--text-primary)] shadow-2xs transition-colors cursor-pointer hover:bg-[var(--cream-surface-soft)] hover:border-[var(--cream-border)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 return-card"
-    >
-      <span className="inline-flex items-center justify-center shrink-0 return-chevron-hover">
-        <ReturnChevronsIcon
-          hovered={exitHovered}
-          active={true}
-          onRacingChange={setExitRacing}
-          className="h-4 w-4 shrink-0"
-        />
-      </span>
-      <span className="relative inline-flex items-center">
-        {exitLabel}
-        <ReturnFinishLine visible={exitRacing} />
-      </span>
-    </button>
-  );
-
-  const renderShell = (mainContent: React.ReactNode, rightAsideContent?: React.ReactNode) => (
-    <div className="mx-auto flex min-h-0 w-full max-w-[1600px] flex-1 flex-col gap-4 overflow-y-auto px-4 py-6 sm:px-6 lg:flex-row lg:gap-6 lg:overflow-hidden">
-      <aside className="hidden shrink-0 lg:flex lg:h-full lg:w-80 lg:flex-col">
-        <div className="mt-auto">{exitAsideButton}</div>
-      </aside>
-      <main className="flex min-h-0 min-w-0 flex-1 flex-col lg:overflow-y-auto">{mainContent}</main>
-      <div className="lg:hidden">{exitAsideButton}</div>
-      <aside className="hidden shrink-0 lg:flex lg:h-full lg:w-80 lg:flex-col">
-        {rightAsideContent ?? null}
-      </aside>
-    </div>
+  const renderShell = (mainContent: React.ReactNode) => (
+    <AssessmentDeliveryLayout>{mainContent}</AssessmentDeliveryLayout>
   );
 
   // ==================== STAGE: REPORT ====================
@@ -998,12 +1142,20 @@ export function AdaptiveExamView({
         manifest={manifest}
         adaptiveConfig={adaptiveConfig}
         onStartNew={() => {
+          if (autoStart) {
+            onExit();
+            return;
+          }
           returnSetupPaneRef.current = 'config';
           setAttempt(null);
           resetSetupPane('config');
           setStage('setup');
         }}
         onBack={() => {
+          if (autoStart) {
+            onExit();
+            return;
+          }
           setAttempt(null);
           resetSetupPane(returnSetupPaneRef.current);
           setStage('setup');
@@ -1014,6 +1166,34 @@ export function AdaptiveExamView({
   }
 
   // ==================== STAGE: SETUP ====================
+  if (stage === 'setup' && (autoStart || resumeAttempt || launchingAction !== null)) {
+    const activeAction = launchingAction ?? (resumeAttempt ? 'resuming' : 'preparing');
+    return renderShell(
+      <AssessmentPreparingCard
+        action={activeAction}
+        title={catalogItem.title}
+        progress={loadProgress}
+        error={poolError}
+        onBack={() => {
+          setPoolError(null);
+          setLoadProgress(null);
+          setLaunchingAction(null);
+          if (autoStart || resumeAttempt) {
+            onExit();
+          }
+        }}
+        onRetry={() => {
+          const target = retryTargetRef.current;
+          if (target?.action === 'resuming' && target.saved) {
+            void handleResumeAttempt(target.saved);
+          } else {
+            void handleStartNewExam();
+          }
+        }}
+      />,
+    );
+  }
+
   if (stage === 'setup') {
     const selectedPreset =
       adaptiveConfig.presets.find((p) => p.id === selectedPresetId) ??
@@ -1127,12 +1307,28 @@ export function AdaptiveExamView({
       </div>
     );
 
+    const isHistorySubViewTransitioning = historySubViewTransition !== null;
+    const showHistoryListCard = historySubView === 'list' || isHistorySubViewTransitioning;
+    const showHistoryStatsCard = historySubView === 'stats' || isHistorySubViewTransitioning;
+    const historyTrack: HistorySubView = historySubViewTransition
+      ? historySubViewTransition.slid
+        ? historySubViewTransition.to
+        : historySubViewTransition.from
+      : historySubView;
+    const hasCompletedAttempts = completedAttempts.length > 0;
+
     const historyReturnButton = (
       <button
         type="button"
         onMouseEnter={() => setHistoryReturnHovered(true)}
         onMouseLeave={() => setHistoryReturnHovered(false)}
-        onClick={() => handleSetupPaneChange('config')}
+        onClick={() => {
+          if (historySubView === 'stats' || historySubViewTransition?.to === 'stats') {
+            handleHistorySubViewChange('list');
+          } else {
+            handleSetupPaneChange('config');
+          }
+        }}
         className="inline-flex min-h-[46px] w-full items-center justify-center gap-1.5 overflow-hidden rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-5 text-sm font-medium text-[var(--text-primary)] shadow-2xs transition-colors cursor-pointer hover:bg-[var(--cream-surface-soft)] hover:border-[var(--cream-border)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 sm:w-[200px] return-card"
       >
         <span className="inline-flex items-center justify-center shrink-0 return-chevron-hover">
@@ -1147,6 +1343,31 @@ export function AdaptiveExamView({
           Return
           <ReturnFinishLine visible={historyReturnRacing} />
         </span>
+      </button>
+    );
+
+    const historyStatsButton = (
+      <button
+        type="button"
+        disabled={!hasCompletedAttempts}
+        title={
+          hasCompletedAttempts
+            ? 'View progress stats from completed attempts'
+            : 'Complete at least one attempt to view progress stats'
+        }
+        onMouseEnter={() => {
+          if (hasCompletedAttempts) setHistoryStatsHovered(true);
+        }}
+        onMouseLeave={() => setHistoryStatsHovered(false)}
+        onClick={() => handleHistorySubViewChange('stats')}
+        className="inline-flex min-h-[46px] w-full items-center justify-center gap-1.5 overflow-hidden rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-5 text-sm font-medium text-[var(--text-primary)] shadow-2xs transition-colors cursor-pointer hover:bg-[var(--cream-surface-soft)] hover:border-[var(--cream-border)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-[var(--bg-surface)] disabled:hover:border-[var(--border-color)] sm:w-[200px]"
+      >
+        <span>Stats</span>
+        <StatsBarsIcon
+          hovered={historyStatsHovered}
+          disabled={!hasCompletedAttempts}
+          className="h-4 w-4 shrink-0"
+        />
       </button>
     );
 
@@ -1349,8 +1570,32 @@ export function AdaptiveExamView({
                     {historyStatsDiv}
                   </Card>
 
-                  {/* Full-vertical-space History Card with In Progress (#) and Completed (#) */}
-                  <Card className="flex min-h-0 flex-1 flex-col gap-4 p-5 sm:p-6">
+                  {/* Middle sliding track swapping the History Card and Stats Card */}
+                  <div className="flex min-h-0 flex-1 flex-col -mx-1 overflow-x-hidden">
+                    <div
+                      data-history-track={historyTrack}
+                      className={cn(
+                        'flex h-full min-h-0 flex-1 items-stretch',
+                        historySubViewTransition?.slid
+                          ? 'transition-transform duration-300 ease-in-out'
+                          : 'transition-none',
+                        isHistorySubViewTransitioning ? 'w-[200%]' : 'w-full',
+                        isHistorySubViewTransitioning && historyTrack === 'stats'
+                          ? '-translate-x-1/2'
+                          : 'translate-x-0',
+                      )}
+                    >
+                      {showHistoryListCard && (
+                        <div
+                          inert={historySubView !== 'list'}
+                          className={cn(
+                            'flex h-full min-h-0 flex-col px-1',
+                            isHistorySubViewTransitioning ? 'w-1/2 shrink-0' : 'w-full',
+                            historySubView !== 'list' && 'pointer-events-none',
+                          )}
+                        >
+                          {/* Full-vertical-space History Card with In Progress (#) and Completed (#) */}
+                          <Card className="flex min-h-0 flex-1 flex-col gap-4 p-5 sm:p-6">
                     {!isAuthenticated && (
                       <div className="shrink-0 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)]/70 px-4 py-3">
                         <p className="text-xs text-[var(--text-secondary)]">
@@ -1492,10 +1737,32 @@ export function AdaptiveExamView({
                       </section>
                     </div>
                   </Card>
+                        </div>
+                      )}
 
-                  {/* Left-aligned Return button pinned below the full-height History card */}
-                  <div className="shrink-0 flex items-center justify-start">
+                      {showHistoryStatsCard && (
+                        <div
+                          inert={historySubView !== 'stats'}
+                          className={cn(
+                            'flex h-full min-h-0 flex-col px-1',
+                            isHistorySubViewTransitioning ? 'w-1/2 shrink-0' : 'w-full',
+                            historySubView !== 'stats' && 'pointer-events-none',
+                          )}
+                        >
+                          <AdaptiveHistoryStatsCard
+                            completedAttempts={completedAttempts}
+                            manifest={manifest}
+                            adaptiveConfig={adaptiveConfig}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Bottom action row pinned below the sliding middle cards */}
+                  <div className="shrink-0 flex flex-col-reverse gap-3 sm:flex-row sm:items-center sm:justify-between">
                     {historyReturnButton}
+                    {historySubView === 'list' && historyStatsButton}
                   </div>
                 </div>
               )}
@@ -1508,86 +1775,26 @@ export function AdaptiveExamView({
 
   // ==================== STAGE: PRE-SUBMISSION REVIEW ====================
   if (stage === 'review' && attempt) {
-    const answeredCount = attempt.items.filter((i) => i.selectedOption !== null).length;
-    const flaggedCount = attempt.items.filter((i) => i.flagged).length;
-    const unansweredCount = attempt.items.length - answeredCount;
-
     return renderShell(
-      <div className="w-full space-y-5">
-        <Card className="p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="text-lg font-bold text-[var(--text-primary)]">
-                Pre-Submission Exam Review
-              </h2>
-              <p className="text-xs text-[var(--text-secondary)]">
-                Click any question below to revisit and change your answer before final scoring.
-              </p>
-            </div>
-            {attempt.remainingSeconds !== null && (
-              <AdaptiveClockBadge
-                store={clockStore}
-                mode="remaining"
-                suffix=" remaining"
-              />
-            )}
-          </div>
-
-          <div className="grid grid-cols-3 gap-2.5">
-            <div className="rounded-lg border border-[var(--border-color)] bg-[var(--bg-primary)] px-3 py-2 text-xs">
-              <span className="text-[var(--text-secondary)]">Answered:</span>{' '}
-              <strong className="text-emerald-700 dark:text-emerald-400">{answeredCount}</strong>
-            </div>
-            <div className="rounded-lg border border-[var(--border-color)] bg-[var(--bg-primary)] px-3 py-2 text-xs">
-              <span className="text-[var(--text-secondary)]">Unanswered:</span>{' '}
-              <strong className="text-rose-700 dark:text-rose-400">{unansweredCount}</strong>
-            </div>
-            <div className="rounded-lg border border-[var(--border-color)] bg-[var(--bg-primary)] px-3 py-2 text-xs">
-              <span className="text-[var(--text-secondary)]">Flagged:</span>{' '}
-              <strong className="text-amber-700 dark:text-amber-400">{flaggedCount}</strong>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-5 gap-2 sm:grid-cols-10">
-            {attempt.items.map((item, idx) => (
-              <button
-                key={item.questionId}
-                type="button"
-                onClick={() => handleJumpToIndex(idx)}
-                className={cn(
-                  'relative rounded-lg border py-2 text-xs font-mono font-bold transition cursor-pointer',
-                  item.selectedOption !== null
-                    ? 'border-indigo-300 bg-indigo-50 text-indigo-800 dark:border-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-200'
-                    : 'border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-200',
-                )}
-              >
-                {idx + 1}
-                {item.flagged && (
-                  <Flag className="absolute right-1 top-1 h-2.5 w-2.5 text-amber-600 fill-amber-500" />
-                )}
-              </button>
-            ))}
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[var(--border-color)]">
-            <Button
-              variant="outline"
-              onClick={() => handleJumpToIndex(Math.max(0, attempt.items.length - 1))}
-            >
-              <ArrowLeft className="h-4 w-4" />
-              Return to Questions
-            </Button>
-            <Button
-              variant="primary"
-              disabled={unansweredCount > 0}
-              onClick={() => void finalizeAndSubmit(attempt)}
-            >
-              <CheckCircle2 className="h-4 w-4" />
-              Submit Exam for Scoring
-            </Button>
-          </div>
-        </Card>
-      </div>,
+      <AssessmentPreSubmitReview
+        items={attempt.items.map((item) => ({
+          key: item.questionId,
+          answered: item.selectedOption !== null,
+          flagged: item.flagged,
+        }))}
+        timerNode={
+          attempt.remainingSeconds !== null ? (
+            <AdaptiveClockBadge
+              store={clockStore}
+              mode="remaining"
+              suffix=" remaining"
+            />
+          ) : undefined
+        }
+        onJumpToIndex={handleJumpToIndex}
+        onReturn={() => handleJumpToIndex(Math.max(0, attempt.items.length - 1))}
+        onSubmit={() => void finalizeAndSubmit(attempt)}
+      />,
     );
   }
 
@@ -1602,331 +1809,100 @@ export function AdaptiveExamView({
   }
 
   const isExam = attempt.mode === 'exam';
+  const isEndlessAttempt = Boolean(attempt.endless);
   const isRevealedTutor = !isExam && currentItem.locked;
   const remainingSec = attempt.remainingSeconds;
+  const answeredCount = attempt.items.filter((i) => i.selectedOption !== null).length;
 
-  const isLastQuestion = attempt.currentIndex + 1 >= attempt.totalQuestions;
+  const isLastQuestion = !isEndlessAttempt && attempt.currentIndex + 1 >= attempt.totalQuestions;
   const hasSelectedCurrent = currentItem.selectedOption !== null;
   const allQuestionsAnswered =
+    !isEndlessAttempt &&
     attempt.items.length >= attempt.totalQuestions &&
     attempt.items.every((i) => i.selectedOption !== null);
 
+  const showCheckAnswer = !isExam && !currentItem.locked && hasSelectedCurrent;
+  const nextLabel: 'Next' | 'Review & Submit' | 'Finish & View Score Report' = isLastQuestion
+    ? isExam
+      ? 'Review & Submit'
+      : 'Finish & View Score Report'
+    : 'Next';
+  const nextDisabled = questionLoading || (isExam && !isEndlessAttempt && !hasSelectedCurrent);
+
+  const navigatorItems = attempt.items.map((item, idx) => ({
+    key: `${item.questionId}-${idx}`,
+    answered: item.selectedOption !== null,
+    flagged: item.flagged,
+  }));
+
   return renderShell(
-    <div className="w-full space-y-4">
-      {/* Runner Header */}
-      <Card className="p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <span className="text-sm font-semibold text-[var(--text-primary)]">
-            Question {attempt.currentIndex + 1} of {attempt.totalQuestions}
-          </span>
+    <div className="w-full space-y-4 pb-20">
+      <AssessmentRunnerHeaderCard
+        currentIndex={attempt.currentIndex}
+        totalQuestions={attempt.totalQuestions}
+        endless={isEndlessAttempt}
+        timerNode={
+          isExam && remainingSec !== null ? (
+            <AdaptiveClockBadge store={clockStore} mode="remaining" />
+          ) : undefined
+        }
+        showTimer={showTimer}
+        onToggleTimer={() => setShowTimer((prev) => !prev)}
+        answeredCount={answeredCount}
+        onFinishEndless={() => void finalizeAndSubmit(attempt)}
+      />
 
-          {isExam && remainingSec !== null && (
-            <div className="flex items-center gap-1">
-              {showTimer && <AdaptiveClockBadge store={clockStore} mode="remaining" />}
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => setShowTimer((prev) => !prev)}
-                aria-label={showTimer ? 'Hide timer' : 'Show timer'}
-              >
-                {showTimer ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-              </Button>
-            </div>
-          )}
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant={currentItem.flagged ? 'primary' : 'outline'}
-              size="sm"
-              onClick={handleToggleFlag}
-              aria-pressed={currentItem.flagged}
-            >
-              <Flag className={cn('h-3.5 w-3.5', currentItem.flagged && 'fill-current')} />
-              {currentItem.flagged ? 'Flagged' : 'Flag'}
-            </Button>
-
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setShowNavigator((prev) => !prev)}
-            >
-              <Grid className="h-3.5 w-3.5" />
-              Navigator
-            </Button>
+      <AssessmentQuestionCard
+        loading={questionLoading}
+        loadingLabel="Selecting next adaptive question..."
+        question={currentQuestion}
+        radioName={`cat_${currentItem.questionId}`}
+        selectedOption={currentItem.selectedOption}
+        eliminatedOptions={currentItem.eliminatedOptions}
+        isRevealed={isRevealedTutor}
+        showHintToggle={!isExam}
+        hintRevealed={hintRevealed}
+        onToggleHint={() => setHintRevealed((prev) => !prev)}
+        onSelectOption={handleSelectOption}
+        onToggleEliminate={handleToggleEliminate}
+        revealedExtra={
+          <div>
+            <strong>Running Adaptive Estimate:</strong> Score {currentItem.scaledAfter} (95% CI:{' '}
+            {currentItem.ciLowAfter}–{currentItem.ciHighAfter})
           </div>
+        }
+        canGoPrevious={attempt.currentIndex > 0}
+        onPrevious={() => handleJumpToIndex(attempt.currentIndex - 1)}
+        showReviewScreenShortcut={isExam && allQuestionsAnswered}
+        onOpenReviewScreen={() => setStage('review')}
+        showCheckAnswer={showCheckAnswer}
+        checkAnswerDisabled={!hasSelectedCurrent}
+        onCheckAnswer={handleTutorCheckAnswer}
+        nextLabel={nextLabel}
+        nextDisabled={nextDisabled}
+        onNext={() => void handleNextOrReview()}
+      />
 
-          <Button variant="outline" size="sm" onClick={() => void handlePauseAndSave()}>
-            <PauseCircle className="h-3.5 w-3.5" />
-            Pause &amp; Save
-          </Button>
-        </div>
-
-        {/* Progress Bar */}
-        <div className="h-1.5 w-full rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
-          <div
-            className="h-full bg-indigo-600 transition-all"
-            style={{
-              width: `${Math.round(((attempt.currentIndex + 1) / attempt.totalQuestions) * 100)}%`,
-            }}
-          />
-        </div>
-
-        {/* Collapsible Question Navigator */}
-        {showNavigator && (
-          <div className="pt-2 border-t border-[var(--border-color)] space-y-2">
-            <div className="flex items-center justify-between text-xs text-[var(--text-secondary)]">
-              <span>Administered Questions ({attempt.items.length} of {attempt.totalQuestions})</span>
-              {isExam && allQuestionsAnswered && (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => {
-                    setShowNavigator(false);
-                    setStage('review');
-                  }}
-                >
-                  Review &amp; Submit
-                </Button>
-              )}
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-              {attempt.items.map((item, idx) => (
-                <button
-                  key={item.questionId}
-                  type="button"
-                  onClick={() => handleJumpToIndex(idx)}
-                  className={cn(
-                    'relative h-8 w-9 rounded-md border text-xs font-mono font-semibold cursor-pointer',
-                    idx === attempt.currentIndex
-                      ? 'border-indigo-600 bg-indigo-600 text-white'
-                      : item.selectedOption !== null
-                        ? 'border-indigo-300 bg-indigo-50 text-indigo-800 dark:border-indigo-800 dark:bg-indigo-950/40 dark:text-indigo-200'
-                        : 'border-[var(--border-color)] bg-[var(--bg-primary)] text-[var(--text-secondary)]',
-                  )}
-                >
-                  {idx + 1}
-                  {item.flagged && (
-                    <Flag className="absolute right-0.5 top-0.5 h-2.5 w-2.5 text-amber-500 fill-amber-500" />
-                  )}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-      </Card>
-
-      {/* Active Question Card */}
-      <Card className="p-5 sm:p-6 space-y-4">
-        {questionLoading || !currentQuestion ? (
-          <div className="py-10 text-center text-sm text-[var(--text-secondary)]">
-            <Loader2 className="mx-auto h-5 w-5 animate-spin text-indigo-600 mb-2" />
-            Selecting next adaptive question...
-          </div>
-        ) : (
-          <>
-            {!isExam && currentQuestion.hint && !isRevealedTutor && (
-              <div className="flex justify-end">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="h-7 px-2 text-xs text-amber-700 hover:bg-amber-50"
-                  onClick={() => setHintRevealed((prev) => !prev)}
-                >
-                  <Lightbulb className="h-3.5 w-3.5" />
-                  {hintRevealed ? 'Hide Hint' : 'Show Hint'}
-                </Button>
-              </div>
-            )}
-
-            <p className="text-[15px] font-medium leading-relaxed text-[var(--text-primary)]">
-              <FormattedText text={currentQuestion.questionText} />
-            </p>
-
-            {!isExam && hintRevealed && !isRevealedTutor && currentQuestion.hint && (
-              <div className="rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/30 px-3 py-2 text-xs text-amber-950 dark:text-amber-200">
-                <strong>Hint:</strong> <FormattedText text={currentQuestion.hint} />
-              </div>
-            )}
-
-            <div className="space-y-2">
-              {currentQuestion.options.map((opt, idx) => {
-                const selected = currentItem.selectedOption === opt.label;
-                const eliminated = currentItem.eliminatedOptions.includes(opt.label);
-                const optionIsCorrect = opt.weight === 100;
-
-                let styleClass =
-                  'border-[var(--border-color)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--cream-surface-soft)]';
-                if (isRevealedTutor && optionIsCorrect) {
-                  styleClass =
-                    'border-emerald-300 dark:border-emerald-700 bg-emerald-50/70 dark:bg-emerald-950/40 text-emerald-950 dark:text-emerald-200';
-                } else if (isRevealedTutor && selected && !optionIsCorrect) {
-                  styleClass =
-                    'border-rose-300 dark:border-rose-700 bg-rose-50/70 dark:bg-rose-950/40 text-rose-950 dark:text-rose-200';
-                } else if (selected) {
-                  styleClass =
-                    'border-indigo-500 bg-indigo-50/70 dark:bg-indigo-950/40 text-indigo-950 dark:text-indigo-200 ring-1 ring-indigo-500';
-                }
-
-                return (
-                  <div key={opt.label} className="flex items-stretch gap-1.5">
-                    <label
-                      onContextMenu={(e) => {
-                        e.preventDefault();
-                        handleToggleEliminate(opt.label);
-                      }}
-                      className={cn(
-                        'flex-1 rounded-lg border px-3.5 py-2.5 text-sm transition',
-                        !isRevealedTutor && 'cursor-pointer',
-                        eliminated && !isRevealedTutor && 'opacity-50',
-                        styleClass,
-                      )}
-                    >
-                      <div className="flex items-start gap-2.5">
-                        <input
-                          type="radio"
-                          name={`cat_${currentItem.questionId}`}
-                          value={opt.label}
-                          disabled={isRevealedTutor}
-                          checked={selected}
-                          onChange={() => handleSelectOption(opt.label)}
-                          className="mt-1 h-4 w-4 text-indigo-600"
-                        />
-                        <div className="flex-1 flex flex-wrap items-start justify-between gap-2">
-                          <span className={cn('min-w-0 flex-1', eliminated && !isRevealedTutor && 'line-through')}>
-                            <FormattedText text={opt.text} />
-                          </span>
-                          {isRevealedTutor && (optionIsCorrect || selected) && (
-                            <span className="inline-flex shrink-0 items-center gap-1.5">
-                              {optionIsCorrect && (
-                                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-300 dark:border-emerald-700 bg-emerald-100/80 dark:bg-emerald-950/60 px-2 py-0.5 text-[11px] font-medium text-emerald-800 dark:text-emerald-300">
-                                  <CheckCircle2 className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
-                                  Correct answer
-                                </span>
-                              )}
-                              {selected && (
-                                <span
-                                  className={cn(
-                                    'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium',
-                                    optionIsCorrect
-                                      ? 'border-emerald-300 dark:border-emerald-700 bg-emerald-100/80 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300'
-                                      : 'border-rose-300 dark:border-rose-700 bg-rose-100/80 dark:bg-rose-950/60 text-rose-800 dark:text-rose-300',
-                                  )}
-                                >
-                                  {!optionIsCorrect && (
-                                    <XCircle className="h-3 w-3 text-rose-600 dark:text-rose-400" />
-                                  )}
-                                  Your answer
-                                </span>
-                              )}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-
-                      {isRevealedTutor && opt.feedback && (
-                        <p className="mt-1.5 pl-6 text-xs leading-relaxed opacity-90">
-                          <FormattedText text={opt.feedback} />
-                        </p>
-                      )}
-                    </label>
-
-                    {!isRevealedTutor && (
-                      <button
-                        type="button"
-                        onClick={() => handleToggleEliminate(opt.label)}
-                        aria-label={`Strike out option ${idx + 1}`}
-                        title="Strike out / cross off option"
-                        className={cn(
-                          'rounded-lg border px-2 flex items-center justify-center transition cursor-pointer',
-                          eliminated
-                            ? 'border-amber-400 bg-amber-50 text-amber-800 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-300'
-                            : 'border-[var(--border-color)] text-[var(--text-secondary)] hover:bg-[var(--cream-surface-soft)]',
-                        )}
-                      >
-                        <Strikethrough className="h-3.5 w-3.5" />
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-
-            {isRevealedTutor && (
-              <div className="rounded-lg border border-[var(--border-color)] bg-[var(--bg-primary)] px-3 py-2 text-[11px] text-[var(--text-secondary)] space-y-1">
-                <div>
-                  <strong>Topic Path:</strong> {formatAscpBreadcrumb(currentQuestion.ascpPath)} •{' '}
-                  <Badge className={cn('text-[10px]', BLOOM_META[currentQuestion.bloomLevel]?.className)}>
-                    {currentQuestion.bloomLevel}
-                  </Badge>
-                </div>
-                <div>
-                  <strong>Running Adaptive Estimate:</strong> Score {currentItem.scaledAfter} (95% CI:{' '}
-                  {currentItem.ciLowAfter}–{currentItem.ciHighAfter})
-                </div>
-              </div>
-            )}
-
-            {/* Navigation Footer */}
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[var(--border-color)]">
-              <div className="flex items-center gap-2">
-                <Button
-                  variant="outline"
-                  disabled={attempt.currentIndex === 0}
-                  onClick={() => handleJumpToIndex(attempt.currentIndex - 1)}
-                >
-                  <ArrowLeft className="h-4 w-4" />
-                  Previous
-                </Button>
-                {isExam && allQuestionsAnswered && (
-                  <Button variant="ghost" size="sm" onClick={() => setStage('review')}>
-                    Review Screen
-                  </Button>
-                )}
-              </div>
-
-              <div className="flex flex-wrap items-center justify-end gap-3">
-                {!isExam && !currentItem.locked ? (
-                  <Button
-                    variant="primary"
-                    disabled={!currentItem.selectedOption}
-                    onClick={handleTutorCheckAnswer}
-                  >
-                    <CheckCircle2 className="h-4 w-4" />
-                    Check Answer
-                  </Button>
-                ) : (
-                  <Button
-                    variant="primary"
-                    disabled={questionLoading || !hasSelectedCurrent}
-                    onClick={() => void handleNextOrReview()}
-                  >
-                    {isLastQuestion ? (
-                      isExam ? (
-                        <>
-                          Review &amp; Submit
-                          <ArrowRight className="h-4 w-4" />
-                        </>
-                      ) : (
-                        <>
-                          Finish &amp; View Score Report
-                          <Award className="h-4 w-4" />
-                        </>
-                      )
-                    ) : (
-                      <>
-                        Next
-                        <ArrowRight className="h-4 w-4" />
-                      </>
-                    )}
-                  </Button>
-                )}
-              </div>
-            </div>
-          </>
-        )}
-      </Card>
+      <AssessmentBottomDock
+        testId="adaptive-runner-bottom-dock"
+        currentIndex={attempt.currentIndex}
+        totalQuestions={attempt.totalQuestions}
+        endless={isEndlessAttempt}
+        navigatorItems={navigatorItems}
+        showNavigator={showNavigator}
+        onToggleNavigator={() => setShowNavigator((prev) => !prev)}
+        onJumpToIndex={handleJumpToIndex}
+        showReviewShortcut={isExam && allQuestionsAnswered}
+        onOpenReview={() => {
+          setShowNavigator(false);
+          setStage('review');
+        }}
+        leftActionLabel="Pause & Save"
+        leftActionIcon="pause"
+        onLeftAction={() => void handlePauseAndSave()}
+        currentFlagged={currentItem.flagged}
+        onToggleFlag={handleToggleFlag}
+      />
     </div>,
   );
 }

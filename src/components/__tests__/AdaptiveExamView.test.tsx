@@ -1,5 +1,5 @@
 import 'fake-indexeddb/auto';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AdaptiveExamView } from '@/components/AdaptiveExamView';
@@ -143,6 +143,26 @@ describe('AdaptiveExamView', () => {
     expect(screen.queryByText('Exam Simulation')).not.toBeInTheDocument();
     expect(screen.getByText(/Question 1 of 2/i)).not.toHaveClass('font-mono');
     expect(screen.getByRole('button', { name: /Hide timer/i })).toBeInTheDocument();
+
+    // Sidebar Exit button is removed during active question delivery
+    expect(screen.queryByRole('button', { name: /Exit Exam/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Exit Preview/i })).not.toBeInTheDocument();
+
+    // Pause & Save (left), Flag + Navigator (right), and progress bar live in the fixed bottom-center dock
+    const bottomDock = screen.getByTestId('adaptive-runner-bottom-dock');
+    expect(bottomDock).toHaveClass('fixed', 'inset-x-0', 'bottom-4');
+    expect(bottomDock).not.toContainElement(screen.getByText(/Question 1 of 2/i));
+    expect(within(bottomDock).getAllByRole('button').map((b) => b.textContent?.trim())).toEqual([
+      'Pause & Save',
+      'Flag',
+      'Navigator',
+    ]);
+    expect(bottomDock.querySelector('.bg-indigo-600')).toBeInTheDocument();
+
+    // Clicking Navigator expands the question grid inside the bottom dock
+    await user.click(screen.getByRole('button', { name: /^Navigator$/i }));
+    expect(bottomDock).toContainElement(screen.getByText(/Administered Questions \(1 of 2\)/i));
+    await user.click(screen.getByRole('button', { name: /^Navigator$/i }));
 
     // Next is disabled and no helper cue is shown
     expect(screen.getByRole('button', { name: /^Next$/i })).toBeDisabled();
@@ -514,7 +534,7 @@ describe('AdaptiveExamView', () => {
     await user.click(screen.getByRole('button', { name: /Local Only — GitHub Login/i }));
     expect(onOpenLocalOnlyModal).toHaveBeenCalledTimes(1);
 
-    // Resuming from History and pausing returns directly to the History view
+    // Resuming from History shows the Resuming card and transitions to Question 1 of 2
     await user.click(screen.getByRole('button', { name: /Resume Attempt/i }));
     await waitFor(() => {
       expect(screen.getByText(/Question 1 of 2/i)).toBeInTheDocument();
@@ -576,19 +596,21 @@ describe('AdaptiveExamView', () => {
 
     await user.click(screen.getAllByRole('button', { name: /Begin Preview/i })[0]);
 
-    expect(screen.getByText('Loading all questions...')).toBeInTheDocument();
+    const prepHeading = `Preparing ${catalogItem.title}...`;
+    const prepAriaLabel = `Preparing ${catalogItem.title}`;
+    expect(screen.getByText(prepHeading)).toBeInTheDocument();
     expect(screen.queryByText(/Loading MLS question bank shards/i)).not.toBeInTheDocument();
-    expect(screen.getByText('0%')).toBeInTheDocument();
-    expect(screen.getByRole('progressbar', { name: 'Loading all questions' })).toHaveAttribute(
+    expect(screen.getByText('0% loaded')).toBeInTheDocument();
+    expect(screen.getByRole('progressbar', { name: prepAriaLabel })).toHaveAttribute(
       'aria-valuenow',
       '0',
     );
 
     onPoolProgress?.(10, 20, 'BB_01');
     await waitFor(() => {
-      expect(screen.getByText('48%')).toBeInTheDocument();
+      expect(screen.getByText('48% loaded')).toBeInTheDocument();
     });
-    expect(screen.getByRole('progressbar', { name: 'Loading all questions' })).toHaveAttribute(
+    expect(screen.getByRole('progressbar', { name: prepAriaLabel })).toHaveAttribute(
       'aria-valuenow',
       '48',
     );
@@ -600,27 +622,339 @@ describe('AdaptiveExamView', () => {
     });
 
     await waitFor(() => {
-      expect(screen.getByText('95%')).toBeInTheDocument();
+      expect(screen.getByText('95% loaded')).toBeInTheDocument();
     });
-    expect(screen.getByRole('progressbar', { name: 'Loading all questions' })).toHaveAttribute(
+    expect(screen.getByRole('progressbar', { name: prepAriaLabel })).toHaveAttribute(
       'aria-valuenow',
       '95',
     );
-    expect(screen.getByText('Loading all questions...')).toBeInTheDocument();
+    expect(screen.getByText(prepHeading)).toBeInTheDocument();
 
     resolveFirstQuestion([mockQuestions[0]]);
     await waitFor(() => {
-      expect(screen.getByText('100%')).toBeInTheDocument();
+      expect(screen.getByText('100% loaded')).toBeInTheDocument();
     });
-    expect(screen.getByRole('progressbar', { name: 'Loading all questions' })).toHaveAttribute(
+    expect(screen.getByRole('progressbar', { name: prepAriaLabel })).toHaveAttribute(
       'aria-valuenow',
       '100',
     );
-    expect(screen.getByText('Loading all questions...')).toBeInTheDocument();
+    expect(screen.getByText(prepHeading)).toBeInTheDocument();
 
     await waitFor(() => {
       expect(screen.getByText(/Question 1 of 2/i)).toBeInTheDocument();
     });
-    expect(screen.queryByText('Loading all questions...')).not.toBeInTheDocument();
+    expect(screen.queryByText(prepHeading)).not.toBeInTheDocument();
+  });
+
+  it('disables the Stats button in History view when there are only in-progress attempts', async () => {
+    const user = userEvent.setup();
+    const catalogItem = buildBuiltinAdaptivePrebuilts(MOCK_MANIFEST)[0];
+
+    await db.adaptiveAttempts.put({
+      id: 'inprog-only',
+      catalogId: catalogItem.id,
+      title: catalogItem.title,
+      mode: 'exam',
+      presetId: 'quick',
+      totalQuestions: 25,
+      timeLimitSeconds: 2280,
+      remainingSeconds: 1800,
+      elapsedSeconds: 480,
+      status: 'in_progress',
+      disciplineSchedule: ['BB'],
+      items: [],
+      currentIndex: 0,
+      currentTheta: 0,
+      currentSe: 1.25,
+      startedAt: '2026-12-10T10:00:00Z',
+      updatedAt: '2026-12-10T10:08:00Z',
+    });
+
+    render(
+      <AdaptiveExamView
+        manifest={MOCK_MANIFEST}
+        catalogItem={catalogItem}
+        isAuthenticated={true}
+        onExit={vi.fn()}
+        onNotice={vi.fn()}
+      />,
+    );
+
+    const viewButton = await screen.findByRole('button', { name: /^View$/i });
+    await user.click(viewButton);
+
+    const statsButton = await screen.findByRole('button', { name: /^Stats$/i });
+    expect(statsButton).toBeDisabled();
+    expect(statsButton).toHaveAttribute(
+      'title',
+      'Complete at least one attempt to view progress stats',
+    );
+  });
+
+  it('slides to Progress Breakdown Stats card, supports mode filtering, and returns cleanly through History list to Config', async () => {
+    const user = userEvent.setup();
+    const catalogItem = buildBuiltinAdaptivePrebuilts(MOCK_MANIFEST)[0];
+
+    await db.adaptiveAttempts.bulkPut([
+      {
+        id: 'completed-exam-1',
+        catalogId: catalogItem.id,
+        title: catalogItem.title,
+        mode: 'exam',
+        presetId: 'quick',
+        totalQuestions: 2,
+        timeLimitSeconds: 2280,
+        remainingSeconds: 2000,
+        elapsedSeconds: 120,
+        status: 'completed',
+        disciplineSchedule: ['BB', 'BB'],
+        items: [
+          {
+            index: 0,
+            questionId: 'q_1',
+            topicCode: 'BB_01',
+            disciplineCode: 'BB',
+            bloomLevel: 'AP',
+            difficulty: 3,
+            b: -0.2,
+            selectedOption: 'A',
+            correctOption: 'B',
+            isCorrect: false,
+            flagged: false,
+            eliminatedOptions: [],
+            locked: true,
+            thetaAfter: -0.4,
+            seAfter: 0.8,
+            scaledAfter: 360,
+            ciLowAfter: 280,
+            ciHighAfter: 440,
+          },
+          {
+            index: 1,
+            questionId: 'q_2',
+            topicCode: 'BB_01',
+            disciplineCode: 'BB',
+            bloomLevel: 'AP',
+            difficulty: 4,
+            b: 0.2,
+            selectedOption: 'B',
+            correctOption: 'B',
+            isCorrect: true,
+            flagged: false,
+            eliminatedOptions: [],
+            locked: true,
+            thetaAfter: -0.1,
+            seAfter: 0.65,
+            scaledAfter: 390,
+            ciLowAfter: 310,
+            ciHighAfter: 470,
+          },
+        ],
+        currentIndex: 1,
+        currentTheta: -0.1,
+        currentSe: 0.65,
+        finalScore: 390,
+        finalCiLow: 310,
+        finalCiHigh: 470,
+        finalBand: 'borderline_fail',
+        startedAt: '2026-12-10T10:00:00Z',
+        updatedAt: '2026-12-10T10:02:00Z',
+        completedAt: '2026-12-10T10:02:00Z',
+      },
+      {
+        id: 'completed-tutor-1',
+        catalogId: catalogItem.id,
+        title: catalogItem.title,
+        mode: 'tutor',
+        presetId: 'quick',
+        totalQuestions: 2,
+        timeLimitSeconds: null,
+        remainingSeconds: null,
+        elapsedSeconds: 80,
+        status: 'completed',
+        disciplineSchedule: ['BB', 'BB'],
+        items: [
+          {
+            index: 0,
+            questionId: 'q_1',
+            topicCode: 'BB_01',
+            disciplineCode: 'BB',
+            bloomLevel: 'AP',
+            difficulty: 3,
+            b: -0.2,
+            selectedOption: 'B',
+            correctOption: 'B',
+            isCorrect: true,
+            flagged: false,
+            eliminatedOptions: [],
+            locked: true,
+            thetaAfter: 0.4,
+            seAfter: 0.7,
+            scaledAfter: 460,
+            ciLowAfter: 390,
+            ciHighAfter: 530,
+          },
+          {
+            index: 1,
+            questionId: 'q_2',
+            topicCode: 'BB_01',
+            disciplineCode: 'BB',
+            bloomLevel: 'AP',
+            difficulty: 5,
+            b: 0.5,
+            selectedOption: 'B',
+            correctOption: 'B',
+            isCorrect: true,
+            flagged: false,
+            eliminatedOptions: [],
+            locked: true,
+            thetaAfter: 0.85,
+            seAfter: 0.6,
+            scaledAfter: 520,
+            ciLowAfter: 455,
+            ciHighAfter: 585,
+          },
+        ],
+        currentIndex: 1,
+        currentTheta: 0.85,
+        currentSe: 0.6,
+        finalScore: 520,
+        finalCiLow: 455,
+        finalCiHigh: 585,
+        finalBand: 'clear_pass',
+        startedAt: '2026-12-11T12:00:00Z',
+        updatedAt: '2026-12-11T12:01:20Z',
+        completedAt: '2026-12-11T12:01:20Z',
+      },
+    ]);
+
+    const { container } = render(
+      <AdaptiveExamView
+        manifest={MOCK_MANIFEST}
+        catalogItem={catalogItem}
+        isAuthenticated={true}
+        onExit={vi.fn()}
+        onNotice={vi.fn()}
+      />,
+    );
+
+    const viewButton = await screen.findByRole('button', { name: /^View$/i });
+    await user.click(viewButton);
+
+    await waitFor(() => {
+      expect(container.querySelector('[data-setup-track]')).toHaveAttribute(
+        'data-setup-track',
+        'history',
+      );
+    });
+
+    const statsButton = await screen.findByRole('button', { name: /^Stats$/i });
+    expect(statsButton).toBeEnabled();
+    await user.click(statsButton);
+
+    await waitFor(() => {
+      expect(container.querySelector('[data-history-track]')).toHaveAttribute(
+        'data-history-track',
+        'stats',
+      );
+    });
+
+    // Stats button hidden while in Stats view; Return button and Title Card stay visible
+    expect(screen.queryByRole('button', { name: /^Stats$/i })).not.toBeInTheDocument();
+    expect(screen.getAllByRole('heading', { name: catalogItem.title }).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByRole('button', { name: /Return/i })).toBeInTheDocument();
+
+    // Summary KPIs, Trend chart, and Category Mastery rendered
+    expect(screen.getByText('Progress Breakdown')).toBeInTheDocument();
+    expect(screen.getByText('Latest Score')).toBeInTheDocument();
+    expect(screen.getByText('+130')).toBeInTheDocument();
+    expect(screen.getByText('Avg: 455')).toBeInTheDocument();
+    expect(screen.getByText('50%')).toBeInTheDocument(); // Pass rate (1 of 2)
+    expect(screen.getAllByText('75%').length).toBeGreaterThanOrEqual(2); // Overall accuracy & Blood Banking mastery (3/4)
+    expect(screen.getByText('50s / Q')).toBeInTheDocument(); // 200s / 4 Qs
+    expect(screen.getByRole('img', { name: 'Completed attempts score trend' })).toBeInTheDocument();
+    expect(screen.getByText('Category Mastery')).toBeInTheDocument();
+    expect(screen.getByText('Blood Banking')).toBeInTheDocument();
+
+    // Mode filter slicing
+    await user.click(screen.getByRole('button', { name: /Exam Sim \(1\)/i }));
+    expect(screen.getByText('Based on 1 completed attempt')).toBeInTheDocument();
+    expect(screen.getByText('0%')).toBeInTheDocument(); // Pass rate in Exam Sim
+
+    await user.click(screen.getByRole('button', { name: /Tutor \(1\)/i }));
+    expect(screen.getByText('Based on 1 completed attempt')).toBeInTheDocument();
+    expect(screen.getAllByText('100%').length).toBeGreaterThanOrEqual(1);
+
+    // Return once -> back to History list, Stats button restored
+    await user.click(screen.getByRole('button', { name: /Return/i }));
+    await waitFor(() => {
+      expect(container.querySelector('[data-history-track]')).toHaveAttribute(
+        'data-history-track',
+        'list',
+      );
+    });
+    expect(screen.getByRole('button', { name: /^Stats$/i })).toBeEnabled();
+
+    // Return again -> back to Exam Setup config pane
+    await user.click(screen.getByRole('button', { name: /Return/i }));
+    await waitFor(() => {
+      expect(container.querySelector('[data-setup-track]')).toHaveAttribute(
+        'data-setup-track',
+        'config',
+      );
+    });
+  });
+
+  it('invokes onPause without the saved-locally notice and supports direct resumeAttempt', async () => {
+    const user = userEvent.setup();
+    const onPause = vi.fn().mockResolvedValue(undefined);
+    const onNotice = vi.fn();
+    const onExit = vi.fn();
+    const catalogItem = buildBuiltinAdaptivePrebuilts(MOCK_MANIFEST)[0];
+
+    const { unmount } = render(
+      <AdaptiveExamView
+        manifest={MOCK_MANIFEST}
+        catalogItem={catalogItem}
+        autoStart={true}
+        isEducatorPreview={false}
+        onPause={onPause}
+        onNotice={onNotice}
+        onExit={onExit}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/Question 1 of/i)).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: /Pause & Save/i }));
+
+    await waitFor(() => {
+      expect(onPause).toHaveBeenCalledTimes(1);
+    });
+    expect(onPause.mock.calls[0][0].status).toBe('in_progress');
+    expect(onNotice).not.toHaveBeenCalledWith(
+      'Adaptive exam progress saved locally. You can resume anytime.',
+    );
+    expect(onExit).toHaveBeenCalledTimes(1);
+
+    const saved = onPause.mock.calls[0][0];
+    unmount();
+
+    render(
+      <AdaptiveExamView
+        manifest={MOCK_MANIFEST}
+        catalogItem={catalogItem}
+        autoStart={true}
+        resumeAttempt={saved}
+        isEducatorPreview={false}
+        onExit={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(new RegExp(`Question ${saved.currentIndex + 1} of ${saved.totalQuestions}`, 'i'))).toBeInTheDocument();
+    });
   });
 });

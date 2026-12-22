@@ -11,6 +11,9 @@ import {
   WORKSPACE_GIST_FILENAME,
 } from '@/lib/githubApi';
 import {
+  buildGitHubAuthorizeUrl,
+  completeGitHubOAuthCallback,
+  consumePendingJoinCode,
   getGitHubSession,
   signInWithPersonalToken,
   signOutGitHub,
@@ -96,12 +99,19 @@ describe('githubAuth & githubApi', () => {
 
   it('validates PAT sign-in, saves session to IndexedDB, and signs out cleanly', async () => {
     const fetchMock = vi.fn(async (url: RequestInfo | URL) => {
+      if (String(url).endsWith('/user/emails')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => [{ email: 'prof@augusta.edu', verified: true }],
+        } as Response;
+      }
       if (String(url).endsWith('/user')) {
         return {
           ok: true,
           status: 200,
-          headers: new Headers({ 'x-oauth-scopes': 'gist, public_repo' }),
-          json: async () => ({ login: 'mls_educator', name: 'Dr. MLS', avatar_url: null }),
+          headers: new Headers({ 'x-oauth-scopes': 'gist, public_repo, user:email' }),
+          json: async () => ({ id: 42, login: 'mls_educator', name: 'Dr. MLS', avatar_url: null }),
         } as Response;
       }
       throw new Error(`Unexpected URL ${String(url)}`);
@@ -110,11 +120,39 @@ describe('githubAuth & githubApi', () => {
 
     const session = await signInWithPersonalToken('ghp_test_token_123');
     expect(session.username).toBe('mls_educator');
-    expect(session.scopes).toEqual(['gist', 'public_repo']);
+    expect(session.githubId).toBe(42);
+    expect(session.verifiedEmails).toEqual(['prof@augusta.edu']);
+    expect(session.scopes).toEqual(['gist', 'public_repo', 'user:email']);
     expect((await getGitHubSession())?.username).toBe('mls_educator');
 
     await signOutGitHub();
     expect(await getGitHubSession()).toBeNull();
+  });
+
+  it('fails closed on OAuth callback when expected state is missing (login CSRF)', async () => {
+    window.sessionStorage.clear();
+    const res = await completeGitHubOAuthCallback('?code=attacker_code&state=fake_state');
+    expect(res.handled).toBe(true);
+    expect(res.session).toBeUndefined();
+    expect(res.error).toMatch(/state mismatch/i);
+  });
+
+  it('preserves pending ?join= invite code across OAuth redirect', () => {
+    window.sessionStorage.clear();
+    window.history.replaceState(null, '', '/?join=hem-401-ab12');
+    const prevClient = import.meta.env.VITE_GITHUB_CLIENT_ID;
+    const prevRelay = import.meta.env.VITE_OAUTH_RELAY_URL;
+    (import.meta.env as Record<string, string>).VITE_GITHUB_CLIENT_ID = 'cid';
+    (import.meta.env as Record<string, string>).VITE_OAUTH_RELAY_URL = 'https://relay.example.com';
+    try {
+      buildGitHubAuthorizeUrl();
+      expect(consumePendingJoinCode()).toBe('HEM-401-AB12');
+      expect(consumePendingJoinCode()).toBe('');
+    } finally {
+      (import.meta.env as Record<string, string | undefined>).VITE_GITHUB_CLIENT_ID = prevClient;
+      (import.meta.env as Record<string, string | undefined>).VITE_OAUTH_RELAY_URL = prevRelay;
+      window.history.replaceState(null, '', '/');
+    }
   });
 
   it('syncs workspace to a private GitHub Gist and restores on another device', async () => {

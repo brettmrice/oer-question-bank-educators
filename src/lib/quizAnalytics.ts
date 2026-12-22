@@ -118,17 +118,42 @@ export function computeQuizBlueprint(
   bloomCounts.AN = round1(bloomCounts.AN);
 
   const disciplineCodes = Object.keys(manifest.disciplines).sort();
+  const activeDiscCodes = new Set(
+    disciplineCodes.filter((code) => (discCounts.get(code) ?? 0) > 0),
+  );
+  const nonLoActive = Array.from(activeDiscCodes).filter((code) => code !== 'LO');
+  const isSingleSpecialtyQuiz = track === 'Specialist' && nonLoActive.length === 1;
+
   const disciplineRows: DisciplineCoverageRow[] = disciplineCodes.map((code) => {
     const disc = manifest.disciplines[code];
     const count = round1(discCounts.get(code) ?? 0);
     const actualPct = totalWeight > 0 ? round1((count / totalWeight) * 100) : 0;
     const weight = disc.blueprintWeights?.[track];
-    const targetMinPct = weight?.minPct ?? null;
-    const targetMaxPct = weight?.maxPct ?? null;
-    const targetLabel = weight?.rawValue ?? null;
+    let targetMinPct: number | null = weight?.minPct ?? null;
+    let targetMaxPct: number | null = weight?.maxPct ?? null;
+    let targetLabel: string | null = weight?.rawValue ?? null;
 
     let status: DisciplineCoverageRow['status'] = 'unweighted';
-    if (totalWeight > 0 && targetMinPct !== null && targetMaxPct !== null) {
+    if (track === 'Specialist') {
+      if (isSingleSpecialtyQuiz && code === nonLoActive[0]) {
+        const loMax = activeDiscCodes.has('LO')
+          ? (manifest.disciplines.LO?.blueprintWeights?.Specialist?.maxPct ?? 20)
+          : 0;
+        targetMinPct = Math.max(0, 100 - loMax);
+        targetMaxPct = 100;
+        targetLabel = loMax > 0 ? `${targetMinPct}–100%` : '100%';
+        status = actualPct < targetMinPct ? 'under' : actualPct > targetMaxPct ? 'over' : 'in_range';
+      } else if (count === 0) {
+        targetMinPct = null;
+        targetMaxPct = null;
+        targetLabel = null;
+        status = 'unweighted';
+      } else if (totalWeight > 0 && targetMinPct !== null && targetMaxPct !== null) {
+        if (actualPct < targetMinPct) status = 'under';
+        else if (actualPct > targetMaxPct) status = 'over';
+        else status = 'in_range';
+      }
+    } else if (totalWeight > 0 && targetMinPct !== null && targetMaxPct !== null) {
       if (actualPct < targetMinPct) status = 'under';
       else if (actualPct > targetMaxPct) status = 'over';
       else status = 'in_range';

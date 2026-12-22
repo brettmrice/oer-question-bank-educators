@@ -134,4 +134,30 @@ describe('github-oauth-relay worker', () => {
     expect(sentBody.client_id).toBe('learner-id-999');
     expect(sentBody.client_secret).toBe('learner-secret-888');
   });
+
+  it('rejects originless POST /oauth/exchange and disallowed redirect_uri origins', async () => {
+    const noOrigin = await worker.fetch(
+      new Request('https://relay.example.com/oauth/exchange', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: 'abc' }),
+      }),
+      BASE_ENV,
+    );
+    expect(noOrigin.status).toBe(403);
+
+    const badRedirect = await worker.fetch(
+      new Request('https://relay.example.com/oauth/exchange', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://educators.mlsascp.prof',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ code: 'abc', redirect_uri: 'https://evil.example.com/cb' }),
+      }),
+      BASE_ENV,
+    );
+    expect(badRedirect.status).toBe(400);
+    await expect(badRedirect.json()).resolves.toEqual({ error: 'invalid_redirect_uri' });
+  });
 });

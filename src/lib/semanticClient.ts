@@ -20,7 +20,7 @@ import {
   loadCachedShard,
   markSemanticModelCached,
 } from '@/lib/shardCache';
-import type { FilterState, ManifestData } from '@/types/question';
+import type { FilterState, ManifestData, QuestionRecord } from '@/types/question';
 
 export type DownloadStatus =
   | 'idle'
@@ -61,6 +61,7 @@ type WorkerOutMessage =
   | { type: 'MODEL_PROGRESS'; file: string; status: string; loaded: number; total: number; percent: number }
   | { type: 'MODEL_READY'; modelId: string }
   | { type: 'SHARD_LOADED'; shardId: string; count: number }
+  | { type: 'SHARDS_UNLOADED' }
   | { type: 'CENTROIDS_LOADED' }
   | {
       type: 'SEARCH_RESULT';
@@ -104,7 +105,7 @@ function sendShardToWorker(
         w.removeEventListener('message', handler);
         workerLoadedShards.add(shardId);
         resolve();
-      } else if (msg.type === 'WORKER_ERROR') {
+      } else if (msg.type === 'WORKER_ERROR' && msg.requestId === undefined) {
         w.removeEventListener('message', handler);
         reject(new Error(msg.error));
       }
@@ -127,7 +128,7 @@ function sendCentroidsToWorker(
         w.removeEventListener('message', handler);
         workerCentroidsLoaded = true;
         resolve();
-      } else if (msg.type === 'WORKER_ERROR') {
+      } else if (msg.type === 'WORKER_ERROR' && msg.requestId === undefined) {
         w.removeEventListener('message', handler);
         reject(new Error(msg.error));
       }
@@ -163,7 +164,7 @@ function initWorkerModel(
         markSemanticModelCached(modelId).catch(() => {});
         onProgress({ status: 'cached', loaded: 1, total: 1, percent: 100 });
         resolve();
-      } else if (msg.type === 'WORKER_ERROR') {
+      } else if (msg.type === 'WORKER_ERROR' && msg.requestId === undefined) {
         w.removeEventListener('message', handler);
         reject(new Error(msg.error));
       }
@@ -359,6 +360,8 @@ export async function clearSemanticCache(): Promise<void> {
   cancelActiveDownloads();
   await clearAllCachedShards();
   workerLoadedShards.clear();
+  workerModelReady = false;
+  workerCentroidsLoaded = false;
   if (workerInstance) {
     workerInstance.postMessage({ type: 'UNLOAD_SHARDS' });
   }
@@ -457,6 +460,7 @@ export async function runHybridSemanticSearch(
   query: string,
   activeShardIds: string[],
   filters: FilterState,
+  onBatch?: (batchQuestions: QuestionRecord[]) => void,
 ): Promise<HybridSearchOutput> {
   const start = performance.now();
   await ensureShardsLoadedInWorker(manifest, activeShardIds);
@@ -471,6 +475,7 @@ export async function runHybridSemanticSearch(
     filters,
     denseTopIds,
     clinicalTokens,
+    onBatch,
   );
 
   const rankedItems = computeHybridRrfRanking(candidates, query, workerResult.denseHits, 60);

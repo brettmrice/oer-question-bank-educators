@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400" width="400" height="400">
+  <rect x="6" y="6" width="388" height="388" rx="84" fill="#EFE1CE" stroke="#e5d3ba" stroke-width="11" />
+  <g transform="translate(92, 54) scale(9)" fill="none" stroke="#363945" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 7v14" />
+    <path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z" />
+  </g>
+  <text x="200" y="324" text-anchor="middle" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="56" font-weight="700" letter-spacing="-0.5" fill="#363945">Educator</text>
+</svg>

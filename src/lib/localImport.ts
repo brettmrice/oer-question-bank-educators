@@ -9,7 +9,7 @@ import {
   type SavedQuestionRecord,
   type SemanticSearchHistoryRecord,
 } from '@/lib/db';
-import { makeUniqueQuizName } from '@/lib/quizStore';
+import { makeUniqueQuizName, normalizeQuizName } from '@/lib/quizStore';
 
 const LAST_LOCAL_IMPORT_BATCH_KEY = 'lastLocalImportBatch';
 
@@ -181,7 +181,7 @@ export async function importSelectedLocalDataToActiveUser(
         const nameOwnerByNorm = new Map<string, string>();
         const allNames: string[] = [];
         for (const q of existingQuizzes) {
-          nameOwnerByNorm.set(q.name.trim().toLowerCase(), q.id);
+          nameOwnerByNorm.set(normalizeQuizName(q.name), q.id);
           allNames.push(q.name);
         }
 
@@ -189,12 +189,12 @@ export async function importSelectedLocalDataToActiveUser(
         for (const quiz of validQuizzes) {
           const prevOwner = existingById.get(quiz.id);
           if (prevOwner) {
-            const prevNorm = prevOwner.name.trim().toLowerCase();
+            const prevNorm = normalizeQuizName(prevOwner.name);
             if (nameOwnerByNorm.get(prevNorm) === quiz.id) {
               nameOwnerByNorm.delete(prevNorm);
             }
           }
-          const desiredNorm = quiz.name.trim().toLowerCase();
+          const desiredNorm = normalizeQuizName(quiz.name);
           const ownerId = nameOwnerByNorm.get(desiredNorm);
           const resolvedName =
             ownerId !== undefined && ownerId !== quiz.id
@@ -208,7 +208,7 @@ export async function importSelectedLocalDataToActiveUser(
           };
           quizzesToPut.push(importedQuiz);
           existingById.set(importedQuiz.id, importedQuiz);
-          nameOwnerByNorm.set(resolvedName.trim().toLowerCase(), importedQuiz.id);
+          nameOwnerByNorm.set(normalizeQuizName(resolvedName), importedQuiz.id);
           allNames.push(resolvedName);
         }
         await targetDb.quizzes.bulkPut(quizzesToPut);

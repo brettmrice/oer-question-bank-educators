@@ -38,6 +38,23 @@ export function shuffleItems<T>(items: T[], rng: () => number = Math.random): T[
   return arr;
 }
 
+const BLOOM_CODE_MAP: Record<string, string> = {
+  re: 'RE',
+  remember: 'RE',
+  un: 'UN',
+  understand: 'UN',
+  ap: 'AP',
+  apply: 'AP',
+  an: 'AN',
+  analyze: 'AN',
+  analyse: 'AN',
+};
+
+export function normalizeBloomCode(raw: string): string {
+  const clean = raw.trim().toLowerCase();
+  return BLOOM_CODE_MAP[clean] ?? raw.trim().toUpperCase();
+}
+
 /** Mode 1: Filter candidate question pool by topics/disciplines/guidelines/bloom/difficulty/unseen. */
 export function selectTopicGuidelineQuestions(
   candidates: QuestionRecord[],
@@ -48,13 +65,13 @@ export function selectTopicGuidelineQuestions(
   const discSet = new Set(criteria.disciplines);
   const topicSet = new Set(criteria.topicCodes);
   const guideSet = new Set(criteria.guidelines);
-  const bloomSet = new Set(criteria.bloomLevels.map((b) => b.toLowerCase()));
+  const bloomSet = new Set(criteria.bloomLevels.map(normalizeBloomCode));
 
   const filtered = candidates.filter((q) => {
     if (discSet.size > 0 && !discSet.has(q.disciplineCode)) return false;
     if (topicSet.size > 0 && !topicSet.has(q.topicCode)) return false;
     if (guideSet.size > 0 && !(q.guidelines ?? []).some((g) => guideSet.has(g))) return false;
-    if (bloomSet.size > 0 && !bloomSet.has((q.bloomLevel ?? '').toLowerCase())) return false;
+    if (bloomSet.size > 0 && !bloomSet.has(normalizeBloomCode(q.bloomLevel ?? ''))) return false;
     if (q.difficulty < criteria.difficultyMin || q.difficulty > criteria.difficultyMax) return false;
     if (criteria.unseenOnly) {
       const m = masteryMap.get(q.id);

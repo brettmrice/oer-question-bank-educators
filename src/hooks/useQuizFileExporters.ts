@@ -68,7 +68,7 @@ export function useQuizFileExporters({
   const [lmsPoolMultiplier, setLmsPoolMultiplier] = useState<LmsPoolMultiplier>(3);
   const [busyFormat, setBusyFormat] = useState<string | null>(null);
 
-  const { hasGroups } = hasQuizSectionsOrGroups(structure);
+  const { hasGroups, hasSections } = hasQuizSectionsOrGroups(structure);
   const hasPoolGroups = hasPoolBackedGroups(structure);
   const baseName = sanitizeFilename(title);
   const isDisabled =
@@ -144,15 +144,37 @@ export function useQuizFileExporters({
       ]);
       let targetQuestions = resolved.questions;
       const effectiveMode = hasPoolGroups ? 'drawn_form' : exportMode;
-      if (resolved.structure && hasGroups && effectiveMode === 'drawn_form') {
+      if (resolved.structure && (hasGroups || hasSections)) {
         const norm = normalizeQuizStructure(
           resolved.questions.map((q) => q.id),
           resolved.structure,
         );
         const qById = new Map(resolved.questions.map((q) => [q.id, q]));
-        targetQuestions = sampleQuizForDelivery(norm, qById, customPoints).questions.map(
-          (item) => item.question,
-        );
+        targetQuestions =
+          effectiveMode === 'drawn_form'
+            ? sampleQuizForDelivery(norm, qById, customPoints).questions.map(
+                (item) => item.question,
+              )
+            : norm.items.flatMap((entry) => {
+                if (entry.type === 'question') {
+                  const q = qById.get(entry.questionId);
+                  return q ? [q] : [];
+                }
+                if (entry.type === 'group') {
+                  return entry.questionIds
+                    .map((id) => qById.get(id))
+                    .filter((q): q is QuestionRecord => Boolean(q));
+                }
+                return entry.items.flatMap((child) => {
+                  if (child.type === 'question') {
+                    const q = qById.get(child.questionId);
+                    return q ? [q] : [];
+                  }
+                  return child.questionIds
+                    .map((id) => qById.get(id))
+                    .filter((q): q is QuestionRecord => Boolean(q));
+                });
+              });
       }
       const txt = buildAikenText(targetQuestions);
       triggerTextDownload(txt, `${baseName}_Aiken.txt`, 'text/plain;charset=utf-8');

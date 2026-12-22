@@ -64,6 +64,10 @@ export function AssignQuizModal({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!githubToken || selectedCourseIds.length === 0) return;
+    if (feedbackPolicy === 'after_due_date' && !dueAt) {
+      setError('A due date is required when feedback policy is set to "After due date".');
+      return;
+    }
     setSubmitting(true);
     setError(null);
     try {

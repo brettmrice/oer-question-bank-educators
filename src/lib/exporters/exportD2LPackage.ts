@@ -1,4 +1,5 @@
 import JSZip from 'jszip';
+import { formatMarkdownToHtml, stripXmlIllegalChars } from '@/lib/formattedText';
 import {
   computeQuizNumbering,
   normalizeQuizStructure,
@@ -8,7 +9,7 @@ import {
 import type { QuestionRecord } from '@/types/question';
 
 function escapeXml(value: string): string {
-  return String(value ?? '')
+  return stripXmlIllegalChars(value)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -59,7 +60,7 @@ function buildD2LQuestionItemXml(
       return `<flow_label class="Block">
             <response_label ident="${aIdent}">
               <flow_mat>
-                <material><mattext texttype="text/html">${escapeXml(opt.text)}</mattext></material>
+                <material><mattext texttype="text/html">${escapeXml(formatMarkdownToHtml(opt.text))}</mattext></material>
               </flow_mat>
             </response_label>
           </flow_label>`;
@@ -85,7 +86,7 @@ function buildD2LQuestionItemXml(
       const ifIdent = `${qCode}_IF${idx + 1}`;
       const hasFb = Boolean(opt.feedback);
       return `<itemfeedback ident="${ifIdent}">
-        <material><mattext texttype="${hasFb ? 'text/html' : 'text/plain'}">${escapeXml(opt.feedback || '')}</mattext></material>
+        <material><mattext texttype="${hasFb ? 'text/html' : 'text/plain'}">${escapeXml(hasFb ? formatMarkdownToHtml(opt.feedback || '') : '')}</mattext></material>
       </itemfeedback>`;
     })
     .join('\n      ');
@@ -95,7 +96,7 @@ function buildD2LQuestionItemXml(
         <hint feedbackstyle="Complete">
           <hintmaterial>
             <flow_mat>
-              <material><mattext texttype="text/html">${escapeXml(q.hint)}</mattext></material>
+              <material><mattext texttype="text/html">${escapeXml(formatMarkdownToHtml(q.hint))}</mattext></material>
             </flow_mat>
           </hintmaterial>
         </hint>
@@ -352,7 +353,7 @@ export function buildD2LPackageFiles(
         <material><mattext d2l_2p0:isdisplayed="yes" texttype="text/html">${escapeXml(description)}</mattext></material>
       </flow_mat>
     </rubric>
-    <assessmentcontrol hide_question_pointsswitch="yes" hintswitch="no" solutionswitch="yes" feedbackswitch="no" />
+    <assessmentcontrol hide_question_pointsswitch="no" hintswitch="yes" solutionswitch="yes" feedbackswitch="yes" />
     <presentation_material>
       <flow_mat>
         <material label="page header"><mattext d2l_2p0:isdisplayed="yes" texttype="text/html" /></material>

@@ -1,4 +1,5 @@
 import LZString from 'lz-string';
+import { getGitHubConfig } from '@/config/github';
 import type { QuizWorkspaceRecord } from '@/lib/db';
 import {
   cloneQuizStructure,
@@ -66,7 +67,18 @@ export function parsePrebuiltLocationHash(hashInput: string): ParsedPrebuiltHash
     : hashInput;
   if (!cleanHash || !cleanHash.includes('prebuilt=')) return null;
 
-  const params = new URLSearchParams(cleanHash);
+  const params = new Map<string, string>();
+  for (const part of cleanHash.split('&')) {
+    if (!part) continue;
+    const eqIdx = part.indexOf('=');
+    const rawKey = eqIdx >= 0 ? part.slice(0, eqIdx) : part;
+    const rawVal = eqIdx >= 0 ? part.slice(eqIdx + 1) : '';
+    try {
+      params.set(decodeURIComponent(rawKey), decodeURIComponent(rawVal));
+    } catch {
+      params.set(rawKey, rawVal);
+    }
+  }
   const prebuiltParam = params.get('prebuilt');
   if (!prebuiltParam) return null;
 
@@ -151,7 +163,7 @@ export async function clonePrebuiltToWorkspace(
 
 export function buildPrebuiltCatalogIssueUrl(
   payload: PrebuiltSharePayload,
-  repoSlug = 'mls-oer-question-bank/mls-oer-question-bank',
+  repoSlug: string = getGitHubConfig().repo,
 ): string {
   const issueTitle = encodeURIComponent(`[Pre-Built Quiz] ${payload.title}`);
   const countLabel = formatQuizQuestionCount({
@@ -169,6 +181,11 @@ export function buildPrebuiltCatalogIssueUrl(
     JSON.stringify(payload, null, 2),
     '```',
   ].join('\n');
-  const body = encodeURIComponent(bodyContent);
+  const maxBodyChars = 5500;
+  const safeBody =
+    bodyContent.length > maxBodyChars
+      ? `${bodyContent.slice(0, maxBodyChars)}\n...\n(Truncated to fit URL limit — please paste the exported JSON payload here.)`
+      : bodyContent;
+  const body = encodeURIComponent(safeBody);
   return `https://github.com/${repoSlug}/issues/new?labels=prebuilt-quiz&title=${issueTitle}&body=${body}`;
 }

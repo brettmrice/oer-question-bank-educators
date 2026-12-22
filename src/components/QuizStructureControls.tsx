@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { CardMenuContext, type CardMenuCloseReason } from '@/components/ui/cardMenuContext';
+import { FormattedText } from '@/components/FormattedText';
 import { Badge, Button, Skeleton } from '@/components/ui/primitives';
 import { fetchQuestionsByIds } from '@/lib/duckdb';
 import type { QuizGroupNode, QuizSectionNode } from '@/lib/quizStructure';
@@ -634,7 +635,7 @@ export function GroupSimilarVariantsPicker({
                     )}
                   </div>
                   <p className="truncate text-[11px] text-[var(--text-secondary)]">
-                    {cand.questionText}
+                    <FormattedText text={cand.questionText} />
                   </p>
                 </div>
                 <Button

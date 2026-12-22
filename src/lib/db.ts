@@ -48,6 +48,7 @@ export type QuestionRating = 'good' | 'bad';
 export interface SavedQuestionRecord {
   questionId: string;
   bookmarkedAt: string;
+  updatedAt?: string;
   personalNote: string;
   rating?: QuestionRating | null;
   localSessionId?: string;
@@ -119,6 +120,7 @@ export interface AdaptiveAttemptRecord {
   mode: AdaptiveMode;
   presetId: AdaptivePresetId;
   totalQuestions: number;
+  endless?: boolean;
   timeLimitSeconds: number | null;
   remainingSeconds: number | null;
   elapsedSeconds: number;
@@ -191,6 +193,7 @@ export interface LearnerAttemptRecord {
   items: LearnerAttemptItemRecord[];
   startedAt: string;
   completedAt?: string | null;
+  archivedAt?: string | null;
   updatedAt: string;
   syncedAt?: string | null;
   shares?: LearnerAttemptShareRef[];
@@ -385,16 +388,15 @@ export async function clearUserWorkspaceDb(scopeKey: string): Promise<void> {
   ]);
 }
 
-export async function clearLocalGuestWorkspace(): Promise<void> {
-  await Promise.all([
+export async function clearLocalGuestWorkspace(
+  options: { includeLearnerData?: boolean } = {},
+): Promise<void> {
+  const tasks: Array<Promise<unknown>> = [
     localDb.quizzes.clear(),
     localDb.savedQuestions.clear(),
     localDb.remixedQuestions.clear(),
     localDb.semanticSearchHistory.clear(),
     localDb.adaptiveAttempts.clear(),
-    localDb.learnerAttempts.clear(),
-    localDb.questionMastery.clear(),
-    localDb.learnerSyncQueue.clear(),
     localDb.appState.bulkDelete([
       'activeQuizId',
       'lastBackupAt',
@@ -402,7 +404,15 @@ export async function clearLocalGuestWorkspace(): Promise<void> {
       'syncGistId',
       'lastLocalImportBatch',
     ]),
-  ]);
+  ];
+  if (options.includeLearnerData) {
+    tasks.push(
+      localDb.learnerAttempts.clear(),
+      localDb.questionMastery.clear(),
+      localDb.learnerSyncQueue.clear(),
+    );
+  }
+  await Promise.all(tasks);
 }
 
 export const db: MlsOerDb = new Proxy(localDb, {

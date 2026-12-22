@@ -1,5 +1,11 @@
 import type { QuestionRecord } from '@/types/question';
 import {
+  flattenStructureQuestionIds,
+  normalizeQuizStructure,
+  pruneStructureIfFlat,
+  removeQuestionFromStructure,
+} from '@/lib/quizStructure';
+import {
   db,
   getActiveWorkspaceScope,
   getCurrentLocalSessionId,
@@ -92,5 +98,46 @@ export async function saveRemixedQuestion(
 }
 
 export async function deleteRemixedQuestion(id: string): Promise<void> {
-  await db.remixedQuestions.delete(id);
+  await db.transaction('rw', [db.remixedQuestions, db.quizzes], async () => {
+    await db.remixedQuestions.delete(id);
+    const quizzes = await db.quizzes.toArray();
+    const toUpdate = [];
+    for (const quiz of quizzes) {
+      const inIds = quiz.questionIds.includes(id);
+      const inPoints = Object.prototype.hasOwnProperty.call(quiz.customPoints ?? {}, id);
+      if (!inIds && !inPoints && !quiz.structure) continue;
+      const nextIds = quiz.questionIds.filter((qid) => qid !== id);
+      let nextStructure = quiz.structure;
+      let structureChanged = false;
+      if (quiz.structure) {
+        const removed = removeQuestionFromStructure(
+          normalizeQuizStructure(quiz.questionIds, quiz.structure),
+          id,
+        );
+        const flat = flattenStructureQuestionIds(removed);
+        if (flat.length !== quiz.questionIds.length || inIds) {
+          structureChanged = true;
+          nextStructure = pruneStructureIfFlat(removed);
+        }
+      }
+      if (!inIds && !inPoints && !structureChanged) continue;
+      const nextPoints = { ...(quiz.customPoints ?? {}) };
+      delete nextPoints[id];
+      const nextQuiz = {
+        ...quiz,
+        questionIds: nextStructure ? flattenStructureQuestionIds(nextStructure) : nextIds,
+        customPoints: nextPoints,
+        updatedAt: new Date().toISOString(),
+      };
+      if (nextStructure) {
+        nextQuiz.structure = nextStructure;
+      } else {
+        delete nextQuiz.structure;
+      }
+      toUpdate.push(nextQuiz);
+    }
+    if (toUpdate.length > 0) {
+      await db.quizzes.bulkPut(toUpdate);
+    }
+  });
 }

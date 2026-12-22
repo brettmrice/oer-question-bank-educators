@@ -1946,7 +1946,7 @@ export function QuizManagerDrawer({
             {activeTab === 'export' && (
               <div className="space-y-4">
                 <p className="text-xs text-[var(--text-secondary)]">
-                  Export <strong>{activeQuiz.name}</strong> ({formatQuizQuestionCount(activeQuiz)})
+                  Export <strong>{activeQuiz.name}</strong> ({formatQuizQuestionCount(activeQuiz, manifest)})
                   under <strong>CC0 1.0 Public Domain</strong> into LMS packages, Word
                   documents, or printable formats:
                 </p>
@@ -1954,8 +1954,10 @@ export function QuizManagerDrawer({
                   title={activeQuiz.name}
                   description={activeQuiz.description}
                   questions={quizQuestions}
+                  manifest={manifest}
                   customPoints={activeQuiz.customPoints}
                   structure={activeQuiz.structure}
+                  onNotice={onNotice}
                 />
               </div>
             )}

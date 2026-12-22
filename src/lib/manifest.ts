@@ -2,7 +2,13 @@ import { getAssetUrl } from '@/config/dataSource';
 import { buildBuiltinAdaptivePrebuilts } from '@/lib/adaptiveCatalog';
 import type { ManifestData, PreBuiltQuizSummary } from '@/types/question';
 
-const VOCAB_CACHE_NAME = 'mls-oer-vocab-cache-v1';
+export const VOCAB_CACHE_NAME = 'mls-oer-vocab-cache-v1';
+
+export function resetManifestCaches(): void {
+  cachedManifest = null;
+  cachedPrebuilt = null;
+  cachedVocabulary = null;
+}
 
 let cachedManifest: ManifestData | null = null;
 let inFlightManifest: Promise<ManifestData> | null = null;
@@ -97,8 +103,8 @@ export async function fetchVocabulary(
     return inFlightVocabulary;
   }
   const relPath = manifest.vocabulary?.path || 'vocabulary.json';
-  const url = getAssetUrl(relPath);
   const sha = manifest.vocabulary?.sha256;
+  const url = getAssetUrl(relPath);
   const cacheKey = sha ? getAssetUrl(`${relPath}?v=${sha}`) : null;
 
   const promise = (async () => {

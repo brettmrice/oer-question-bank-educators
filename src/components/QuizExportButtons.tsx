@@ -12,24 +12,28 @@ import { Button, Checkbox } from '@/components/ui/primitives';
 import { useQuizFileExporters } from '@/hooks/useQuizFileExporters';
 import type { QuizStructure } from '@/lib/quizStructure';
 import { cn } from '@/lib/utils';
-import type { QuestionRecord } from '@/types/question';
+import type { ManifestData, QuestionRecord } from '@/types/question';
 
 export interface QuizExportButtonsProps {
   title: string;
   description?: string;
   questions: QuestionRecord[];
+  manifest?: ManifestData | null;
   customPoints?: Record<string, number>;
   structure?: QuizStructure;
   disabled?: boolean;
+  onNotice?: (message: string) => void;
 }
 
 export function QuizExportButtons({
   title,
   description = '',
   questions,
+  manifest = null,
   customPoints = {},
   structure,
   disabled = false,
+  onNotice,
 }: QuizExportButtonsProps): React.ReactElement {
   const {
     includeAnswerKey,
@@ -51,9 +55,11 @@ export function QuizExportButtons({
     title,
     description,
     questions,
+    manifest,
     customPoints,
     structure,
     disabled,
+    onNotice,
   });
 
   return (

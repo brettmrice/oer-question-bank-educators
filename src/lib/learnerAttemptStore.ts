@@ -10,6 +10,7 @@ import {
 } from './db';
 import {
   bulkImportRemoteAttempts,
+  deleteRemoteAttempt,
   enqueueSyncMutation,
   fetchRemoteAttempts,
   flushSyncQueue,
@@ -128,14 +129,21 @@ export async function saveLearnerAttempt(
   return record;
 }
 
-export async function recordAdaptiveCompletionAsLearnerAttempt(
+export async function recordAdaptiveAttemptAsLearnerAttempt(
   adaptive: AdaptiveAttemptRecord,
   options: { githubToken?: string | null } = {},
 ): Promise<LearnerAttemptRecord> {
+  const isCompleted = adaptive.status === 'completed';
   const answered = adaptive.items.filter((i) => i.selectedOption !== null);
   const correctCount = answered.filter((i) => i.isCorrect === true).length;
-  const totalQuestions = adaptive.items.length || adaptive.totalQuestions;
-  const scorePct = totalQuestions > 0 ? Number(((correctCount / totalQuestions) * 100).toFixed(1)) : 0;
+  const totalQuestions = isCompleted
+    ? adaptive.items.length || adaptive.totalQuestions
+    : adaptive.totalQuestions || adaptive.items.length;
+  const scorePct = isCompleted
+    ? totalQuestions > 0
+      ? Number(((correctCount / totalQuestions) * 100).toFixed(1))
+      : 0
+    : null;
 
   const items: LearnerAttemptItemRecord[] = adaptive.items.map((item) => ({
     index: item.index,
@@ -149,7 +157,7 @@ export async function recordAdaptiveCompletionAsLearnerAttempt(
     isCorrect: item.isCorrect,
     flagged: item.flagged,
     eliminatedOptions: item.eliminatedOptions ?? [],
-    timeSpentMs: Math.round((adaptive.elapsedSeconds * 1000) / Math.max(1, totalQuestions)),
+    timeSpentMs: Math.round((adaptive.elapsedSeconds * 1000) / Math.max(1, adaptive.items.length || totalQuestions)),
   }));
 
   const unified: LearnerAttemptRecord = {
@@ -163,7 +171,7 @@ export async function recordAdaptiveCompletionAsLearnerAttempt(
     totalQuestions,
     correctCount,
     scorePct,
-    adaptiveScore: adaptive.finalScore ?? null,
+    adaptiveScore: isCompleted ? (adaptive.finalScore ?? null) : null,
     adaptiveTheta: adaptive.currentTheta,
     timeLimitSeconds: adaptive.timeLimitSeconds,
     remainingSeconds: adaptive.remainingSeconds,
@@ -171,11 +179,18 @@ export async function recordAdaptiveCompletionAsLearnerAttempt(
     currentIndex: adaptive.currentIndex,
     items,
     startedAt: adaptive.startedAt,
-    completedAt: adaptive.completedAt ?? new Date().toISOString(),
+    completedAt: isCompleted ? (adaptive.completedAt ?? new Date().toISOString()) : null,
     updatedAt: new Date().toISOString(),
   };
 
   return saveLearnerAttempt(unified, { githubToken: options.githubToken });
+}
+
+export async function recordAdaptiveCompletionAsLearnerAttempt(
+  adaptive: AdaptiveAttemptRecord,
+  options: { githubToken?: string | null } = {},
+): Promise<LearnerAttemptRecord> {
+  return recordAdaptiveAttemptAsLearnerAttempt(adaptive, options);
 }
 
 export async function syncAttemptsFromRemote(token: string): Promise<LearnerAttemptRecord[]> {
@@ -216,19 +231,113 @@ export async function syncAttemptsFromRemote(token: string): Promise<LearnerAtte
         : (existing?.items ?? []),
       startedAt: String(raw.startedAt ?? new Date().toISOString()),
       completedAt: (raw.completedAt as string | null) ?? null,
+      archivedAt: (payload.archivedAt as string | null) ?? existing?.archivedAt ?? null,
       updatedAt: remoteUpdated || new Date().toISOString(),
       syncedAt: new Date().toISOString(),
       shares: (raw.shares as LearnerAttemptShareRef[] | undefined) ?? [],
     };
     if (!existing || remoteUpdated >= existing.updatedAt || (record.shares?.length ?? 0) !== (existing.shares?.length ?? 0)) {
       await db.learnerAttempts.put(record);
+      if (record.status === 'completed' && (!existing || existing.status !== 'completed')) {
+        await updateMasteryForItems(record.items, record.completedAt ?? record.updatedAt);
+      }
     }
   }
   return listLearnerAttempts();
 }
 
+export function canRevealAttemptFeedback(
+  feedbackPolicy?: 'immediate' | 'after_due_date' | 'score_only' | string | null,
+  dueAt?: string | null,
+  nowMs = Date.now(),
+): boolean {
+  if (feedbackPolicy === 'score_only') return false;
+  if (feedbackPolicy === 'after_due_date') {
+    if (!dueAt || !dueAt.trim()) return false;
+    const dueMs = Date.parse(dueAt);
+    return Number.isFinite(dueMs) && nowMs >= dueMs;
+  }
+  return true;
+}
+
+export async function setLearnerAttemptArchived(
+  attemptId: string,
+  archived: boolean,
+  options: { githubToken?: string | null } = {},
+): Promise<LearnerAttemptRecord | null> {
+  const existing = await db.learnerAttempts.get(attemptId);
+  if (!existing) return null;
+  const now = new Date().toISOString();
+  const next: LearnerAttemptRecord = {
+    ...existing,
+    archivedAt: archived ? now : null,
+  };
+  await db.learnerAttempts.put(next);
+
+  if (options.githubToken && isLearnerApiConfigured()) {
+    try {
+      await upsertRemoteAttempt(options.githubToken, next);
+      next.syncedAt = new Date().toISOString();
+      await db.learnerAttempts.put(next);
+    } catch {
+      await enqueueSyncMutation(
+        `/api/attempts/${encodeURIComponent(next.id)}`,
+        'PUT',
+        serializeAttemptForApi(next),
+      );
+    }
+  }
+
+  return next;
+}
+
+export async function deleteLearnerAttempt(
+  attemptId: string,
+  options: { githubToken?: string | null } = {},
+): Promise<void> {
+  await db.learnerAttempts.delete(attemptId);
+  if (attemptId.startsWith('l_adp_')) {
+    await db.adaptiveAttempts.delete(attemptId.slice('l_adp_'.length));
+  }
+  if (options.githubToken && isLearnerApiConfigured()) {
+    try {
+      await deleteRemoteAttempt(options.githubToken, attemptId);
+    } catch {
+      await enqueueSyncMutation(`/api/attempts/${encodeURIComponent(attemptId)}`, 'DELETE', {});
+    }
+  }
+}
+
+export function mergeQuestionMasteryRecord(
+  existing: QuestionMasteryRecord | undefined,
+  incoming: QuestionMasteryRecord,
+): QuestionMasteryRecord {
+  if (!existing) return incoming;
+  const incomingNewer = String(incoming.lastSeenAt ?? '') >= String(existing.lastSeenAt ?? '');
+  return {
+    questionId: existing.questionId,
+    disciplineCode: existing.disciplineCode || incoming.disciplineCode,
+    topicCode: existing.topicCode || incoming.topicCode,
+    guidelineCode: existing.guidelineCode ?? incoming.guidelineCode,
+    timesSeen: existing.timesSeen + incoming.timesSeen,
+    timesCorrect: existing.timesCorrect + incoming.timesCorrect,
+    consecutiveCorrect: incomingNewer ? incoming.consecutiveCorrect : existing.consecutiveCorrect,
+    lastSeenAt: incomingNewer ? incoming.lastSeenAt : existing.lastSeenAt,
+    lastMissedAt:
+      String(incoming.lastMissedAt ?? '') >= String(existing.lastMissedAt ?? '')
+        ? (incoming.lastMissedAt ?? existing.lastMissedAt)
+        : existing.lastMissedAt,
+    nextReviewAt: incomingNewer ? incoming.nextReviewAt : existing.nextReviewAt,
+    bookmarked: existing.bookmarked || incoming.bookmarked,
+  };
+}
+
 export async function getLocalGuestLearnerAttemptCount(): Promise<number> {
-  return localDb.learnerAttempts.count();
+  const [attCount, bookmarkCount] = await Promise.all([
+    localDb.learnerAttempts.count(),
+    localDb.questionMastery.filter((m) => m.bookmarked).count(),
+  ]);
+  return attCount + bookmarkCount;
 }
 
 export async function importLocalLearnerAttemptsToAccount(
@@ -248,7 +357,12 @@ export async function importLocalLearnerAttemptsToAccount(
   }));
   await db.learnerAttempts.bulkPut(stamped);
   if (localMastery.length > 0) {
-    await db.questionMastery.bulkPut(localMastery);
+    const mergedMastery: QuestionMasteryRecord[] = [];
+    for (const incoming of localMastery) {
+      const existing = await db.questionMastery.get(incoming.questionId);
+      mergedMastery.push(mergeQuestionMasteryRecord(existing, incoming));
+    }
+    await db.questionMastery.bulkPut(mergedMastery);
   }
   if (isLearnerApiConfigured() && stamped.length > 0) {
     try {
@@ -263,5 +377,14 @@ export async function importLocalLearnerAttemptsToAccount(
       }
     }
   }
+  // Clear imported guest rows so the import prompt does not loop on every reload.
+  await Promise.all([
+    localAttempts.length > 0
+      ? localDb.learnerAttempts.bulkDelete(localAttempts.map((a) => a.id))
+      : Promise.resolve(),
+    localMastery.length > 0
+      ? localDb.questionMastery.bulkDelete(localMastery.map((m) => m.questionId))
+      : Promise.resolve(),
+  ]);
   return { imported: stamped.length };
 }

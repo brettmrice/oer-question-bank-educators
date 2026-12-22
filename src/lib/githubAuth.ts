@@ -1,4 +1,5 @@
 import { getAppMode } from '@/config/appMode';
+import { isVerifiedEducatorEmail } from '@/config/allowedEducatorDomains';
 import { getGitHubConfig } from '@/config/github';
 import {
   clearUserWorkspaceDb,
@@ -21,8 +22,30 @@ export interface GitHubSession {
 
 const SESSION_KEY = 'githubSession';
 const SESSION_STORAGE_KEY = 'mls_oer_github_session';
+const LEARNER_SESSION_KEY = 'githubSession_learner';
+const LEARNER_SESSION_STORAGE_KEY = 'mls_oer_github_session_learner';
 const OAUTH_STATE_STORAGE_KEY = 'mls_oer_github_oauth_state';
 const OAUTH_SHARED_DEVICE_KEY = 'mls_oer_oauth_shared_device';
+const PENDING_JOIN_CODE_KEY = 'mls_oer_pending_join_code';
+
+function getModeSessionKeys(): { idbKey: string; storageKey: string } {
+  return getAppMode() === 'learner'
+    ? { idbKey: LEARNER_SESSION_KEY, storageKey: LEARNER_SESSION_STORAGE_KEY }
+    : { idbKey: SESSION_KEY, storageKey: SESSION_STORAGE_KEY };
+}
+
+export function consumePendingJoinCode(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    const code = window.sessionStorage.getItem(PENDING_JOIN_CODE_KEY) ?? '';
+    if (code) {
+      window.sessionStorage.removeItem(PENDING_JOIN_CODE_KEY);
+    }
+    return code.trim().toUpperCase();
+  } catch {
+    return '';
+  }
+}
 
 export function getUserScopeKey(session: Pick<GitHubSession, 'githubId' | 'username'>): string {
   if (typeof session.githubId === 'number' && Number.isFinite(session.githubId)) {
@@ -132,21 +155,7 @@ async function fetchGitHubViewer(token: string): Promise<{
 }
 
 export function isEmailAllowed(email: string, allowlist: string[]): boolean {
-  const normalizedEmail = email.trim().toLowerCase();
-  if (!normalizedEmail.includes('@')) return false;
-
-  for (const rawRule of allowlist) {
-    const rule = rawRule.trim().toLowerCase();
-    if (!rule) continue;
-    if (rule.startsWith('@')) {
-      if (normalizedEmail.endsWith(rule)) return true;
-    } else if (rule.includes('@')) {
-      if (normalizedEmail === rule) return true;
-    } else if (normalizedEmail.endsWith(`@${rule}`)) {
-      return true;
-    }
-  }
-  return false;
+  return isVerifiedEducatorEmail(email, allowlist, { autoAllowEdu: false });
 }
 
 export function isEducatorContributor(
@@ -184,28 +193,41 @@ function normalizeStoredSession(raw: unknown): GitHubSession | null {
 }
 
 export async function getGitHubSession(): Promise<GitHubSession | null> {
-  if (typeof window !== 'undefined') {
-    try {
-      const raw = window.sessionStorage.getItem(SESSION_STORAGE_KEY);
-      if (raw) {
-        const parsed = normalizeStoredSession(JSON.parse(raw));
-        if (parsed) {
-          return parsed;
+  const modeKeys = getModeSessionKeys();
+  const candidates: Array<{ idbKey: string; storageKey: string }> =
+    getAppMode() === 'learner'
+      ? [modeKeys, { idbKey: SESSION_KEY, storageKey: SESSION_STORAGE_KEY }]
+      : [modeKeys];
+
+  for (const keys of candidates) {
+    if (typeof window !== 'undefined') {
+      try {
+        const raw = window.sessionStorage.getItem(keys.storageKey);
+        if (raw) {
+          const parsed = normalizeStoredSession(JSON.parse(raw));
+          if (parsed) {
+            return parsed;
+          }
         }
+      } catch {
+        // ignore sessionStorage read/parse errors
       }
-    } catch {
-      // ignore sessionStorage read/parse errors
+    }
+    const record = await localDb.appState.get(keys.idbKey);
+    const parsed = normalizeStoredSession(record?.value);
+    if (parsed) {
+      return parsed;
     }
   }
-  const record = await localDb.appState.get(SESSION_KEY);
-  return normalizeStoredSession(record?.value);
+  return null;
 }
 
 export async function saveGitHubSession(session: GitHubSession): Promise<void> {
+  const { idbKey, storageKey } = getModeSessionKeys();
   if (session.sharedDevice && typeof window !== 'undefined') {
     try {
-      window.sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(session));
-      await localDb.appState.delete(SESSION_KEY);
+      window.sessionStorage.setItem(storageKey, JSON.stringify(session));
+      await localDb.appState.delete(idbKey);
       return;
     } catch {
       // fall through to IndexedDB if sessionStorage is unavailable
@@ -213,13 +235,13 @@ export async function saveGitHubSession(session: GitHubSession): Promise<void> {
   }
   if (typeof window !== 'undefined') {
     try {
-      window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
+      window.sessionStorage.removeItem(storageKey);
     } catch {
       // ignore sessionStorage errors
     }
   }
   await localDb.appState.put({
-    key: SESSION_KEY,
+    key: idbKey,
     value: session,
   });
 }
@@ -228,15 +250,16 @@ export async function signOutGitHub(
   options: { clearUserCache?: boolean } = {},
 ): Promise<void> {
   const current = await getGitHubSession();
+  const { idbKey, storageKey } = getModeSessionKeys();
   if (typeof window !== 'undefined') {
     try {
-      window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
+      window.sessionStorage.removeItem(storageKey);
       window.sessionStorage.removeItem(OAUTH_SHARED_DEVICE_KEY);
     } catch {
       // ignore sessionStorage errors
     }
   }
-  await localDb.appState.delete(SESSION_KEY);
+  await localDb.appState.delete(idbKey);
   setActiveWorkspaceScope('local');
 
   const shouldClearUserCache = options.clearUserCache ?? Boolean(current?.sharedDevice);
@@ -281,6 +304,10 @@ export function buildGitHubAuthorizeUrl(): { url: string; state: string; redirec
   const redirectUri = `${window.location.origin}${window.location.pathname}`;
   try {
     window.sessionStorage.setItem(OAUTH_STATE_STORAGE_KEY, state);
+    const joinCode = new URLSearchParams(window.location.search).get('join')?.trim().toUpperCase();
+    if (joinCode) {
+      window.sessionStorage.setItem(PENDING_JOIN_CODE_KEY, joinCode);
+    }
   } catch {
     // ignore storage restriction errors
   }
@@ -385,7 +412,7 @@ export async function completeGitHubOAuthCallback(
       expectedState = null;
     }
 
-    if (expectedState && state !== expectedState) {
+    if (!expectedState || !state || state !== expectedState) {
       clearQueryParams();
       return {
         handled: true,

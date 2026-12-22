@@ -235,9 +235,15 @@ export function buildOrderByClause(sortBy: SortOption): string {
         'difficulty DESC, topic_code ASC, display_id ASC'
       );
     case 'topic_asc':
-      return 'ORDER BY topic_code ASC, bloom_level ASC, difficulty ASC, display_id ASC';
+      return (
+        "ORDER BY topic_code ASC, CASE bloom_level WHEN 'RE' THEN 1 WHEN 'UN' THEN 2 WHEN 'AP' THEN 3 WHEN 'AN' THEN 4 ELSE 5 END ASC, " +
+        'difficulty ASC, display_id ASC'
+      );
     case 'topic_desc':
-      return 'ORDER BY topic_code DESC, bloom_level ASC, difficulty ASC, display_id ASC';
+      return (
+        "ORDER BY topic_code DESC, CASE bloom_level WHEN 'RE' THEN 1 WHEN 'UN' THEN 2 WHEN 'AP' THEN 3 WHEN 'AN' THEN 4 ELSE 5 END ASC, " +
+        'difficulty ASC, display_id ASC'
+      );
     case 'difficulty_asc':
     default:
       return 'ORDER BY difficulty ASC, topic_code ASC, display_id ASC';
@@ -450,7 +456,12 @@ export function buildMatchingIdsQuery(
   const where = buildWhereClause({
     ...filters,
     marks: [],
-    markConstraint: { includeIds: candidateIds },
+    markConstraint: {
+      includeIds: candidateIds,
+      ...(filters.markConstraint?.excludeIds?.length
+        ? { excludeIds: filters.markConstraint.excludeIds }
+        : {}),
+    },
   });
   return `SELECT DISTINCT id FROM ${source} ${where}`.trim();
 }
@@ -480,12 +491,19 @@ const QUESTION_COLUMNS = `
   source_files_json
 `.trim();
 
+function buildFieldLikePredicate(column: string, variants: string[]): string {
+  const preds = variants.map(
+    (variant) => `${column} ILIKE '%${escapeSqlLike(variant)}%' ESCAPE '\\'`,
+  );
+  return preds.length === 1 ? preds[0] : `(${preds.join(' OR ')})`;
+}
+
 export function buildSemanticCandidateQueries(
   parquetPaths: string[],
   filters: FilterState,
   denseTopIds: string[],
   clinicalTokens: string[],
-  maxKeywordCandidates = 150,
+  maxKeywordCandidates: number | null = null,
 ): { denseSql: string | null; keywordSql: string | null } {
   const source = formatParquetSource(parquetPaths);
   const baseWhere = buildWhereClause(filters, {
@@ -505,32 +523,46 @@ export function buildSemanticCandidateQueries(
   let keywordSql: string | null = null;
   const tokens = clinicalTokens.slice(0, 6);
   if (tokens.length > 0) {
-    const tokenPredicates = tokens.map((tok) => {
+    const hitParts: string[] = [];
+    const scoreParts: string[] = [];
+    for (const tok of tokens) {
       const variants = expandSearchToken(tok, activeSearchVocabulary);
-      const variantPreds = variants.map((variant) => {
-        const esc = escapeSqlLike(variant);
-        return (
-          `(question_text ILIKE '%${esc}%' ESCAPE '\\' OR ` +
-          `objective ILIKE '%${esc}%' ESCAPE '\\' OR ` +
-          `options_json ILIKE '%${esc}%' ESCAPE '\\' OR ` +
-          `leaf_topic ILIKE '%${esc}%' ESCAPE '\\')`
-        );
-      });
-      return variantPreds.length === 1 ? variantPreds[0] : `(${variantPreds.join(' OR ')})`;
-    });
-    const hitExpr = tokenPredicates
-      .map((pred) => `CASE WHEN ${pred} THEN 1 ELSE 0 END`)
-      .join(' + ');
+      const topicPred = `(${buildFieldLikePredicate('leaf_topic', variants)} OR ${buildFieldLikePredicate('ascp_path', variants)})`;
+      const stemPred = buildFieldLikePredicate('question_text', variants);
+      const objectivePred = buildFieldLikePredicate('objective', variants);
+      const optionsPred = buildFieldLikePredicate('options_json', variants);
+      const anyPred = `(${stemPred} OR ${topicPred} OR ${objectivePred} OR ${optionsPred})`;
+      hitParts.push(`CASE WHEN ${anyPred} THEN 1 ELSE 0 END`);
+      scoreParts.push(
+        `(CASE WHEN ${topicPred} THEN 4 ELSE 0 END + ` +
+          `CASE WHEN ${stemPred} THEN 4 ELSE 0 END + ` +
+          `CASE WHEN ${objectivePred} THEN 3 ELSE 0 END + ` +
+          `CASE WHEN ${optionsPred} THEN 1 ELSE 0 END)`,
+      );
+    }
+    const hitExpr = hitParts.join(' + ');
+    const scoreExpr = scoreParts.join(' + ');
+    const limitClause =
+      maxKeywordCandidates != null && maxKeywordCandidates > 0
+        ? `\n      LIMIT ${Math.max(1, Math.floor(maxKeywordCandidates))}`
+        : '';
     keywordSql = `
-      SELECT *
+      SELECT ${QUESTION_COLUMNS}, kw_hits, kw_score
       FROM (
-        SELECT ${QUESTION_COLUMNS}, (${hitExpr}) AS kw_hits
-        FROM ${source}
-        ${baseWhere}
-      ) AS kw_scored
-      WHERE kw_hits > 0
-      ORDER BY kw_hits DESC, topic_code ASC
-      LIMIT ${Math.max(1, maxKeywordCandidates)}
+        SELECT
+          *,
+          ROW_NUMBER() OVER (
+            PARTITION BY kw_hits, kw_score, discipline_code
+            ORDER BY topic_code ASC, id ASC
+          ) AS disc_tier_rank
+        FROM (
+          SELECT ${QUESTION_COLUMNS}, (${hitExpr}) AS kw_hits, (${scoreExpr}) AS kw_score
+          FROM ${source}
+          ${baseWhere}
+        ) AS kw_scored
+        WHERE kw_hits > 0
+      ) AS kw_ranked
+      ORDER BY kw_hits DESC, kw_score DESC, disc_tier_rank ASC, discipline_code ASC, topic_code ASC, id ASC${limitClause}
     `.trim();
   }
 

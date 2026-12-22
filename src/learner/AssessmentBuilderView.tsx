@@ -53,7 +53,12 @@ const BUILDER_TABS: Array<{ id: BuilderMode; label: string; icon: React.Componen
   { id: 'spaced_repetition', label: 'Spaced Repetition', icon: RefreshCw },
 ];
 
-const BLOOM_OPTIONS = ['Remember', 'Understand', 'Apply', 'Analyze', 'Evaluate'];
+const BLOOM_OPTIONS: Array<{ code: 'RE' | 'UN' | 'AP' | 'AN'; label: string }> = [
+  { code: 'RE', label: 'Remember (RE)' },
+  { code: 'UN', label: 'Understand (UN)' },
+  { code: 'AP', label: 'Apply (AP)' },
+  { code: 'AN', label: 'Analyze (AN)' },
+];
 
 export function AssessmentBuilderView({
   manifest,
@@ -75,7 +80,8 @@ export function AssessmentBuilderView({
   const [selectedTopics, setSelectedTopics] = useState<string[]>([]);
   const [selectedBlooms, setSelectedBlooms] = useState<string[]>([]);
   const [difficultyMin, setDifficultyMin] = useState(1);
-  const [difficultyMax, setDifficultyMax] = useState(5);
+  const [difficultyMax, setDifficultyMax] = useState(10);
+  const [selectedGuidelines, setSelectedGuidelines] = useState<string[]>([]);
   const [unseenOnly, setUnseenOnly] = useState(false);
 
   // Mode 3: Semantic
@@ -145,7 +151,7 @@ export function AssessmentBuilderView({
       topicCriteria: {
         disciplines: selectedDiscs,
         topicCodes: selectedTopics,
-        guidelines: [],
+        guidelines: selectedGuidelines,
         bloomLevels: selectedBlooms,
         difficultyMin,
         difficultyMax,
@@ -224,13 +230,25 @@ export function AssessmentBuilderView({
                 </div>
                 <div className="max-h-48 overflow-y-auto rounded-lg border border-[var(--border-color)] p-2">
                   <div className="flex flex-wrap gap-1.5">
-                    {availableShards.map((shard) => {
-                      const active = selectedTopics.includes(shard.topicCode);
+                    {Array.from(
+                      availableShards
+                        .reduce((map, shard) => {
+                          if (!map.has(shard.topicCode)) {
+                            map.set(shard.topicCode, {
+                              topicCode: shard.topicCode,
+                              topicName: shard.topicName,
+                            });
+                          }
+                          return map;
+                        }, new Map<string, { topicCode: string; topicName: string }>())
+                        .values(),
+                    ).map((topic) => {
+                      const active = selectedTopics.includes(topic.topicCode);
                       return (
                         <button
-                          key={shard.shardId}
+                          key={topic.topicCode}
                           type="button"
-                          onClick={() => toggleInList(selectedTopics, shard.topicCode, setSelectedTopics)}
+                          onClick={() => toggleInList(selectedTopics, topic.topicCode, setSelectedTopics)}
                           className={cn(
                             'rounded-md border px-2.5 py-1 text-[11px] transition-colors',
                             active
@@ -238,7 +256,7 @@ export function AssessmentBuilderView({
                               : 'border-[var(--border-color)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
                           )}
                         >
-                          {shard.topicCode}: {shard.topicName}
+                          {topic.topicCode}: {topic.topicName}
                         </button>
                       );
                     })}
@@ -246,23 +264,48 @@ export function AssessmentBuilderView({
                 </div>
               </div>
 
+              {manifest?.guidelines && manifest.guidelines.length > 0 && (
+                <div className="space-y-2">
+                  <div className="text-sm font-semibold text-[var(--text-primary)]">
+                    Certification Guidelines <span className="font-normal text-[var(--text-secondary)]">(optional)</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {manifest.guidelines.map((g) => (
+                      <button
+                        key={g}
+                        type="button"
+                        onClick={() => toggleInList(selectedGuidelines, g, setSelectedGuidelines)}
+                        className={cn(
+                          'rounded-md border px-2.5 py-1 text-xs',
+                          selectedGuidelines.includes(g)
+                            ? 'border-indigo-600 bg-indigo-50 font-medium text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-200'
+                            : 'border-[var(--border-color)] text-[var(--text-secondary)]',
+                        )}
+                      >
+                        {g}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <div className="grid gap-4 sm:grid-cols-2">
                 <div className="space-y-2">
                   <div className="text-sm font-semibold text-[var(--text-primary)]">Bloom&apos;s Level</div>
                   <div className="flex flex-wrap gap-1.5">
                     {BLOOM_OPTIONS.map((b) => (
                       <button
-                        key={b}
+                        key={b.code}
                         type="button"
-                        onClick={() => toggleInList(selectedBlooms, b, setSelectedBlooms)}
+                        onClick={() => toggleInList(selectedBlooms, b.code, setSelectedBlooms)}
                         className={cn(
                           'rounded-md border px-2.5 py-1 text-xs',
-                          selectedBlooms.includes(b)
+                          selectedBlooms.includes(b.code)
                             ? 'border-indigo-600 bg-indigo-50 font-medium text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-200'
                             : 'border-[var(--border-color)] text-[var(--text-secondary)]',
                         )}
                       >
-                        {b}
+                        {b.label}
                       </button>
                     ))}
                   </div>
@@ -276,7 +319,7 @@ export function AssessmentBuilderView({
                     <input
                       type="range"
                       min={1}
-                      max={5}
+                      max={10}
                       value={difficultyMin}
                       onChange={(e) => {
                         const v = Number(e.target.value);
@@ -287,7 +330,7 @@ export function AssessmentBuilderView({
                     <input
                       type="range"
                       min={1}
-                      max={5}
+                      max={10}
                       value={difficultyMax}
                       onChange={(e) => {
                         const v = Number(e.target.value);

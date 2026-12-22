@@ -10,6 +10,28 @@ import {
   TextRun,
   WidthType,
 } from 'docx';
+import { tokenizeFormattedText } from '@/lib/formattedText';
+
+function buildFormattedTextRuns(text: string): TextRun[] {
+  const tokens = tokenizeFormattedText(text);
+  if (tokens.length === 0) return [new TextRun({ text: '' })];
+  const runs: TextRun[] = [];
+  for (const tok of tokens) {
+    const lines = tok.value.split(/\r?\n/);
+    lines.forEach((line, idx) => {
+      runs.push(
+        new TextRun({
+          text: line,
+          bold: tok.kind === 'bold' || tok.kind === 'bolditalic',
+          italics: tok.kind === 'italic' || tok.kind === 'bolditalic',
+          font: tok.kind === 'code' ? 'Consolas' : undefined,
+          break: idx > 0 ? 1 : undefined,
+        }),
+      );
+    });
+  }
+  return runs;
+}
 import {
   buildFullPoolDelivery,
   hasQuizSectionsOrGroups,
@@ -69,6 +91,7 @@ export async function buildDocxBlob(
           ),
           qById,
           customPoints,
+          options?.rng,
         ).questions
       : activeItems;
 
@@ -186,7 +209,7 @@ export async function buildDocxBlob(
             italics: true,
             color: '475569',
           }),
-          new TextRun({ text: q.questionText }),
+          ...buildFormattedTextRuns(q.questionText),
         ],
       }),
     );
@@ -197,7 +220,7 @@ export async function buildDocxBlob(
           spacing: { after: 40 },
           children: [
             new TextRun({ text: `${opt.label}) `, bold: true }),
-            new TextRun({ text: opt.text }),
+            ...buildFormattedTextRuns(opt.text),
           ],
         }),
       );

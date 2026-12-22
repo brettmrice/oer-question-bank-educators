@@ -407,6 +407,11 @@ export function buildInterleavedDisciplineSchedule(
   return [...firstHalf, ...secondHalf];
 }
 
+export interface DifficultyPreference {
+  currentDifficulty: number;
+  mode: 'easier_first' | 'same_then_easier';
+}
+
 export interface SelectAdaptiveItemParams {
   pool: ReadonlyArray<AdaptivePoolItem>;
   targetDiscipline: string;
@@ -418,6 +423,7 @@ export interface SelectAdaptiveItemParams {
   topK?: number;
   cutDifficulty?: number;
   rng?: () => number;
+  difficultyPreference?: DifficultyPreference;
 }
 
 interface PreparedPoolItem {
@@ -520,6 +526,7 @@ function insertTopKDescending(
 /**
  * Select the next adaptive item using Maximum Fisher Information, topic/subtopic
  * diversity damping, enemy-item (similarIds) exclusion, and top-K randomization.
+ * Optionally filters candidates by `difficultyPreference` when skipping an unanswered item.
  */
 export function selectNextAdaptiveItem({
   pool,
@@ -532,6 +539,7 @@ export function selectNextAdaptiveItem({
   topK = 8,
   cutDifficulty = 3.5,
   rng = Math.random,
+  difficultyPreference,
 }: SelectAdaptiveItemParams): AdaptivePoolItem | null {
   const prepared = getPreparedPool(pool);
   const discBucket = prepared.byDiscipline.get(targetDiscipline) ?? [];
@@ -591,7 +599,85 @@ export function selectNextAdaptiveItem({
     return null;
   };
 
+  if (difficultyPreference) {
+    const currentDiff = difficultyPreference.currentDifficulty;
+    const itemDiff = (p: PreparedPoolItem) =>
+      Number.isFinite(p.safeDiff) ? p.safeDiff : cutDifficulty;
+
+    if (difficultyPreference.mode === 'easier_first') {
+      const strictlyEasierDisc = discBucket.filter((p) => itemDiff(p) < currentDiff);
+      const strictlyEasierAll = prepared.all.filter((p) => itemDiff(p) < currentDiff);
+      const easierOrSameDisc = discBucket.filter((p) => itemDiff(p) <= currentDiff);
+      const easierOrSameAll = prepared.all.filter((p) => itemDiff(p) <= currentDiff);
+      const picked =
+        selectFromBucket(strictlyEasierDisc) ??
+        selectFromBucket(strictlyEasierAll) ??
+        selectFromBucket(easierOrSameDisc) ??
+        selectFromBucket(easierOrSameAll);
+      if (picked) return picked;
+    } else if (difficultyPreference.mode === 'same_then_easier') {
+      const sameDisc = discBucket.filter((p) => itemDiff(p) === currentDiff);
+      const sameAll = prepared.all.filter((p) => itemDiff(p) === currentDiff);
+      const pickedSame = selectFromBucket(sameDisc) ?? selectFromBucket(sameAll);
+      if (pickedSame) return pickedSame;
+
+      const pickClosestEasier = (
+        bucket: ReadonlyArray<PreparedPoolItem>,
+      ): AdaptivePoolItem | null => {
+        let maxEasier = Number.NEGATIVE_INFINITY;
+        for (let i = 0; i < bucket.length; i += 1) {
+          const p = bucket[i];
+          if (usedIds.has(p.item.id)) continue;
+          const d = itemDiff(p);
+          if (d < currentDiff && d > maxEasier) maxEasier = d;
+        }
+        if (!Number.isFinite(maxEasier)) return null;
+        return selectFromBucket(bucket.filter((p) => itemDiff(p) === maxEasier));
+      };
+
+      const pickedEasier =
+        pickClosestEasier(discBucket) ?? pickClosestEasier(prepared.all);
+      if (pickedEasier) return pickedEasier;
+    }
+  }
+
   return selectFromBucket(discBucket) ?? selectFromBucket(prepared.all);
+}
+
+/**
+ * Select the next question from a fixed endless pool when skipping an unanswered item.
+ * Prefers the same difficulty, then the closest strictly easier difficulty, then any candidate.
+ * Avoids repeating `lastDeliveredId` whenever more than one candidate exists.
+ */
+export function selectNextEndlessPoolQuestion<T extends { id: string; difficulty: number }>(
+  candidates: ReadonlyArray<T>,
+  currentDifficulty: number,
+  lastDeliveredId?: string,
+  rng: () => number = Math.random,
+): T | null {
+  if (candidates.length === 0) return null;
+  const filtered =
+    candidates.length > 1 && lastDeliveredId
+      ? candidates.filter((q) => q.id !== lastDeliveredId)
+      : candidates;
+  const pool = filtered.length > 0 ? filtered : candidates;
+
+  const sameDiff = pool.filter((q) => q.difficulty === currentDifficulty);
+  if (sameDiff.length > 0) {
+    return sameDiff[Math.min(sameDiff.length - 1, Math.floor(rng() * sameDiff.length))];
+  }
+
+  const easier = pool.filter((q) => q.difficulty < currentDifficulty);
+  if (easier.length > 0) {
+    let closestEasier = Number.NEGATIVE_INFINITY;
+    for (const q of easier) {
+      if (q.difficulty > closestEasier) closestEasier = q.difficulty;
+    }
+    const closestPool = easier.filter((q) => q.difficulty === closestEasier);
+    return closestPool[Math.min(closestPool.length - 1, Math.floor(rng() * closestPool.length))];
+  }
+
+  return pool[Math.min(pool.length - 1, Math.floor(rng() * pool.length))];
 }
 
 const SNAPSHOT_BLOOM_WEIGHTS: Record<string, number> = {

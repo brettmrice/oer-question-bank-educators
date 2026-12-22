@@ -43,34 +43,41 @@ export interface AdaptiveScoreReportProps {
   onCreateRemediationQuiz?: (questionIds: string[], suggestedTitle: string) => Promise<void>;
 }
 
-const BAND_META: Record<
-  PassFailBand,
-  { label: string; badgeClass: string; summary: string }
-> = {
-  clear_pass: {
-    label: 'Clear Pass',
-    badgeClass:
-      'bg-emerald-50 text-emerald-700 border-emerald-300 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800',
-    summary: '95% confidence interval is entirely at or above the 400 passing threshold.',
-  },
-  borderline_pass: {
-    label: 'Borderline Pass',
-    badgeClass:
-      'bg-teal-50 text-teal-700 border-teal-300 dark:bg-teal-950/50 dark:text-teal-300 dark:border-teal-800',
-    summary: 'Point estimate is at or above 400, though the 95% confidence interval overlaps 400.',
-  },
-  borderline_fail: {
-    label: 'Borderline Fail',
-    badgeClass:
-      'bg-amber-50 text-amber-800 border-amber-300 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800',
-    summary: 'Point estimate is below 400, while the upper 95% confidence bound reaches 400.',
-  },
-  clear_fail: {
-    label: 'Clear Fail',
-    badgeClass:
-      'bg-rose-50 text-rose-700 border-rose-300 dark:bg-rose-950/50 dark:text-rose-300 dark:border-rose-800',
-    summary: '95% confidence interval is entirely below the 400 passing threshold.',
-  },
+const getBandMeta = (
+  band: PassFailBand,
+  passingScore: number,
+): { label: string; badgeClass: string; summary: string } => {
+  switch (band) {
+    case 'clear_pass':
+      return {
+        label: 'Clear Pass',
+        badgeClass:
+          'bg-emerald-50 text-emerald-700 border-emerald-300 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800',
+        summary: `95% confidence interval is entirely at or above the ${passingScore} passing threshold.`,
+      };
+    case 'borderline_pass':
+      return {
+        label: 'Borderline Pass',
+        badgeClass:
+          'bg-teal-50 text-teal-700 border-teal-300 dark:bg-teal-950/50 dark:text-teal-300 dark:border-teal-800',
+        summary: `Point estimate is at or above ${passingScore}, though the 95% confidence interval overlaps ${passingScore}.`,
+      };
+    case 'borderline_fail':
+      return {
+        label: 'Borderline Fail',
+        badgeClass:
+          'bg-amber-50 text-amber-800 border-amber-300 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800',
+        summary: `Point estimate is below ${passingScore}, while the upper 95% confidence bound reaches ${passingScore}.`,
+      };
+    case 'clear_fail':
+    default:
+      return {
+        label: 'Clear Fail',
+        badgeClass:
+          'bg-rose-50 text-rose-700 border-rose-300 dark:bg-rose-950/50 dark:text-rose-300 dark:border-rose-800',
+        summary: `95% confidence interval is entirely below the ${passingScore} passing threshold.`,
+      };
+  }
 };
 
 function formatDuration(totalSec: number): string {
@@ -120,7 +127,7 @@ export function AdaptiveScoreReport({
     );
   }, [attempt, adaptiveConfig]);
 
-  const bandMeta = BAND_META[computedScore.band];
+  const bandMeta = getBandMeta(computedScore.band, adaptiveConfig.passingScore);
 
   const stats = useMemo(() => {
     const total = attempt.items.length;
@@ -195,7 +202,7 @@ export function AdaptiveScoreReport({
       { label: 'Diff 1–2 (Foundational)', min: 1, max: 2 },
       { label: 'Diff 3–4 (Intermediate)', min: 3, max: 4 },
       { label: 'Diff 5–6 (Board-Ready)', min: 5, max: 6 },
-      { label: 'Diff 7–8 (Advanced)', min: 7, max: 8 },
+      { label: 'Diff 7–10 (Advanced)', min: 7, max: 10 },
     ];
     return tiers.map((tier) => {
       const matching = attempt.items.filter(
@@ -257,7 +264,8 @@ export function AdaptiveScoreReport({
     return padL + (idx / (total - 1)) * plotW;
   };
   const yForDiff = (diffVal: number) => {
-    const clamped = Math.max(1, Math.min(8, diffVal));
+    const maxDiff = Math.max(8, ...attempt.items.map((i) => i.difficulty));
+    const clamped = Math.max(1, Math.min(maxDiff, diffVal));
     const frac = (clamped - 1) / 7;
     return padT + plotH * (1 - frac);
   };
@@ -438,7 +446,7 @@ export function AdaptiveScoreReport({
               Mean Difficulty
             </span>
             <div className="text-sm font-bold text-[var(--text-primary)] tabular-nums">
-              {stats.avgDiff} / 8
+              {stats.avgDiff} / 10
             </div>
           </div>
           <div className="rounded-lg border border-[var(--border-color)] bg-[var(--bg-primary)] px-3 py-2">
@@ -642,10 +650,12 @@ export function AdaptiveScoreReport({
                     <span
                       className={cn(
                         'rounded border px-1.5 py-0.5 text-[10px] font-bold',
-                        DISCIPLINE_COLORS[row.code],
+                        DISCIPLINE_COLORS[row.code] ??
+                          DISCIPLINE_COLORS[row.code.split('_')[0]] ??
+                          'bg-slate-100 text-slate-700 border-slate-300',
                       )}
                     >
-                      {row.code}
+                      {row.code.includes('_') ? row.code.split('_')[0] : row.code}
                     </span>
                     <span className="truncate font-medium text-[var(--text-primary)]">
                       {row.name}
@@ -660,9 +670,9 @@ export function AdaptiveScoreReport({
                   <div
                     className={cn(
                       'h-full rounded-full transition-all',
-                      row.accuracyPct >= 70
+                      row.accuracyPct >= 75
                         ? 'bg-emerald-600'
-                        : row.accuracyPct >= 50
+                        : row.accuracyPct >= 55
                           ? 'bg-amber-500'
                           : 'bg-rose-500',
                     )}
@@ -769,7 +779,7 @@ export function AdaptiveScoreReport({
               <option value="ALL">All Disciplines</option>
               {adaptiveConfig.disciplineWeights.map((w) => (
                 <option key={w.disciplineCode} value={w.disciplineCode}>
-                  {w.disciplineCode}
+                  {w.label ?? w.disciplineCode}
                 </option>
               ))}
             </select>

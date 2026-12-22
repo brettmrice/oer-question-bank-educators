@@ -1,4 +1,5 @@
 import JSZip from 'jszip';
+import { formatMarkdownToHtml, stripXmlIllegalChars } from '@/lib/formattedText';
 import {
   hasQuizSectionsOrGroups,
   normalizeQuizStructure,
@@ -8,7 +9,7 @@ import {
 import type { QuestionRecord } from '@/types/question';
 
 function escapeXml(value: string): string {
-  return String(value ?? '')
+  return stripXmlIllegalChars(value)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -31,7 +32,7 @@ function buildQti12ItemXml(q: QuestionRecord, pts: number): string {
       const respId = safeXmlId(`${q.id}_${opt.label}`);
       return `
             <response_label ident="${respId}">
-              <material><mattext texttype="text/plain">${escapeXml(opt.text)}</mattext></material>
+              <material><mattext texttype="text/html">${escapeXml(formatMarkdownToHtml(opt.text))}</mattext></material>
             </response_label>`.trim();
     })
     .join('\n');
@@ -41,10 +42,22 @@ function buildQti12ItemXml(q: QuestionRecord, pts: number): string {
       const fbId = safeXmlId(`fb_${q.id}_${opt.label}`);
       return `
         <itemfeedback ident="${fbId}">
-          <flow_mat><material><mattext texttype="text/plain">${escapeXml(opt.feedback || '')}</mattext></material></flow_mat>
+          <flow_mat><material><mattext texttype="text/html">${escapeXml(formatMarkdownToHtml(opt.feedback || ''))}</mattext></material></flow_mat>
         </itemfeedback>`.trim();
     })
     .join('\n');
+
+  const feedbackConditionsXml = q.options
+    .filter((opt) => Boolean(opt.feedback))
+    .map((opt) => {
+      const respId = safeXmlId(`${q.id}_${opt.label}`);
+      const fbId = safeXmlId(`fb_${q.id}_${opt.label}`);
+      return `<respcondition continue="Yes">
+            <conditionvar><varequal respident="response1">${respId}</varequal></conditionvar>
+            <displayfeedback feedbacktype="Response" linkrefid="${fbId}"/>
+          </respcondition>`;
+    })
+    .join('\n          ');
 
   return `
       <item ident="${itemId}" title="${escapeXml(q.displayId)}">
@@ -62,7 +75,7 @@ function buildQti12ItemXml(q: QuestionRecord, pts: number): string {
         </itemmetadata>
         <presentation>
           <material>
-            <mattext texttype="text/plain">${escapeXml(q.questionText)}</mattext>
+            <mattext texttype="text/html">${escapeXml(formatMarkdownToHtml(q.questionText))}</mattext>
           </material>
           <response_lid ident="response1" rcardinality="Single">
             <render_choice>
@@ -80,6 +93,7 @@ function buildQti12ItemXml(q: QuestionRecord, pts: number): string {
             </conditionvar>
             <setvar action="Set" varname="SCORE">100</setvar>
           </respcondition>
+          ${feedbackConditionsXml}
         </resprocessing>
         ${feedbacksXml}
       </item>`.trim();
@@ -254,7 +268,7 @@ export function buildQti21PackageFiles(
       const choicesXml = q.options
         .map((opt) => {
           const optId = safeXmlId(`opt_${opt.label}`);
-          return `<simpleChoice identifier="${optId}">${escapeXml(opt.text)}</simpleChoice>`;
+          return `<simpleChoice identifier="${optId}">${formatMarkdownToHtml(opt.text)}</simpleChoice>`;
         })
         .join('\n        ');
 
@@ -285,12 +299,32 @@ export function buildQti21PackageFiles(
   </outcomeDeclaration>
   <outcomeDeclaration identifier="FEEDBACK" cardinality="single" baseType="identifier"/>
   <itemBody>
-    <p>${escapeXml(q.questionText)}</p>
+    <p>${formatMarkdownToHtml(q.questionText)}</p>
     <choiceInteraction responseIdentifier="RESPONSE" shuffle="false" maxChoices="1">
       ${choicesXml}
     </choiceInteraction>
   </itemBody>
-  <responseProcessing template="http://www.imsglobal.org/question/qti_v2p1/rptemplates/match_correct"/>
+  <responseProcessing>
+    <setOutcomeValue identifier="FEEDBACK">
+      <variable identifier="RESPONSE"/>
+    </setOutcomeValue>
+    <responseCondition>
+      <responseIf>
+        <match>
+          <variable identifier="RESPONSE"/>
+          <correct identifier="RESPONSE"/>
+        </match>
+        <setOutcomeValue identifier="SCORE">
+          <variable identifier="MAXSCORE"/>
+        </setOutcomeValue>
+      </responseIf>
+      <responseElse>
+        <setOutcomeValue identifier="SCORE">
+          <baseValue baseType="float">0</baseValue>
+        </setOutcomeValue>
+      </responseElse>
+    </responseCondition>
+  </responseProcessing>
   ${feedbackBlocks}
 </assessmentItem>
 `;

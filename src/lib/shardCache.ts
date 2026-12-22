@@ -1,5 +1,6 @@
 import { getAssetUrl } from '@/config/dataSource';
 import { localDb, type DownloadedShardRecord } from '@/lib/db';
+import { resetManifestCaches, VOCAB_CACHE_NAME } from '@/lib/manifest';
 import type { ManifestData, ShardManifest } from '@/types/question';
 
 export const SHARD_CACHE_NAME = 'mls-oer-semantic-shards-v1';
@@ -21,8 +22,18 @@ export function getShardCacheStatus(
   return 'update_available';
 }
 
-function buildVersionedCacheKey(relPath: string, sha256: string): string {
-  return `${getAssetUrl(relPath)}?sha256=${sha256}`;
+async function verifySha256IfAvailable(buffer: ArrayBuffer, expectedHex?: string): Promise<boolean> {
+  if (!expectedHex || !/^[a-f0-9]{64}$/i.test(expectedHex)) return true;
+  if (typeof crypto === 'undefined' || !crypto.subtle) return true;
+  try {
+    const digest = await crypto.subtle.digest('SHA-256', buffer);
+    const actualHex = Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+    return actualHex.toLowerCase() === expectedHex.toLowerCase();
+  } catch {
+    return true;
+  }
 }
 
 export async function fetchWithProgress(
@@ -92,8 +103,8 @@ export async function loadCachedShard(
   }
 
   const cache = options?.cache ?? (await caches.open(SHARD_CACHE_NAME));
-  const vecKey = buildVersionedCacheKey(shard.vectors.path, shard.vectors.sha256);
-  const idsKey = buildVersionedCacheKey(shard.ids.path, shard.ids.sha256);
+  const vecKey = `${getAssetUrl(shard.vectors.path)}?sha256=${shard.vectors.sha256}`;
+  const idsKey = `${getAssetUrl(shard.ids.path)}?sha256=${shard.ids.sha256}`;
 
   const [vecResp, idsResp] = await Promise.all([cache.match(vecKey), cache.match(idsKey)]);
   if (!vecResp || !idsResp) {
@@ -172,10 +183,15 @@ export async function downloadAndCacheShard(
   const idsText = new TextDecoder().decode(idsBuffer);
   const ids = JSON.parse(idsText) as string[];
 
-  if ('caches' in globalThis) {
+  const [vecValid, idsValid] = await Promise.all([
+    verifySha256IfAvailable(vecBuffer, shard.vectors.sha256),
+    verifySha256IfAvailable(idsBuffer, shard.ids.sha256),
+  ]);
+
+  if ('caches' in globalThis && vecValid && idsValid) {
     const cache = await caches.open(SHARD_CACHE_NAME);
-    const vecKey = buildVersionedCacheKey(shard.vectors.path, shard.vectors.sha256);
-    const idsKey = buildVersionedCacheKey(shard.ids.path, shard.ids.sha256);
+    const vecKey = `${getAssetUrl(shard.vectors.path)}?sha256=${shard.vectors.sha256}`;
+    const idsKey = `${getAssetUrl(shard.ids.path)}?sha256=${shard.ids.sha256}`;
     await Promise.all([
       cache.put(
         vecKey,
@@ -210,10 +226,7 @@ export async function downloadOrLoadCentroids(
   onProgress?: (loadedBytes: number, totalBytes: number) => void,
   signal?: AbortSignal,
 ): Promise<ArrayBuffer> {
-  const cacheKey = buildVersionedCacheKey(
-    manifest.centroids.path,
-    manifest.centroids.sha256,
-  );
+  const cacheKey = `${getAssetUrl(manifest.centroids.path)}?sha256=${manifest.centroids.sha256}`;
   if ('caches' in globalThis) {
     const cache = await caches.open(SHARD_CACHE_NAME);
     const hit = await cache.match(cacheKey);
@@ -231,7 +244,7 @@ export async function downloadOrLoadCentroids(
     signal,
   );
 
-  if ('caches' in globalThis) {
+  if ('caches' in globalThis && (await verifySha256IfAvailable(buf, manifest.centroids.sha256))) {
     const cache = await caches.open(SHARD_CACHE_NAME);
     await cache.put(
       cacheKey,
@@ -286,7 +299,7 @@ export async function markSemanticModelCached(modelId: string): Promise<void> {
 }
 
 export async function loadOrFetchParquetShard(shard: ShardManifest): Promise<Uint8Array> {
-  const cacheKey = buildVersionedCacheKey(shard.parquet.path, shard.parquet.sha256);
+  const cacheKey = `${getAssetUrl(shard.parquet.path)}?sha256=${shard.parquet.sha256}`;
 
   if ('caches' in globalThis) {
     try {
@@ -300,15 +313,23 @@ export async function loadOrFetchParquetShard(shard: ShardManifest): Promise<Uin
     }
   }
 
-  const response = await fetch(getAssetUrl(shard.parquet.path));
+  let response = await fetch(getAssetUrl(shard.parquet.path));
   if (!response.ok) {
     throw new Error(
       `HTTP ${response.status} ${response.statusText} fetching ${shard.parquet.path}`,
     );
   }
-  const buffer = await response.arrayBuffer();
+  let buffer = await response.arrayBuffer();
+  let hashOk = await verifySha256IfAvailable(buffer, shard.parquet.sha256);
+  if (!hashOk) {
+    response = await fetch(getAssetUrl(shard.parquet.path), { cache: 'reload' });
+    if (response.ok) {
+      buffer = await response.arrayBuffer();
+      hashOk = await verifySha256IfAvailable(buffer, shard.parquet.sha256);
+    }
+  }
 
-  if ('caches' in globalThis) {
+  if ('caches' in globalThis && hashOk) {
     const cacheCopy = buffer.slice(0);
     void caches
       .open(PARQUET_SHARD_CACHE_NAME)
@@ -332,8 +353,10 @@ export async function clearAllCachedShards(): Promise<void> {
   if ('caches' in globalThis) {
     await caches.delete(SHARD_CACHE_NAME);
     await caches.delete(PARQUET_SHARD_CACHE_NAME);
+    await caches.delete(VOCAB_CACHE_NAME);
     await caches.delete('transformers-cache');
   }
+  resetManifestCaches();
   await localDb.downloadedShards.clear();
   await localDb.appState.delete('semanticModelReady');
 }

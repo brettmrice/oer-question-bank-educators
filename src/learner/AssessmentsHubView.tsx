@@ -1,397 +1,859 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Infinity as InfinityIcon } from 'lucide-react';
+import { LocalOnlyGitHubButton } from '@/components/LocalOnlyGitHubButton';
+import { Button } from '@/components/ui/primitives';
+import { SlidingPillIndicator, useSlidingIndicator } from '@/components/ui/SlidingIndicator';
 import {
-  AlertCircle,
-  Bookmark,
-  CalendarClock,
-  CheckCircle2,
-  Clock,
-  GraduationCap,
-  Play,
-  RefreshCw,
-  Search,
-  Sparkles,
-  Target,
-} from 'lucide-react';
-import { Badge, Button, Card, Input } from '@/components/ui/primitives';
-import type { LearnerAttemptRecord } from '@/lib/db';
+  createInitialAssessmentsSessionState,
+  type AssessmentsSessionState,
+  type CustomBuildSessionState,
+  type PrebuiltsSessionState,
+  type QuestionCountChoice,
+} from '@/learner/assessmentsSessionState';
+import {
+  CustomBuildPanel,
+  type CustomBuildLaunchPayload,
+  type ExitedCustomBuildPrompt,
+} from '@/learner/CustomBuildPanel';
+import {
+  ASCP_MLS_ADAPTIVE_ID,
+  isAdaptivePrebuilt,
+} from '@/lib/adaptiveCatalog';
+import type { QuestionMasteryRecord } from '@/lib/db';
+import {
+  buildCustomizedAdaptivePrebuilt,
+  rebalanceTopicWeights,
+} from '@/lib/learnerAssessmentBuilder';
+import { cn, formatDisciplineName } from '@/lib/utils';
 import type {
-  GlobalBenchmarkSummary,
-  LearnerEnrollment,
-  RemoteAssignment,
-} from '@/lib/learnerApi';
-import type { PreBuiltQuizSummary } from '@/types/question';
+  AdaptiveDisciplineWeight,
+  AdaptiveMode,
+  ManifestData,
+  PreBuiltQuizSummary,
+} from '@/types/question';
+
+export type AssessmentsSubView = 'prebuilts' | 'custom';
+
+export interface AdaptiveLaunchOptions {
+  questionCount: number;
+  mode: AdaptiveMode;
+  endless?: boolean;
+}
 
 export interface AssessmentsHubViewProps {
+  manifest: ManifestData | null;
   prebuilts: PreBuiltQuizSummary[];
-  enrollments: LearnerEnrollment[];
-  attempts: LearnerAttemptRecord[];
-  benchmarks: GlobalBenchmarkSummary | null;
-  dueReviewCount: number;
-  missedCount: number;
-  bookmarkCount: number;
-  weakestTopicLabel: string | null;
-  onStartPrebuilt: (quiz: PreBuiltQuizSummary, mode: 'tutor' | 'exam') => void;
-  onStartAdaptive: (quiz: PreBuiltQuizSummary) => void;
-  onStartAssignment: (assignment: RemoteAssignment, courseTitle: string) => void;
-  onQuickStartMode: (mode: 'spaced_repetition' | 'missed' | 'weakest' | 'bookmarks') => void;
-  onOpenBuildTab: () => void;
-  onOpenEducatorsTab: () => void;
+  mastery: QuestionMasteryRecord[];
+  sessionState?: AssessmentsSessionState;
+  onSessionStateChange?: React.Dispatch<React.SetStateAction<AssessmentsSessionState>>;
+  isLaunching?: boolean;
+  isSignedIn?: boolean;
+  hideLoginBanner?: boolean;
+  githubAuthBusy?: boolean;
+  onOpenSignIn?: () => void;
+  onStartAdaptive: (quiz: PreBuiltQuizSummary, options: AdaptiveLaunchOptions) => void;
+  onLaunchCustomBuild: (payload: CustomBuildLaunchPayload) => Promise<void> | void;
+  exitedCustomBuild?: ExitedCustomBuildPrompt | null;
+  onEditExistingCustomBuild?: () => void;
+  onStartNewCustomBuild?: () => Promise<void> | void;
+}
+
+const QUESTION_COUNT_OPTIONS: ReadonlyArray<QuestionCountChoice> = [25, 50, 75, 100, 'endless'];
+
+const SECTION_ORDER: ReadonlyArray<'Generalist' | 'Scientist' | 'Specialist' | 'Qualification'> = [
+  'Generalist',
+  'Scientist',
+  'Specialist',
+  'Qualification',
+];
+
+const CERT_CARRYOVER_PAIRS: Record<string, string> = {
+  BB: 'SBB',
+  SBB: 'BB',
+  C: 'SC',
+  SC: 'C',
+  H: 'SH',
+  SH: 'H',
+  M: 'SM',
+  SM: 'M',
+  MB: 'SMB',
+  SMB: 'MB',
+};
+
+const DISCIPLINE_FULL_NAMES: Record<string, string> = {
+  BB: 'Blood Bank',
+  CH: 'Chemistry',
+  HE: 'Hematology',
+  MI: 'Microbiology',
+  IM: 'Immunology',
+  LO: 'Laboratory Operations',
+  BF: 'Body Fluids',
+  UA: 'Urinalysis',
+  MB: 'Molecular Biology',
+  CG: 'Cytogenetics',
+  CYM: 'Cytometry',
+  QLS: 'Laboratory Safety',
+};
+
+function resolveTopicDisplayName(
+  weight: AdaptiveDisciplineWeight,
+  manifest: ManifestData | null,
+): string {
+  if (weight.label && weight.label.trim().length > 0) {
+    return weight.label;
+  }
+  const fromManifest = manifest?.disciplines?.[weight.disciplineCode]?.disciplineName;
+  if (fromManifest && fromManifest.trim().length > 0) {
+    return formatDisciplineName(fromManifest);
+  }
+  return DISCIPLINE_FULL_NAMES[weight.disciplineCode] ?? formatDisciplineName(weight.disciplineCode);
 }
 
 export function AssessmentsHubView({
+  manifest,
   prebuilts,
-  enrollments,
-  attempts,
-  benchmarks,
-  dueReviewCount,
-  missedCount,
-  bookmarkCount,
-  weakestTopicLabel,
-  onStartPrebuilt,
+  mastery,
+  sessionState,
+  onSessionStateChange,
+  isLaunching = false,
+  isSignedIn = false,
+  hideLoginBanner = false,
+  githubAuthBusy = false,
+  onOpenSignIn,
   onStartAdaptive,
-  onStartAssignment,
-  onQuickStartMode,
-  onOpenBuildTab,
-  onOpenEducatorsTab,
+  onLaunchCustomBuild,
+  exitedCustomBuild,
+  onEditExistingCustomBuild,
+  onStartNewCustomBuild,
 }: AssessmentsHubViewProps): React.ReactElement {
-  const [search, setSearch] = useState('');
-  const [kindFilter, setKindFilter] = useState<'all' | 'static' | 'adaptive'>('all');
+  const [internalSession, setInternalSession] = useState<AssessmentsSessionState>(
+    createInitialAssessmentsSessionState,
+  );
+  const session = sessionState ?? internalSession;
+  const setSession = onSessionStateChange ?? setInternalSession;
 
-  const assignmentRows = useMemo(() => {
-    const out: Array<{ courseTitle: string; educatorLogin: string; assignment: RemoteAssignment; usedAttempts: number; bestScore: number | null }> = [];
-    for (const enr of enrollments) {
-      for (const asg of enr.assignments) {
-        const matching = attempts.filter(
-          (a) => a.assignmentId === asg.id && a.status === 'completed',
-        );
-        const bestScore =
-          matching.length > 0
-            ? Math.max(...matching.map((m) => m.scorePct ?? 0))
-            : null;
-        out.push({
-          courseTitle: enr.courseTitle,
-          educatorLogin: enr.educatorLogin,
-          assignment: asg,
-          usedAttempts: matching.length,
-          bestScore,
-        });
+  const { subView } = session;
+  const {
+    selectedCertId,
+    activeCertSection,
+    lastSelectedBySection,
+    excludedByCert,
+    selectedQuestionCount,
+    selectedDeliveryMode,
+  } = session.prebuilts;
+
+  const updatePrebuilts = useCallback(
+    (updater: (prev: PrebuiltsSessionState) => PrebuiltsSessionState) => {
+      setSession((prev) => ({ ...prev, prebuilts: updater(prev.prebuilts) }));
+    },
+    [setSession],
+  );
+
+  const setCustomBuildState = useCallback<React.Dispatch<React.SetStateAction<CustomBuildSessionState>>>(
+    (action) => {
+      setSession((prev) => ({
+        ...prev,
+        customBuild: typeof action === 'function' ? action(prev.customBuild) : action,
+      }));
+    },
+    [setSession],
+  );
+
+  const setSubView = useCallback(
+    (next: AssessmentsSubView) => {
+      setSession((prev) => (prev.subView === next ? prev : { ...prev, subView: next }));
+    },
+    [setSession],
+  );
+
+  const adaptiveCerts = useMemo(
+    () => prebuilts.filter((p) => isAdaptivePrebuilt(p) && p.adaptiveConfig),
+    [prebuilts],
+  );
+
+  const groupedCerts = useMemo(() => {
+    const map = new Map<string, PreBuiltQuizSummary[]>();
+    for (const section of SECTION_ORDER) {
+      map.set(section, []);
+    }
+    for (const cert of adaptiveCerts) {
+      const sec = cert.section ?? 'Scientist';
+      const bucket = map.get(sec);
+      if (bucket) {
+        bucket.push(cert);
+      } else {
+        map.set(sec, [cert]);
       }
     }
-    return out;
-  }, [enrollments, attempts]);
+    return SECTION_ORDER.map((section) => ({
+      section,
+      items: map.get(section) ?? [],
+    })).filter((g) => g.items.length > 0);
+  }, [adaptiveCerts]);
 
-  const filteredPrebuilts = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return prebuilts.filter((p) => {
-      const isAdaptive = p.kind === 'adaptive';
-      if (kindFilter === 'adaptive' && !isAdaptive) return false;
-      if (kindFilter === 'static' && isAdaptive) return false;
-      if (!q) return true;
-      return (
-        p.title.toLowerCase().includes(q) ||
-        p.description.toLowerCase().includes(q) ||
-        p.tags.some((t) => t.toLowerCase().includes(q))
-      );
+  const defaultCertId = useMemo(() => {
+    if (adaptiveCerts.some((c) => c.id === ASCP_MLS_ADAPTIVE_ID)) {
+      return ASCP_MLS_ADAPTIVE_ID;
+    }
+    return adaptiveCerts[0]?.id ?? '';
+  }, [adaptiveCerts]);
+
+  useEffect(() => {
+    if (
+      defaultCertId &&
+      (!selectedCertId || !adaptiveCerts.some((c) => c.id === selectedCertId))
+    ) {
+      const defaultCert = adaptiveCerts.find((c) => c.id === defaultCertId);
+      const sec = defaultCert?.section ?? groupedCerts[0]?.section ?? 'Generalist';
+      const defaultCount: QuestionCountChoice =
+        defaultCert?.adaptiveConfig?.guidelineCode === 'QLS' ? 50 : 100;
+      updatePrebuilts((prev) => ({
+        ...prev,
+        selectedCertId: defaultCertId,
+        activeCertSection: sec,
+        lastSelectedBySection: prev.lastSelectedBySection[sec]
+          ? prev.lastSelectedBySection
+          : { ...prev.lastSelectedBySection, [sec]: defaultCertId },
+        selectedQuestionCount: prev.selectedCertId ? prev.selectedQuestionCount : defaultCount,
+      }));
+    }
+  }, [adaptiveCerts, defaultCertId, groupedCerts, selectedCertId, updatePrebuilts]);
+
+  useEffect(() => {
+    if (
+      groupedCerts.length > 0 &&
+      !groupedCerts.some((g) => g.section === activeCertSection)
+    ) {
+      updatePrebuilts((prev) => ({ ...prev, activeCertSection: groupedCerts[0].section }));
+    }
+  }, [groupedCerts, activeCertSection, updatePrebuilts]);
+
+  const activeSectionGroup = useMemo(
+    () =>
+      groupedCerts.find((g) => g.section === activeCertSection) ??
+      groupedCerts[0] ??
+      null,
+    [groupedCerts, activeCertSection],
+  );
+
+  const selectedCert = useMemo(
+    () => adaptiveCerts.find((c) => c.id === selectedCertId) ?? adaptiveCerts[0] ?? null,
+    [adaptiveCerts, selectedCertId],
+  );
+
+  const handleSelectCert = (cert: PreBuiltQuizSummary) => {
+    const isSwitching = cert.id !== selectedCertId;
+    const sec = cert.section ?? activeSectionGroup?.section;
+    const nextCount: QuestionCountChoice | null = isSwitching
+      ? cert.adaptiveConfig?.guidelineCode === 'QLS'
+        ? 50
+        : 100
+      : null;
+    updatePrebuilts((prev) => ({
+      ...prev,
+      selectedCertId: cert.id,
+      lastSelectedBySection: sec
+        ? { ...prev.lastSelectedBySection, [sec]: cert.id }
+        : prev.lastSelectedBySection,
+      selectedQuestionCount: nextCount ?? prev.selectedQuestionCount,
+    }));
+  };
+
+  const handleSelectCertSection = (section: string) => {
+    const group = groupedCerts.find((g) => g.section === section);
+    if (!group || group.items.length === 0 || group.items.some((c) => c.id === selectedCertId)) {
+      updatePrebuilts((prev) => ({ ...prev, activeCertSection: section }));
+      return;
+    }
+
+    const currentCode = selectedCert?.adaptiveConfig?.guidelineCode;
+    const carryCode = currentCode ? CERT_CARRYOVER_PAIRS[currentCode] : undefined;
+    const carryMatch = carryCode
+      ? group.items.find((c) => c.adaptiveConfig?.guidelineCode === carryCode)
+      : undefined;
+    const rememberedId = lastSelectedBySection[section];
+    const rememberedMatch = rememberedId
+      ? group.items.find((c) => c.id === rememberedId)
+      : undefined;
+    const nextCert = carryMatch ?? rememberedMatch ?? group.items[0];
+    const nextCount: QuestionCountChoice =
+      nextCert.adaptiveConfig?.guidelineCode === 'QLS' ? 50 : 100;
+
+    updatePrebuilts((prev) => ({
+      ...prev,
+      activeCertSection: section,
+      selectedCertId: nextCert.id,
+      lastSelectedBySection: { ...prev.lastSelectedBySection, [section]: nextCert.id },
+      selectedQuestionCount: nextCert.id !== prev.selectedCertId ? nextCount : prev.selectedQuestionCount,
+    }));
+  };
+
+  const allWeightCodes = useMemo(
+    () => selectedCert?.adaptiveConfig?.disciplineWeights.map((w) => w.disciplineCode) ?? [],
+    [selectedCert],
+  );
+
+  const excludedForCert = useMemo(
+    () => new Set(selectedCert ? (excludedByCert[selectedCert.id] ?? []) : []),
+    [excludedByCert, selectedCert],
+  );
+
+  const selectedTopicSet = useMemo(
+    () => new Set(allWeightCodes.filter((code) => !excludedForCert.has(code))),
+    [allWeightCodes, excludedForCert],
+  );
+
+  const rebalancedWeightsMap = useMemo(() => {
+    const weights = selectedCert?.adaptiveConfig?.disciplineWeights ?? [];
+    const rebalanced = rebalanceTopicWeights(weights, selectedTopicSet);
+    return new Map(rebalanced.map((w) => [w.disciplineCode, w.targetPct]));
+  }, [selectedCert, selectedTopicSet]);
+
+  const totalActiveWeight = useMemo(() => {
+    let sum = 0;
+    for (const code of selectedTopicSet) {
+      sum += rebalancedWeightsMap.get(code) ?? 0;
+    }
+    return sum;
+  }, [selectedTopicSet, rebalancedWeightsMap]);
+
+  const activeBankTotal = useMemo(() => {
+    if (!selectedCert) return 0;
+    let sum = 0;
+    for (const code of selectedTopicSet) {
+      sum += selectedCert.disciplineCounts[code] ?? 0;
+    }
+    return sum;
+  }, [selectedCert, selectedTopicSet]);
+
+  const handleToggleTopic = (code: string) => {
+    if (!selectedCert) return;
+    const certId = selectedCert.id;
+    updatePrebuilts((prev) => {
+      const currentExcluded = new Set(prev.excludedByCert[certId] ?? []);
+      if (currentExcluded.has(code)) {
+        currentExcluded.delete(code);
+      } else {
+        const remaining = allWeightCodes.filter(
+          (c) => c !== code && !currentExcluded.has(c),
+        ).length;
+        // Prevent deselecting the last remaining active topic
+        if (remaining === 0) return prev;
+        currentExcluded.add(code);
+      }
+      return {
+        ...prev,
+        excludedByCert: {
+          ...prev.excludedByCert,
+          [certId]: Array.from(currentExcluded),
+        },
+      };
     });
-  }, [prebuilts, search, kindFilter]);
+  };
+
+  const showPrebuilts = subView === 'prebuilts' && Boolean(selectedCert && selectedCert.adaptiveConfig);
+
+  const subViewSlider = useSlidingIndicator(subView);
+  const categorySlider = useSlidingIndicator(
+    showPrebuilts ? (activeSectionGroup?.section ?? null) : null,
+    [groupedCerts.length],
+  );
+  const questionCountSlider = useSlidingIndicator(
+    showPrebuilts ? selectedQuestionCount : null,
+  );
+  const deliveryModeSlider = useSlidingIndicator(
+    showPrebuilts ? selectedDeliveryMode : null,
+  );
+
+  const isEndless = selectedQuestionCount === 'endless';
+  const estimatedExamMinutes = isEndless ? 0 : Math.round(selectedQuestionCount * 1.5);
+
+  const handleBeginPrebuilt = () => {
+    if (!selectedCert) return;
+    const customized = buildCustomizedAdaptivePrebuilt(selectedCert, selectedTopicSet);
+    onStartAdaptive(customized, {
+      questionCount: isEndless ? 100 : selectedQuestionCount,
+      mode: selectedDeliveryMode,
+      endless: isEndless,
+    });
+  };
 
   return (
-    <div className="space-y-8">
-      {/* Quick-Start Smart Study Strip */}
-      <section className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h1 className="text-xl font-bold tracking-tight text-[var(--text-primary)] sm:text-2xl">
-              Assessment Hub
-            </h1>
-            <p className="text-sm text-[var(--text-secondary)]">
-              Complete assigned quizzes, curated pre-built assessments, or build targeted study sets.
-            </p>
-          </div>
-          <Button onClick={onOpenBuildTab} className="gap-1.5">
-            <Sparkles className="h-4 w-4" />
-            Build Custom Assessment
-          </Button>
-        </div>
-
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+    <div className="mx-auto flex w-full max-w-3xl flex-col items-center">
+      {/* Pinned top segmented pill switcher: Pre-Builts | Custom Build */}
+      <div className="sticky top-[61px] z-20 flex w-full justify-center py-2.5">
+        <div
+          ref={subViewSlider.containerRef}
+          role="tablist"
+          aria-label="Assessment Builder Mode"
+          className="relative inline-flex items-center gap-1 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface-blur)] p-1 shadow-xs backdrop-blur-md"
+        >
+          <SlidingPillIndicator
+            style={subViewSlider.indicatorStyle}
+            animated={subViewSlider.isAnimated}
+            className="rounded-xl bg-[var(--cream-icon-surface)] shadow-xs"
+          />
           <button
+            ref={subViewSlider.setItemRef('prebuilts')}
             type="button"
-            onClick={() => onQuickStartMode('spaced_repetition')}
-            className="flex items-start gap-3 rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-4 text-left transition-all hover:border-indigo-400 hover:shadow-sm"
+            role="tab"
+            aria-selected={subView === 'prebuilts'}
+            onClick={() => setSubView('prebuilts')}
+            className={cn(
+              'relative z-10 rounded-xl px-4 py-1.5 text-sm font-medium transition-colors cursor-pointer',
+              subView === 'prebuilts'
+                ? cn(
+                    'text-[var(--cream-text)]',
+                    !subViewSlider.hasIndicator && 'bg-[var(--cream-icon-surface)] shadow-xs',
+                  )
+                : 'text-[var(--text-secondary)] hover:bg-[var(--cream-surface-soft)] hover:text-[var(--text-primary)]',
+            )}
           >
-            <div className="rounded-lg bg-indigo-50 p-2 text-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-300">
-              <RefreshCw className="h-4 w-4" />
-            </div>
-            <div>
-              <div className="text-xs font-medium text-[var(--text-secondary)]">Spaced Repetition</div>
-              <div className="mt-0.5 text-lg font-bold text-[var(--text-primary)]">
-                {dueReviewCount} due
-              </div>
-              <div className="text-[11px] text-[var(--text-secondary)]">
-                Questions ready to review
-              </div>
-            </div>
+            Pre-Builts
           </button>
-
           <button
+            ref={subViewSlider.setItemRef('custom')}
             type="button"
-            onClick={() => onQuickStartMode('missed')}
-            className="flex items-start gap-3 rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-4 text-left transition-all hover:border-rose-400 hover:shadow-sm"
+            role="tab"
+            aria-selected={subView === 'custom'}
+            onClick={() => setSubView('custom')}
+            className={cn(
+              'relative z-10 rounded-xl px-4 py-1.5 text-sm font-medium transition-colors cursor-pointer',
+              subView === 'custom'
+                ? cn(
+                    'text-[var(--cream-text)]',
+                    !subViewSlider.hasIndicator && 'bg-[var(--cream-icon-surface)] shadow-xs',
+                  )
+                : 'text-[var(--text-secondary)] hover:bg-[var(--cream-surface-soft)] hover:text-[var(--text-primary)]',
+            )}
           >
-            <div className="rounded-lg bg-rose-50 p-2 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300">
-              <AlertCircle className="h-4 w-4" />
-            </div>
-            <div>
-              <div className="text-xs font-medium text-[var(--text-secondary)]">Retry Missed</div>
-              <div className="mt-0.5 text-lg font-bold text-[var(--text-primary)]">
-                {missedCount} items
-              </div>
-              <div className="text-[11px] text-[var(--text-secondary)]">
-                Target previous misses
-              </div>
-            </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onQuickStartMode('weakest')}
-            className="flex items-start gap-3 rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-4 text-left transition-all hover:border-amber-400 hover:shadow-sm"
-          >
-            <div className="rounded-lg bg-amber-50 p-2 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300">
-              <Target className="h-4 w-4" />
-            </div>
-            <div>
-              <div className="text-xs font-medium text-[var(--text-secondary)]">Weakest Areas</div>
-              <div className="mt-0.5 truncate text-sm font-bold text-[var(--text-primary)]">
-                {weakestTopicLabel ?? 'Auto-detect'}
-              </div>
-              <div className="text-[11px] text-[var(--text-secondary)]">
-                Smart remediation drill
-              </div>
-            </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onQuickStartMode('bookmarks')}
-            className="flex items-start gap-3 rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-4 text-left transition-all hover:border-emerald-400 hover:shadow-sm"
-          >
-            <div className="rounded-lg bg-emerald-50 p-2 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
-              <Bookmark className="h-4 w-4" />
-            </div>
-            <div>
-              <div className="text-xs font-medium text-[var(--text-secondary)]">Bookmarked Deck</div>
-              <div className="mt-0.5 text-lg font-bold text-[var(--text-primary)]">
-                {bookmarkCount} saved
-              </div>
-              <div className="text-[11px] text-[var(--text-secondary)]">
-                Practice flagged favorites
-              </div>
-            </div>
+            Custom Build
           </button>
         </div>
-      </section>
+      </div>
 
-      {/* Educator-Assigned Assessments */}
-      <section className="space-y-3">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <GraduationCap className="h-5 w-5 text-indigo-600 dark:text-indigo-400" />
-            <h2 className="text-lg font-semibold text-[var(--text-primary)]">
-              Assigned by Educator
-            </h2>
-          </div>
-          <Button variant="ghost" size="sm" onClick={onOpenEducatorsTab}>
-            Manage Courses
-          </Button>
-        </div>
-
-        {assignmentRows.length === 0 ? (
-          <Card className="p-5 text-sm text-[var(--text-secondary)]">
-            No educator assignments yet. Link your account to an educator&apos;s course using an invite
-            code in <button type="button" onClick={onOpenEducatorsTab} className="font-medium text-indigo-600 underline dark:text-indigo-400">My Educators</button>.
-          </Card>
-        ) : (
-          <div className="grid gap-4 md:grid-cols-2">
-            {assignmentRows.map(({ courseTitle, assignment, usedAttempts, bestScore }) => {
-              const limitReached =
-                assignment.maxAttempts !== null && usedAttempts >= assignment.maxAttempts;
-              return (
-                <Card key={assignment.id} className="flex flex-col justify-between gap-4 p-5">
-                  <div className="space-y-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Badge variant="outline">{courseTitle}</Badge>
-                      <Badge>{assignment.mode === 'exam' ? 'Exam Mode' : 'Tutor Mode'}</Badge>
-                      <Badge variant="accent" className="text-[10px]">
-                        Auto-shared on submit
-                      </Badge>
-                    </div>
-                    <h3 className="text-base font-semibold text-[var(--text-primary)]">
-                      {assignment.title}
-                    </h3>
-                    {assignment.description && (
-                      <p className="text-xs text-[var(--text-secondary)]">{assignment.description}</p>
-                    )}
-                    <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--text-secondary)]">
-                      <span className="inline-flex items-center gap-1">
-                        <CheckCircle2 className="h-3.5 w-3.5" />
-                        {usedAttempts}
-                        {assignment.maxAttempts ? ` / ${assignment.maxAttempts}` : ''} attempts
-                      </span>
-                      {assignment.timeLimitSeconds && (
-                        <span className="inline-flex items-center gap-1">
-                          <Clock className="h-3.5 w-3.5" />
-                          {Math.round(assignment.timeLimitSeconds / 60)} min
-                        </span>
-                      )}
-                      {assignment.dueAt && (
-                        <span className="inline-flex items-center gap-1">
-                          <CalendarClock className="h-3.5 w-3.5" />
-                          Due {new Date(assignment.dueAt).toLocaleDateString()}
-                        </span>
-                      )}
-                      {bestScore !== null && (
-                        <span className="font-semibold text-emerald-600 dark:text-emerald-400">
-                          Best: {bestScore.toFixed(0)}%
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                  <div className="flex justify-end">
-                    <Button
-                      size="sm"
-                      disabled={limitReached}
-                      onClick={() => onStartAssignment(assignment, courseTitle)}
-                      className="gap-1.5"
-                    >
-                      <Play className="h-3.5 w-3.5" />
-                      {limitReached ? 'Attempts Complete' : usedAttempts > 0 ? 'Reattempt' : 'Start Assignment'}
-                    </Button>
-                  </div>
-                </Card>
-              );
-            })}
-          </div>
-        )}
-      </section>
-
-      {/* Pre-Built Assessments & Adaptive Exams */}
-      <section className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className="text-lg font-semibold text-[var(--text-primary)]">
-            Pre-Built Assessments &amp; Adaptive Exams
-          </h2>
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative">
-              <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-[var(--text-secondary)]" />
-              <Input
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search assessments..."
-                className="h-8 w-52 pl-8 text-xs"
-              />
-            </div>
-            <div className="flex rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] p-0.5 text-xs">
-              {(['all', 'static', 'adaptive'] as const).map((k) => (
-                <button
-                  key={k}
-                  type="button"
-                  onClick={() => setKindFilter(k)}
-                  className={
-                    kindFilter === k
-                      ? 'rounded-md bg-indigo-600 px-2.5 py-1 font-medium text-white'
-                      : 'rounded-md px-2.5 py-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                  }
-                >
-                  {k === 'all' ? 'All' : k === 'static' ? 'Fixed' : 'Adaptive'}
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-
-        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {filteredPrebuilts.map((quiz) => {
-            const isAdaptive = quiz.kind === 'adaptive';
-            const userAttempts = attempts.filter(
-              (a) => a.sourceId === quiz.id && a.status === 'completed',
-            );
-            const bestPct =
-              userAttempts.length > 0
-                ? Math.max(...userAttempts.map((a) => a.scorePct ?? 0))
-                : null;
-            const peer = isAdaptive
-              ? benchmarks?.adaptives?.[quiz.id]
-              : benchmarks?.prebuilts?.[quiz.id];
-
-            return (
-              <Card key={quiz.id} className="flex flex-col justify-between gap-4 p-5">
-                <div className="space-y-2">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <Badge variant={isAdaptive ? 'default' : 'outline'}>
-                      {isAdaptive ? 'Adaptive Exam' : 'Pre-Built'}
-                    </Badge>
-                    <Badge variant="accent">
-                      {isAdaptive
-                        ? `${quiz.adaptiveConfig?.poolQuestionCount ?? quiz.questionCount} pool`
-                        : `${quiz.questionCount} Qs`}
-                    </Badge>
-                    <span className="text-[11px] text-[var(--text-secondary)]">
-                      ~{quiz.estimatedMinutes} min
-                    </span>
-                  </div>
-                  <h3 className="text-base font-semibold text-[var(--text-primary)]">
-                    {quiz.title}
-                  </h3>
-                  <p className="line-clamp-2 text-xs text-[var(--text-secondary)]">
-                    {quiz.description}
-                  </p>
-                  <div className="flex flex-wrap items-center gap-3 pt-1 text-[11px] text-[var(--text-secondary)]">
-                    {bestPct !== null && (
-                      <span className="font-semibold text-emerald-600 dark:text-emerald-400">
-                        Your best: {bestPct.toFixed(0)}%
-                      </span>
-                    )}
-                    {peer && (
-                      <span>
-                        Peer avg: {peer.meanPct.toFixed(0)}% (n={peer.attemptCount})
-                      </span>
-                    )}
-                  </div>
+      {/* Constant-height centered config card */}
+      <div className="relative mt-1 flex h-[min(680px,calc(100vh-16rem))] min-h-[520px] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] shadow-sm">
+        <div
+          className={cn(
+            'flex h-full w-[200%] transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]',
+            subView === 'custom' ? '-translate-x-1/2' : 'translate-x-0',
+          )}
+        >
+          <div
+            data-testid="prebuilts-panel"
+            aria-hidden={subView !== 'prebuilts'}
+            className={cn(
+              'h-full w-1/2 shrink-0 px-6 py-4 sm:px-8',
+              subView !== 'prebuilts' && 'pointer-events-none',
+            )}
+          >
+            {selectedCert && selectedCert.adaptiveConfig ? (
+            <div className="flex h-full flex-col justify-between gap-2.5">
+              {/* Top section: Selected cert heading + category tabs + cert pills */}
+              <div className="shrink-0 space-y-3">
+                <div className="space-y-2.5 text-center">
+                  <h2
+                    title={selectedCert.title}
+                    className="truncate text-xl font-bold tracking-tight text-[var(--text-primary)] sm:text-2xl"
+                  >
+                    {selectedCert.title}
+                  </h2>
+                  <hr className="border-[var(--border-color)]" />
                 </div>
 
-                <div className="flex items-center justify-end gap-2">
-                  {isAdaptive ? (
-                    <Button size="sm" onClick={() => onStartAdaptive(quiz)} className="gap-1.5">
-                      <Play className="h-3.5 w-3.5" />
-                      Launch Adaptive
-                    </Button>
-                  ) : (
-                    <>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => onStartPrebuilt(quiz, 'tutor')}
-                      >
-                        Tutor
-                      </Button>
-                      <Button
-                        size="sm"
-                        onClick={() => onStartPrebuilt(quiz, 'exam')}
-                        className="gap-1.5"
-                      >
-                        <Play className="h-3.5 w-3.5" />
-                        Exam
-                      </Button>
-                    </>
+                <div className="space-y-2.5">
+                  <div className="flex justify-center">
+                    <div
+                      ref={categorySlider.containerRef}
+                      role="tablist"
+                      aria-label="Certification Category"
+                      className="relative inline-flex flex-wrap items-center justify-center gap-1 rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)] p-1"
+                    >
+                      <SlidingPillIndicator
+                        style={categorySlider.indicatorStyle}
+                        animated={categorySlider.isAnimated}
+                        className="rounded-lg bg-[var(--cream-icon-surface)] shadow-xs ring-1 ring-[var(--cream-border)]"
+                      />
+                      {groupedCerts.map(({ section }) => {
+                        const isActive = activeSectionGroup?.section === section;
+                        return (
+                          <button
+                            key={section}
+                            ref={categorySlider.setItemRef(section)}
+                            type="button"
+                            role="tab"
+                            aria-selected={isActive}
+                            onClick={() => handleSelectCertSection(section)}
+                            className={cn(
+                              'relative z-10 rounded-lg px-3 py-1 text-xs font-semibold transition-colors cursor-pointer sm:text-sm',
+                              isActive
+                                ? cn(
+                                    'text-[var(--cream-text)]',
+                                    !categorySlider.hasIndicator &&
+                                      'bg-[var(--cream-icon-surface)] shadow-xs ring-1 ring-[var(--cream-border)]',
+                                  )
+                                : 'text-[var(--text-secondary)] hover:bg-[var(--cream-surface-soft)] hover:text-[var(--text-primary)]',
+                            )}
+                          >
+                            {section}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {activeSectionGroup && (
+                    <div
+                      role="tabpanel"
+                      aria-label={`${activeSectionGroup.section} Certifications`}
+                      className="flex flex-wrap items-center justify-center gap-2"
+                    >
+                      {activeSectionGroup.items.map((cert) => {
+                        const code = cert.adaptiveConfig?.guidelineCode ?? cert.id;
+                        const active = cert.id === selectedCert.id;
+                        return (
+                          <button
+                            key={cert.id}
+                            type="button"
+                            title={cert.title}
+                            aria-pressed={active}
+                            onClick={() => handleSelectCert(cert)}
+                            className={cn(
+                              'min-w-[4.5rem] rounded-xl border px-3 py-1.5 text-sm transition-colors cursor-pointer',
+                              active
+                                ? 'border-[var(--cream-border)] bg-[var(--cream-icon-surface)] font-semibold text-[var(--cream-text)] shadow-xs'
+                                : 'border-[var(--border-color)] bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] hover:bg-[var(--cream-surface-soft)]',
+                            )}
+                          >
+                            {code}
+                          </button>
+                        );
+                      })}
+                    </div>
                   )}
                 </div>
-              </Card>
-            );
-          })}
+              </div>
+
+              {/* Middle section: Compact Topics table */}
+              <div className="flex min-h-0 flex-1 flex-col">
+                <div className="min-h-0 flex-1 overflow-y-auto">
+                  <table className="w-full table-fixed border-collapse text-sm">
+                    <thead>
+                      <tr className="border-b border-[var(--border-color)] text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                        <th scope="col" className="w-16 pb-1.5 pr-2 text-left font-semibold">
+                          Include
+                        </th>
+                        <th scope="col" className="pb-1.5 px-2 text-left font-semibold">
+                          Topic
+                        </th>
+                        <th scope="col" className="w-20 pb-1.5 px-2 text-right font-semibold">
+                          Weight
+                        </th>
+                        <th scope="col" className="w-24 pb-1.5 pl-2 text-right font-semibold">
+                          Bank Size
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody key={selectedCert.id} className="divide-y divide-[var(--border-color)]/60">
+                      {selectedCert.adaptiveConfig.disciplineWeights.map((w) => {
+                        const isSelected = selectedTopicSet.has(w.disciplineCode);
+                        const pct = isSelected
+                          ? (rebalancedWeightsMap.get(w.disciplineCode) ?? w.targetPct)
+                          : 0;
+                        const bankSize = selectedCert.disciplineCounts[w.disciplineCode] ?? 0;
+                        const label = resolveTopicDisplayName(w, manifest);
+                        const isLastSelected = isSelected && selectedTopicSet.size <= 1;
+
+                        return (
+                          <tr
+                            key={w.disciplineCode}
+                            onClick={() => {
+                              if (!isLastSelected) {
+                                handleToggleTopic(w.disciplineCode);
+                              }
+                            }}
+                            className={cn(
+                              'select-none transition-[opacity,background-color]',
+                              isLastSelected
+                                ? 'cursor-not-allowed'
+                                : 'cursor-pointer hover:bg-[var(--cream-surface-soft)]',
+                              !isSelected && 'opacity-55',
+                            )}
+                          >
+                            <td className="py-1 pr-2 text-left">
+                              <button
+                                type="button"
+                                role="switch"
+                                aria-checked={isSelected}
+                                aria-label={`Include ${label}`}
+                                disabled={isLastSelected}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleToggleTopic(w.disciplineCode);
+                                }}
+                                className={cn(
+                                  'relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600',
+                                  isSelected
+                                    ? 'border-[var(--cream-border)] bg-[var(--cream-icon-surface)]'
+                                    : 'border-[var(--border-color)] bg-[var(--bg-primary)]',
+                                  isLastSelected ? 'cursor-not-allowed opacity-70' : 'cursor-pointer',
+                                )}
+                              >
+                                <span
+                                  aria-hidden="true"
+                                  className={cn(
+                                    'pointer-events-none inline-block h-3.5 w-3.5 rounded-full shadow-xs transition-transform',
+                                    isSelected
+                                      ? 'translate-x-[1.125rem] bg-[var(--cream-text)]'
+                                      : 'translate-x-0.5 bg-[var(--text-secondary)]/60',
+                                  )}
+                                />
+                              </button>
+                            </td>
+                            <td
+                              title={label}
+                              className="truncate py-1 px-2 font-medium text-[var(--text-primary)]"
+                            >
+                              {label}
+                            </td>
+                            <td className="py-1 px-2 text-right font-mono text-xs font-semibold tabular-nums text-[var(--text-primary)]">
+                              {isSelected ? `${pct} %` : '0 %'}
+                            </td>
+                            <td className="py-1 pl-2 text-right font-mono text-xs tabular-nums text-[var(--text-secondary)]">
+                              {bankSize.toLocaleString()}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                    <tfoot>
+                      <tr className="border-t border-[var(--border-color)] text-xs font-semibold text-[var(--text-primary)]">
+                        <td className="py-2 pr-2 text-left text-[11px] uppercase tracking-wider text-[var(--text-secondary)]">
+                          Total
+                        </td>
+                        <td className="py-2 px-2 text-left text-[var(--text-secondary)] font-medium">
+                          {selectedTopicSet.size} of {allWeightCodes.length} topics
+                        </td>
+                        <td className="py-2 px-2 text-right font-mono tabular-nums">
+                          {totalActiveWeight} %
+                        </td>
+                        <td className="py-2 pl-2 text-right font-mono tabular-nums">
+                          {activeBankTotal.toLocaleString()}
+                        </td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
+              </div>
+
+              {/* Inline Question Count & Delivery Mode row + Pinned bottom Begin footer */}
+              <div className="shrink-0 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 border-t border-[var(--border-color)] pt-2.5 sm:justify-between">
+                  <div className="flex items-center justify-center gap-2">
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                      Questions
+                    </span>
+                    <div
+                      ref={questionCountSlider.containerRef}
+                      role="radiogroup"
+                      aria-label="Question Count"
+                      className="relative inline-flex flex-wrap items-center justify-center gap-1 rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)] p-1"
+                    >
+                      <SlidingPillIndicator
+                        style={questionCountSlider.indicatorStyle}
+                        animated={questionCountSlider.isAnimated}
+                        className="rounded-lg bg-[var(--cream-icon-surface)] shadow-xs ring-1 ring-[var(--cream-border)]"
+                      />
+                      {QUESTION_COUNT_OPTIONS.map((count) => {
+                        const active = selectedQuestionCount === count;
+                        const endlessOption = count === 'endless';
+                        return (
+                          <button
+                            key={count}
+                            ref={questionCountSlider.setItemRef(count)}
+                            type="button"
+                            role="radio"
+                            aria-checked={active}
+                            aria-label={endlessOption ? 'Endless' : undefined}
+                            title={endlessOption ? 'Endless questions' : undefined}
+                            onClick={() =>
+                              updatePrebuilts((prev) => ({
+                                ...prev,
+                                selectedQuestionCount: count,
+                              }))
+                            }
+                            className={cn(
+                              'relative z-10 inline-flex items-center justify-center whitespace-nowrap rounded-lg px-3 py-1 font-mono text-xs font-semibold tabular-nums transition-colors cursor-pointer sm:text-sm',
+                              active
+                                ? cn(
+                                    'text-[var(--cream-text)]',
+                                    !questionCountSlider.hasIndicator &&
+                                      'bg-[var(--cream-icon-surface)] shadow-xs ring-1 ring-[var(--cream-border)]',
+                                  )
+                                : 'text-[var(--text-secondary)] hover:bg-[var(--cream-surface-soft)] hover:text-[var(--text-primary)]',
+                            )}
+                          >
+                            {endlessOption ? (
+                              <InfinityIcon className="h-4 w-4" aria-hidden="true" />
+                            ) : (
+                              count
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-center gap-2">
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                      Mode
+                    </span>
+                    <div
+                      ref={deliveryModeSlider.containerRef}
+                      role="radiogroup"
+                      aria-label="Delivery Mode"
+                      className="relative inline-flex flex-wrap items-center justify-center gap-1 rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)] p-1"
+                    >
+                      <SlidingPillIndicator
+                        style={deliveryModeSlider.indicatorStyle}
+                        animated={deliveryModeSlider.isAnimated}
+                        className="rounded-lg bg-[var(--cream-icon-surface)] shadow-xs ring-1 ring-[var(--cream-border)]"
+                      />
+                      {(
+                        [
+                          { id: 'exam', label: 'Exam Sim' },
+                          { id: 'tutor', label: 'Review' },
+                        ] as const
+                      ).map(({ id, label }) => {
+                        const active = selectedDeliveryMode === id;
+                        return (
+                          <button
+                            key={id}
+                            ref={deliveryModeSlider.setItemRef(id)}
+                            type="button"
+                            role="radio"
+                            aria-checked={active}
+                            onClick={() =>
+                              updatePrebuilts((prev) => ({
+                                ...prev,
+                                selectedDeliveryMode: id,
+                              }))
+                            }
+                            className={cn(
+                              'relative z-10 whitespace-nowrap rounded-lg px-3 py-1 text-xs font-semibold transition-colors cursor-pointer sm:text-sm',
+                              active
+                                ? cn(
+                                    'text-[var(--cream-text)]',
+                                    !deliveryModeSlider.hasIndicator &&
+                                      'bg-[var(--cream-icon-surface)] shadow-xs ring-1 ring-[var(--cream-border)]',
+                                  )
+                                : 'text-[var(--text-secondary)] hover:bg-[var(--cream-surface-soft)] hover:text-[var(--text-primary)]',
+                            )}
+                          >
+                            {label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+
+                <p className="text-center text-xs text-[var(--text-secondary)]">
+                  {isEndless ? (
+                    selectedDeliveryMode === 'exam' ? (
+                      <>
+                        <strong className="font-semibold text-[var(--text-primary)]">Endless</strong>{' '}
+                        questions formally delivered in untimed{' '}
+                        <strong className="font-semibold text-[var(--text-primary)]">
+                          Exam Sim
+                        </strong>{' '}
+                        with no hints or immediate feedback.
+                      </>
+                    ) : (
+                      <>
+                        <strong className="font-semibold text-[var(--text-primary)]">Endless</strong>{' '}
+                        questions informally delivered in untimed{' '}
+                        <strong className="font-semibold text-[var(--text-primary)]">Review</strong>{' '}
+                        mode with hints and immediate rationales.
+                      </>
+                    )
+                  ) : selectedDeliveryMode === 'exam' ? (
+                    <>
+                      <strong className="font-semibold text-[var(--text-primary)]">
+                        {selectedQuestionCount}
+                      </strong>{' '}
+                      questions formally delivered in timed{' '}
+                      <strong className="font-semibold text-[var(--text-primary)]">
+                        Exam Sim ({estimatedExamMinutes} min)
+                      </strong>{' '}
+                      with no hints or immediate feedback.
+                    </>
+                  ) : (
+                    <>
+                      <strong className="font-semibold text-[var(--text-primary)]">
+                        {selectedQuestionCount}
+                      </strong>{' '}
+                      questions informally delivered in untimed{' '}
+                      <strong className="font-semibold text-[var(--text-primary)]">Review</strong>{' '}
+                      mode with hints and immediate rationales.
+                    </>
+                  )}
+                </p>
+
+                <hr className="border-[var(--border-color)]" />
+
+                <div className="flex justify-center">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={isLaunching}
+                    onClick={handleBeginPrebuilt}
+                    className="min-w-32 rounded-xl border-[var(--border-color)] bg-[var(--bg-surface)] px-8 py-2 text-sm font-semibold text-[var(--text-primary)] shadow-sm hover:bg-[var(--cream-surface-soft)]"
+                  >
+                    Begin
+                  </Button>
+                </div>
+              </div>
+            </div>
+            ) : (
+              <div className="flex h-full items-center justify-center text-sm text-[var(--text-secondary)]">
+                No certification exams are available yet.
+              </div>
+            )}
+          </div>
+          <div
+            data-testid="custom-build-panel"
+            aria-hidden={subView !== 'custom'}
+            className={cn(
+              'h-full w-1/2 shrink-0 px-6 py-4 sm:px-8',
+              subView !== 'custom' && 'pointer-events-none',
+            )}
+          >
+            <CustomBuildPanel
+              manifest={manifest}
+              mastery={mastery}
+              sessionState={session.customBuild}
+              onSessionStateChange={setCustomBuildState}
+              isLaunching={isLaunching}
+              onLaunchCustomBuild={onLaunchCustomBuild}
+              exitedCustomBuild={exitedCustomBuild}
+              onEditExistingCustomBuild={onEditExistingCustomBuild}
+              onStartNewCustomBuild={onStartNewCustomBuild}
+            />
+          </div>
         </div>
-      </section>
+      </div>
+
+      {!isSignedIn && !hideLoginBanner && (
+        <div className="mt-3 inline-flex flex-wrap items-center justify-center gap-2.5 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900 shadow-xs dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+          <span>Not signed in — sign in to sync progress and track trends in Stats.</span>
+          <LocalOnlyGitHubButton
+            onClick={onOpenSignIn}
+            githubAuthBusy={githubAuthBusy}
+          />
+        </div>
+      )}
     </div>
   );
 }

@@ -74,7 +74,7 @@ export function QuizSidebarExportPanel({
   const remixedOverrides = useMemo(() => {
     const out: Record<string, QuestionRecord> = {};
     for (const q of questions) {
-      if (q.id.startsWith('rmx_')) {
+      if (q.id.startsWith('remix_') || q.id.startsWith('rmx_')) {
         out[q.id] = q;
       }
     }
@@ -504,7 +504,10 @@ export function QuizSidebarExportPanel({
               type="button"
               variant="outline"
               size="sm"
-              disabled={!quiz || quiz.questionIds.length === 0}
+              disabled={
+                !quiz ||
+                (quiz.questionIds.length === 0 && !hasPoolBackedGroups(quiz.structure))
+              }
               onClick={() => setAssignModalOpen(true)}
               className="w-full justify-start gap-1.5 px-2.5 text-xs h-8 font-medium"
             >

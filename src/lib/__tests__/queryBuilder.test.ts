@@ -177,6 +177,46 @@ describe('queryBuilder', () => {
     expect(keywordSql).toContain('LIMIT 150');
   });
 
+  it('weights field match quality and interleaves tied disciplines in keywordSql', () => {
+    const { keywordSql } = buildSemanticCandidateQueries(
+      ['topics/BB_01.parquet', 'topics/HE_02.parquet'],
+      DEFAULT_FILTERS,
+      [],
+      ['agglutinin'],
+      150,
+    );
+
+    expect(keywordSql).not.toBeNull();
+    expect(keywordSql).toContain('AS kw_score');
+    expect(keywordSql).toContain("leaf_topic ILIKE '%agglutinin%'");
+    expect(keywordSql).toContain("ascp_path ILIKE '%agglutinin%'");
+    expect(keywordSql).toContain("question_text ILIKE '%agglutinin%'");
+    expect(keywordSql).toContain("objective ILIKE '%agglutinin%'");
+    expect(keywordSql).toContain("options_json ILIKE '%agglutinin%'");
+    expect(keywordSql).toContain('THEN 4 ELSE 0 END');
+    expect(keywordSql).toContain('THEN 3 ELSE 0 END');
+    expect(keywordSql).toContain('THEN 1 ELSE 0 END');
+    expect(keywordSql).toContain(
+      'PARTITION BY kw_hits, kw_score, discipline_code',
+    );
+    expect(keywordSql).toContain('AS disc_tier_rank');
+    expect(keywordSql).toContain(
+      'ORDER BY kw_hits DESC, kw_score DESC, disc_tier_rank ASC',
+    );
+  });
+
+  it('omits LIMIT in keywordSql by default so all lexical matches are returned', () => {
+    const { keywordSql } = buildSemanticCandidateQueries(
+      ['topics/BB_01.parquet', 'topics/HE_02.parquet'],
+      DEFAULT_FILTERS,
+      [],
+      ['agglutinin'],
+    );
+
+    expect(keywordSql).not.toBeNull();
+    expect(keywordSql).not.toContain('LIMIT');
+  });
+
   it('filters by scoped ascpPaths and builds ascp_path facet queries', () => {
     const shards = selectTargetShards(MOCK_MANIFEST, {
       disciplines: [],

@@ -7,6 +7,7 @@ import {
   Target,
   TrendingUp,
 } from 'lucide-react';
+import { LocalOnlyGitHubButton } from '@/components/LocalOnlyGitHubButton';
 import { Badge, Button, Card } from '@/components/ui/primitives';
 import type { LearnerAttemptRecord } from '@/lib/db';
 import type { GlobalBenchmarkSummary } from '@/lib/learnerApi';
@@ -24,6 +25,10 @@ export interface LearnerStatsViewProps {
   manifest: ManifestData | null;
   benchmarks: GlobalBenchmarkSummary | null;
   dailyGoalQuestions: number;
+  isSignedIn?: boolean;
+  hideLoginBanner?: boolean;
+  githubAuthBusy?: boolean;
+  onOpenSignIn?: () => void;
   onPracticeWeakTopic: (disciplineCode: string, topicCode: string) => void;
 }
 
@@ -32,6 +37,10 @@ export function LearnerStatsView({
   manifest,
   benchmarks,
   dailyGoalQuestions,
+  isSignedIn = false,
+  hideLoginBanner = false,
+  githubAuthBusy = false,
+  onOpenSignIn,
   onPracticeWeakTopic,
 }: LearnerStatsViewProps): React.ReactElement {
   const [visibility, setVisibility] = useState<StatsVisibilityFilter>('all');
@@ -369,6 +378,18 @@ export function LearnerStatsView({
           )}
         </Card>
       </div>
+
+      {!isSignedIn && !hideLoginBanner && (
+        <div className="flex justify-center print:hidden">
+          <div className="inline-flex flex-wrap items-center justify-center gap-2.5 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900 shadow-xs dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+            <span>Not signed in — sign in to sync progress and track trends in Stats.</span>
+            <LocalOnlyGitHubButton
+              onClick={onOpenSignIn}
+              githubAuthBusy={githubAuthBusy}
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

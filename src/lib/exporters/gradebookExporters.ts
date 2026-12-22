@@ -1,9 +1,10 @@
+import { sanitizeCsvFormula } from '@/lib/formattedText';
 import type { EducatorRosterLearner, EducatorSharedAttempt, RemoteAssignment } from '@/lib/learnerApi';
 
 export type GradeAggregation = 'best' | 'latest' | 'average';
 
 function csvEscape(value: string | number | null | undefined): string {
-  const str = value === null || value === undefined ? '' : String(value);
+  const str = sanitizeCsvFormula(value);
   if (/[",\n\r]/.test(str)) {
     return `"${str.replace(/"/g, '""')}"`;
   }
@@ -42,7 +43,7 @@ export function exportD2LGradebookCsv(
     'Username',
     'Last Name',
     'First Name',
-    ...assignments.map((a) => `${a.title} Points Grade`),
+    ...assignments.map((a) => `${a.title} Points Grade <Numeric MaxPoints:100>`),
     'End-of-Line Indicator',
   ];
 
@@ -80,7 +81,18 @@ export function exportCanvasGradebookCsv(
     'Student',
     'ID',
     'SIS User ID',
+    'SIS Login ID',
+    'Section',
     ...assignments.map((a) => `${a.title} (${a.id})`),
+  ];
+
+  const pointsPossibleRow = [
+    'Points Possible',
+    '',
+    '',
+    '',
+    '',
+    ...assignments.map(() => 100),
   ];
 
   const rows = roster.map((learner) => {
@@ -95,11 +107,17 @@ export function exportCanvasGradebookCsv(
       learner.courseDisplayName || learner.githubLogin,
       learner.studentIdentifier || '',
       learner.githubLogin,
+      learner.githubLogin,
+      '',
       ...cols,
     ]
       .map(csvEscape)
       .join(',');
   });
 
-  return [header.map(csvEscape).join(','), ...rows].join('\r\n');
+  return [
+    header.map(csvEscape).join(','),
+    pointsPossibleRow.map(csvEscape).join(','),
+    ...rows,
+  ].join('\r\n');
 }

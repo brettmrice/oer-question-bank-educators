@@ -581,13 +581,13 @@ describe('QuizReturnCard', () => {
     const [mlsScope] = buildAdaptiveStructureScopeItems(mlsPrebuilt, manifest, 100);
     expect(mlsScope.distributions.topics.map((t) => t.label)).toEqual([
       'BB',
+      'UA',
+      'BF',
       'CH',
       'HE',
-      'MI',
       'IM',
+      'MI',
       'LO',
-      'BF',
-      'UA',
     ]);
   });
 

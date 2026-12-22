@@ -1,3 +1,4 @@
+import { getMatchingLevel2Keys } from '@/lib/topicHierarchyMatch';
 import type { ManifestData, QuestionRecord, ShardManifest } from '@/types/question';
 
 export interface LoadedVectorShard {
@@ -199,9 +200,11 @@ function getPreparedShardMeta(manifest: ManifestData): PreparedShardMeta[] {
   if (cached) return cached;
   const prepared: PreparedShardMeta[] = manifest.shards.map((shard) => {
     const discTree = manifest.disciplines[shard.disciplineCode]?.level2Topics ?? {};
-    const subtopicEntries = discTree[shard.topicName] ?? {};
-    const hierarchyBlob = Object.entries(subtopicEntries)
-      .flatMap(([sub, leaves]) => [sub, ...leaves])
+    const matchedKeys = getMatchingLevel2Keys(manifest, shard);
+    const hierarchyBlob = matchedKeys
+      .flatMap((key) =>
+        Object.entries(discTree[key] ?? {}).flatMap(([sub, leaves]) => [key, sub, ...leaves]),
+      )
       .join(' ')
       .toLowerCase();
     return {
@@ -321,6 +324,8 @@ export function computeHybridRrfRanking(
 
   // Build Okapi BM25 scores over candidate documents
   const docs = candidates.map((q) => {
+    const stemAndTopicText = [q.questionText, q.leafTopic, q.ascpPath].join(' ').toLowerCase();
+    const objectiveText = q.objective.toLowerCase();
     const fullText = [
       q.questionText,
       q.objective,
@@ -335,7 +340,7 @@ export function computeHybridRrfRanking(
     for (const tok of tokens) {
       tf.set(tok, (tf.get(tok) ?? 0) + 1);
     }
-    return { q, fullText, len: tokens.length, tf };
+    return { q, fullText, stemAndTopicText, objectiveText, len: tokens.length, tf };
   });
 
   const avgDocLen =
@@ -367,6 +372,12 @@ export function computeHybridRrfRanking(
       const idf = Math.log((nDocs - df + 0.5) / (df + 0.5) + 1.0);
       const tfNorm = (freq * (k1 + 1)) / (freq + k1 * (1 - b + (b * doc.len) / Math.max(1, avgDocLen)));
       score += idf * tfNorm;
+      if (doc.stemAndTopicText.includes(tok)) {
+        score += 1.5;
+      }
+      if (doc.objectiveText.includes(tok)) {
+        score += 1.0;
+      }
     }
     const exactPhraseHit =
       rawLower.length >= 3 && queryTokens.length > 0 && doc.fullText.includes(rawLower);

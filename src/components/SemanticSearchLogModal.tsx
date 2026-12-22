@@ -62,6 +62,9 @@ function summarizeFilters(filters: FilterState): string[] {
   if (filters.marks.length > 0) {
     chips.push(`Marks: ${filters.marks.join(', ')}`);
   }
+  if (filters.guidelines.length > 0) {
+    chips.push(`Cert: ${filters.guidelines.join(', ')}`);
+  }
   if (filters.subsetTags.length > 0) {
     chips.push(`Tags: ${filters.subsetTags.join(', ')}`);
   }

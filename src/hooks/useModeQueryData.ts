@@ -254,7 +254,7 @@ export function useModeQueryData({
       return;
     }
 
-    if (isSemanticActive && filters.marks.length === 0) {
+    if (isSemanticActive) {
       markCountsSeqRef.current += 1;
       const semanticIds = new Set(semanticResults.map((item) => item.question.id));
       setScopedMarkedIds(new Set(relevantMarkedIds.filter((id) => semanticIds.has(id))));
@@ -293,6 +293,7 @@ export function useModeQueryData({
     filters.bloomLevels,
     filters.difficultyMin,
     filters.difficultyMax,
+    filters.guidelines,
     filters.subsetTags,
     filters.questionTypes,
     filters.keyword,
@@ -436,8 +437,11 @@ export function useModeQueryData({
         bloomLevels: filters.bloomLevels,
         difficultyMin: filters.difficultyMin,
         difficultyMax: filters.difficultyMax,
+        guidelines: filters.guidelines,
         subsetTags: filters.subsetTags,
         questionTypes: filters.questionTypes,
+        marks: filters.marks,
+        markConstraint,
         keyword: mode === 'search' ? filters.keyword : '',
       }),
     [filters, requestedTopicCodes, mode],
@@ -463,7 +467,7 @@ export function useModeQueryData({
     }
     const seq = ++facetSeqRef.current;
     setFacetsLoading(true);
-    queryAscpPathFacets(targetShards, filters)
+    queryAscpPathFacets(targetShards, effectiveFilters)
       .then((facets) => {
         if (seq !== facetSeqRef.current) return;
         setAscpPathFacets(facets);
@@ -483,6 +487,7 @@ export function useModeQueryData({
         keyword: filters.keyword,
         difficultyMin: filters.difficultyMin,
         difficultyMax: filters.difficultyMax,
+        guidelines: filters.guidelines,
         subsetTags: filters.subsetTags,
         questionTypes: filters.questionTypes,
         marks: filters.marks,
@@ -518,6 +523,8 @@ export function useModeQueryData({
         ascpPaths: filters.ascpPaths,
         subtopics: filters.subtopics,
         leafTopics: filters.leafTopics,
+        guidelines: filters.guidelines,
+        marks: filters.marks,
         keyword: mode === 'search' ? filters.keyword : '',
       }),
     [
@@ -526,6 +533,8 @@ export function useModeQueryData({
       filters.ascpPaths,
       filters.subtopics,
       filters.leafTopics,
+      filters.guidelines,
+      filters.marks,
       filters.keyword,
       mode,
     ],
@@ -617,9 +626,9 @@ export function useModeQueryData({
         difficultyMax: filters.difficultyMax,
         subsetTags: filters.subsetTags,
         questionTypes: filters.questionTypes,
-        keyword: mode === 'search' ? filters.keyword : '',
         marks: filters.marks,
         markConstraint,
+        keyword: mode === 'search' ? filters.keyword : '',
       }),
     [
       filters.disciplines,

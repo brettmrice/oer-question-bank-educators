@@ -49,6 +49,7 @@ export interface ManifestData {
   version: string;
   generatedAt: string;
   license: string;
+  partialTopicsFilter?: string[] | null;
   totalQuestions: number;
   questionsWithSiblings: number;
   similarityThreshold: number;
@@ -65,6 +66,9 @@ export interface ManifestData {
     count: number;
   };
   vocabulary?: AssetMeta & {
+    count: number;
+  };
+  questionIndex?: AssetMeta & {
     count: number;
   };
   disciplines: Record<string, DisciplineManifest>;
@@ -107,7 +111,7 @@ export interface AdaptiveSnapshotProfile {
 }
 
 export interface AdaptiveQuizConfig {
-  engine: 'rasch-1pl-eap';
+  engine: 'rasch-1pl-eap' | 'irt-2pl-eap';
   shortLabel?: string;
   guidelineCode?: string;
   quotaDimension?: 'discipline' | 'topic';
@@ -143,6 +147,8 @@ export interface PreBuiltQuizSummary {
   bloomCounts: Record<string, number>;
   avgDifficulty: number;
   estimatedMinutes: number;
+  customPoints?: Record<string, number>;
+  structure?: unknown;
   adaptiveConfig?: AdaptiveQuizConfig;
 }
 

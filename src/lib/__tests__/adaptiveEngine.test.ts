@@ -20,6 +20,7 @@ import {
   raschProbability,
   sampleStaticSnapshotForm,
   selectNextAdaptiveItem,
+  selectNextEndlessPoolQuestion,
   thetaToDifficultyEquivalent,
   thetaToScaledScore,
   type AdaptivePoolItem,
@@ -477,5 +478,76 @@ describe('adaptiveEngine', () => {
       expect(Math.abs(trajectory[k].se - expected.se)).toBeLessThan(1e-12);
     }
     expect(estimateAbilityTrajectoryEAP([])).toEqual([]);
+  });
+
+  it('prefers strictly easier items on easier_first and same > closest easier on same_then_easier', () => {
+    const pool: AdaptivePoolItem[] = [
+      { id: 'd2', disciplineCode: 'BB', topicCode: 'BB_01', ascpSubtopic: 'S1', bloomLevel: 'RE', difficulty: 2, similarIds: [] },
+      { id: 'd4', disciplineCode: 'BB', topicCode: 'BB_01', ascpSubtopic: 'S1', bloomLevel: 'AP', difficulty: 4, similarIds: [] },
+      { id: 'd5a', disciplineCode: 'BB', topicCode: 'BB_01', ascpSubtopic: 'S1', bloomLevel: 'AP', difficulty: 5, similarIds: [] },
+      { id: 'd5b', disciplineCode: 'BB', topicCode: 'BB_01', ascpSubtopic: 'S1', bloomLevel: 'AP', difficulty: 5, similarIds: [] },
+      { id: 'd7', disciplineCode: 'BB', topicCode: 'BB_01', ascpSubtopic: 'S1', bloomLevel: 'AN', difficulty: 7, similarIds: [] },
+    ];
+
+    const easierPick = selectNextAdaptiveItem({
+      pool,
+      targetDiscipline: 'BB',
+      theta: 1.5,
+      usedIds: new Set(['d5a']),
+      blockedEnemyIds: new Set(),
+      topicCounts: new Map(),
+      subtopicCounts: new Map(),
+      topK: 1,
+      difficultyPreference: { currentDifficulty: 5, mode: 'easier_first' },
+      rng: () => 0,
+    });
+    expect(easierPick).not.toBeNull();
+    expect(easierPick!.difficulty).toBeLessThan(5);
+
+    const samePick = selectNextAdaptiveItem({
+      pool,
+      targetDiscipline: 'BB',
+      theta: 1.5,
+      usedIds: new Set(['d5a']),
+      blockedEnemyIds: new Set(),
+      topicCounts: new Map(),
+      subtopicCounts: new Map(),
+      topK: 1,
+      difficultyPreference: { currentDifficulty: 5, mode: 'same_then_easier' },
+      rng: () => 0,
+    });
+    expect(samePick?.id).toBe('d5b');
+
+    const fallbackEasierPick = selectNextAdaptiveItem({
+      pool,
+      targetDiscipline: 'BB',
+      theta: 1.5,
+      usedIds: new Set(['d5a', 'd5b']),
+      blockedEnemyIds: new Set(),
+      topicCounts: new Map(),
+      subtopicCounts: new Map(),
+      topK: 1,
+      difficultyPreference: { currentDifficulty: 5, mode: 'same_then_easier' },
+      rng: () => 0,
+    });
+    expect(fallbackEasierPick?.id).toBe('d4');
+
+    // selectNextEndlessPoolQuestion helper
+    const poolQs = [
+      { id: 'q2', difficulty: 2 },
+      { id: 'q4', difficulty: 4 },
+      { id: 'q5a', difficulty: 5 },
+      { id: 'q5b', difficulty: 5 },
+      { id: 'q8', difficulty: 8 },
+    ];
+    expect(selectNextEndlessPoolQuestion(poolQs, 5, 'q5a', () => 0)?.id).toBe('q5b');
+    expect(
+      selectNextEndlessPoolQuestion(
+        poolQs.filter((q) => q.id !== 'q5b'),
+        5,
+        'q5a',
+        () => 0,
+      )?.id,
+    ).toBe('q4');
   });
 });

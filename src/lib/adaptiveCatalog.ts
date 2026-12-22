@@ -17,13 +17,13 @@ export const ASCP_MLT_ADAPTIVE_ID = 'ascp_mlt_adaptive_cat';
  */
 export const ASCP_MLS_DISCIPLINE_WEIGHTS: AdaptiveDisciplineWeight[] = [
   { disciplineCode: 'BB', targetPct: 19, minPct: 17, maxPct: 22 },
+  { disciplineCode: 'UA', targetPct: 4, minPct: 2, maxPct: 5 },
+  { disciplineCode: 'BF', targetPct: 4, minPct: 3, maxPct: 5 },
   { disciplineCode: 'CH', targetPct: 19, minPct: 17, maxPct: 22 },
   { disciplineCode: 'HE', targetPct: 19, minPct: 17, maxPct: 22 },
-  { disciplineCode: 'MI', targetPct: 19, minPct: 17, maxPct: 22 },
   { disciplineCode: 'IM', targetPct: 8, minPct: 5, maxPct: 10 },
+  { disciplineCode: 'MI', targetPct: 19, minPct: 17, maxPct: 22 },
   { disciplineCode: 'LO', targetPct: 8, minPct: 5, maxPct: 10 },
-  { disciplineCode: 'BF', targetPct: 4, minPct: 3, maxPct: 5 },
-  { disciplineCode: 'UA', targetPct: 4, minPct: 2, maxPct: 5 },
 ];
 
 export const ASCP_MLS_ALLOWED_DISCIPLINES: string[] = ASCP_MLS_DISCIPLINE_WEIGHTS.map(
@@ -147,13 +147,13 @@ export const ASCP_QLS_SNAPSHOT_PROFILE: AdaptiveSnapshotProfile = {
  */
 export const ASCP_MLT_DISCIPLINE_WEIGHTS: AdaptiveDisciplineWeight[] = [
   { disciplineCode: 'BB', targetPct: 17, minPct: 15, maxPct: 20 },
+  { disciplineCode: 'UA', targetPct: 4, minPct: 2, maxPct: 5 },
+  { disciplineCode: 'BF', targetPct: 4, minPct: 3, maxPct: 5 },
   { disciplineCode: 'CH', targetPct: 22, minPct: 20, maxPct: 25 },
   { disciplineCode: 'HE', targetPct: 22, minPct: 20, maxPct: 25 },
-  { disciplineCode: 'MI', targetPct: 17, minPct: 15, maxPct: 20 },
   { disciplineCode: 'IM', targetPct: 7, minPct: 5, maxPct: 10 },
+  { disciplineCode: 'MI', targetPct: 17, minPct: 15, maxPct: 20 },
   { disciplineCode: 'LO', targetPct: 7, minPct: 5, maxPct: 10 },
-  { disciplineCode: 'BF', targetPct: 4, minPct: 3, maxPct: 5 },
-  { disciplineCode: 'UA', targetPct: 4, minPct: 2, maxPct: 5 },
 ];
 
 export const ASCP_MLT_ALLOWED_DISCIPLINES: string[] = ASCP_MLT_DISCIPLINE_WEIGHTS.map(

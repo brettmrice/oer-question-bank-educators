@@ -35,12 +35,18 @@ import {
 } from '@/components/QuizBuilderSidebar';
 import { QuizQuestionsPanel } from '@/components/QuizQuestionsPanel';
 import { createActiveQuestionStore, type ActiveQuestionStore } from '@/lib/activeQuestionStore';
+import { doesAscpPathMatchShard } from '@/lib/topicHierarchyMatch';
 import {
   QuizReturnCard,
   QuizTopicBreakdown,
   questionMatchesTopicFilter,
   type QuizTopicFilter,
 } from '@/components/QuizTopicBreakdown';
+import {
+  ASSESSMENT_PREPARE_HOLD_MS,
+  AssessmentDeliveryLayout,
+  AssessmentPreparingCard,
+} from '@/components/AssessmentDeliveryShell';
 import { SearchingPlaceholderList } from '@/components/SearchingPlaceholderList';
 import { TopicSelectionPromptCarousel } from '@/components/TopicSelectionPromptCarousel';
 
@@ -305,6 +311,13 @@ export function App(): React.ReactElement {
     customPoints?: Record<string, number>;
     isEducatorPreview?: boolean;
     returnView?: 'explore';
+  } | null>(null);
+  const [preparingPractice, setPreparingPractice] = useState<{
+    title: string;
+    progress: number | null;
+    error: string | null;
+    returnView: 'explore' | 'courses';
+    retry: () => void;
   } | null>(null);
   const [adaptiveSession, setAdaptiveSession] = useState<{
     catalogItem: PreBuiltQuizSummary;
@@ -611,12 +624,7 @@ export function App(): React.ReactElement {
         (s) =>
           allowedDiscs.has(s.disciplineCode) ||
           allowedTopics.has(s.topicCode) ||
-          searchModeFilters.ascpPaths.some(
-            (p) =>
-              p === s.disciplineName ||
-              p === `${s.disciplineName} > ${s.topicName}` ||
-              p.startsWith(`${s.disciplineName} > ${s.topicName} > `),
-          ),
+          searchModeFilters.ascpPaths.some((p) => doesAscpPathMatchShard(manifest, s, p)),
       )
       .map((s) => s.shardId);
     const selectedSet = new Set(selectedBankShardIds);
@@ -777,7 +785,19 @@ export function App(): React.ReactElement {
     };
   }, [manifest, sidebarMode, searchVocabulary]);
 
-  const showNotice = useCallback((_msg: string) => {}, []);
+  const [noticeMessage, setNoticeMessage] = useState<string | null>(null);
+  const noticeTimerRef = useRef<number | null>(null);
+  const showNotice = useCallback((msg: string) => {
+    if (!msg) return;
+    setNoticeMessage(msg);
+    if (noticeTimerRef.current !== null) {
+      window.clearTimeout(noticeTimerRef.current);
+    }
+    noticeTimerRef.current = window.setTimeout(() => {
+      setNoticeMessage(null);
+      noticeTimerRef.current = null;
+    }, 4500);
+  }, []);
 
   const activateAuthenticatedSession = useCallback(
     async (session: GitHubSession, options: { isFreshLogin: boolean }) => {
@@ -1093,9 +1113,9 @@ export function App(): React.ReactElement {
 
   const certShardsForSemantic = useMemo(() => {
     if (!manifest || searchModeFilters.guidelines.length === 0) return activeSemanticShards;
-    const shardByTopic = new Map(manifest.shards.map((s) => [s.topicCode, s]));
-    return activeSemanticShards.filter((topicCode) => {
-      const shard = shardByTopic.get(topicCode);
+    const shardById = new Map(manifest.shards.map((s) => [s.shardId, s]));
+    return activeSemanticShards.filter((shardId) => {
+      const shard = shardById.get(shardId);
       if (!shard?.guidelineHistogram) return true;
       return searchModeFilters.guidelines.some((g) => (shard.guidelineHistogram?.[g] ?? 0) > 0);
     });
@@ -1838,6 +1858,49 @@ export function App(): React.ReactElement {
     [handleSelectActiveQuiz],
   );
 
+  const launchPracticeWithPreparingScreen = useCallback(
+    async (opts: {
+      title: string;
+      returnView?: 'explore' | 'courses';
+      task: (setProgress: (pct: number) => void) => Promise<{
+        title: string;
+        subtitle?: string;
+        questions: QuestionRecord[];
+        structure?: QuizStructure;
+        customPoints?: Record<string, number>;
+        isEducatorPreview?: boolean;
+        returnView?: 'explore';
+      }>;
+    }) => {
+      const returnView = opts.returnView ?? 'explore';
+      const run = async () => {
+        setPreparingPractice({
+          title: opts.title,
+          progress: 15,
+          error: null,
+          returnView,
+          retry: () => void run(),
+        });
+        const setProgress = (pct: number) => {
+          setPreparingPractice((prev) => (prev ? { ...prev, progress: pct } : prev));
+        };
+        try {
+          const session = await opts.task(setProgress);
+          setProgress(100);
+          await new Promise<void>((resolve) => setTimeout(resolve, ASSESSMENT_PREPARE_HOLD_MS));
+          setPracticeSession(session);
+          setPreparingPractice(null);
+          setActiveView('practice');
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Failed to start practice.';
+          setPreparingPractice((prev) => (prev ? { ...prev, error: msg, progress: null } : prev));
+        }
+      };
+      await run();
+    },
+    [],
+  );
+
   const handlePracticePrebuilt = useCallback(
     async (item: PreBuiltQuizSummary) => {
       if (!manifest) return;
@@ -1851,27 +1914,26 @@ export function App(): React.ReactElement {
         setActiveView('adaptive');
         return;
       }
-      try {
-        const candidateShards = resolveCandidateShards(manifest, {
-          disciplineCodes: Object.keys(item.disciplineCounts ?? {}),
-        });
-        const qs = await fetchQuestionsByIds(manifest, item.questionIds, candidateShards);
-        setPracticeSession({
-          title: item.title,
-          subtitle: item.description,
-          questions: qs,
-          returnView: 'explore',
-        });
-        setActiveView('practice');
-      } catch (err) {
-        showNotice(
-          err instanceof Error
-            ? `Failed to start practice: ${err.message}`
-            : 'Failed to start practice.',
-        );
-      }
+      await launchPracticeWithPreparingScreen({
+        title: item.title,
+        returnView: 'explore',
+        task: async (setProgress) => {
+          setProgress(45);
+          const candidateShards = resolveCandidateShards(manifest, {
+            disciplineCodes: Object.keys(item.disciplineCounts ?? {}),
+          });
+          const qs = await fetchQuestionsByIds(manifest, item.questionIds, candidateShards);
+          setProgress(85);
+          return {
+            title: item.title,
+            subtitle: item.description,
+            questions: qs,
+            returnView: 'explore',
+          };
+        },
+      });
     },
-    [manifest, adaptivePresetId, showNotice],
+    [manifest, adaptivePresetId, launchPracticeWithPreparingScreen],
   );
 
   const handleClonePrebuilt = useCallback(
@@ -2890,6 +2952,7 @@ export function App(): React.ReactElement {
           }
         >
           <AdaptiveExamView
+            key={adaptiveSession.catalogItem.id}
             manifest={manifest}
             catalogItem={adaptiveSession.catalogItem}
             initialPresetId={adaptiveSession.presetId}
@@ -2924,6 +2987,21 @@ export function App(): React.ReactElement {
             onNotice={showNotice}
           />
         </Suspense>
+      ) : preparingPractice ? (
+        <AssessmentDeliveryLayout>
+          <AssessmentPreparingCard
+            action="preparing"
+            title={preparingPractice.title}
+            progress={preparingPractice.progress}
+            error={preparingPractice.error}
+            onBack={() => {
+              const target = preparingPractice.returnView;
+              setPreparingPractice(null);
+              setActiveView(target);
+            }}
+            onRetry={preparingPractice.retry}
+          />
+        </AssessmentDeliveryLayout>
       ) : activeView === 'practice' && practiceSession ? (
         <Suspense
           fallback={
@@ -3893,8 +3971,15 @@ export function App(): React.ReactElement {
                 onWorkspaceChanged={refreshWorkspace}
                 onSelectActiveQuiz={handleSelectActiveQuiz}
                 onLaunchPractice={(title, qs, subtitle, opts) => {
-                  setPracticeSession({ title, questions: qs, subtitle, ...opts });
-                  setActiveView('practice');
+                  setQuizManagerOpen(false);
+                  void launchPracticeWithPreparingScreen({
+                    title,
+                    returnView: 'explore',
+                    task: async (setProgress) => {
+                      setProgress(65);
+                      return { title, questions: qs, subtitle, ...opts };
+                    },
+                  });
                 }}
                 onNotice={showNotice}
                 linkedSemanticSearches={semanticSearchHistory}
@@ -4079,6 +4164,24 @@ export function App(): React.ReactElement {
             }}
           />
         </Suspense>
+      )}
+
+      {noticeMessage && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-4 right-4 z-[80] flex max-w-md items-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2.5 text-xs font-medium text-indigo-900 shadow-lg dark:border-indigo-800 dark:bg-indigo-950/95 dark:text-indigo-100"
+        >
+          <span className="min-w-0 flex-1 break-words">{noticeMessage}</span>
+          <button
+            type="button"
+            onClick={() => setNoticeMessage(null)}
+            aria-label="Dismiss notification"
+            className="rounded p-0.5 text-indigo-700 hover:bg-indigo-100 dark:text-indigo-300 dark:hover:bg-indigo-900"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
       )}
 
       <TruncatedTextTooltip />
