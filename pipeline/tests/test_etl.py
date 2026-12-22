@@ -328,14 +328,18 @@ def test_build_shards_sample_and_int8_recall(tmp_path: Path) -> None:
         "id",
         "display_id",
         "discipline_code",
+        "discipline_name",
         "topic_code",
+        "topic_name",
         "taxonomic_code",
         "ascp_subtopic",
         "leaf_topic",
         "ascp_path",
+        "guidelines_json",
         "subset_tags_json",
         "bloom_level",
         "difficulty",
+        "difficulty_rationale",
         "question_type",
         "objective",
         "question_text",
@@ -828,4 +832,57 @@ def test_synthetic_parse_local_etag_and_question_index_validation(tmp_path: Path
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_parse_mappings_edge_cases_and_validate_prebuilt_pool_backed(tmp_path: Path) -> None:
+    from pipeline.parse_mappings import extract_taxonomic_code
+    from pipeline.validate_prebuilt import PrebuiltValidationError, validate_prebuilt_submission
+
+    assert extract_taxonomic_code("---") == ""
+    assert extract_taxonomic_code("N/A") == ""
+    assert extract_taxonomic_code("BB_01-A-01_Donors") == "BB_01-A-01"
+
+    mappings_dir = tmp_path / "mappings"
+    mappings_dir.mkdir()
+    (mappings_dir / "CG_guideline_mapping.md").write_text(
+        "# Cytogenetics (CG)\n\n"
+        "* **CG:** Single specialty (100%)\n\n"
+        "| Input Folder Name | Official ASCP BOC Guideline Mapping | Guideline | Status |\n"
+        "| :--- | :--- | :--- | :--- |\n"
+        "| `CG_01-A-01_Prep` | **Specimen Prep** > **Culture** | CG | ok |\n",
+        encoding="utf-8",
+    )
+    mappings = load_guideline_mappings(mappings_dir)
+    assert mappings.disciplines["CG"].weights["Specialist"].min_pct == 100.0
+    assert mappings.disciplines["CG"].weights["Specialist"].max_pct == 100.0
+
+    pool_entry = validate_prebuilt_submission(
+        {
+            "title": "Pool-Backed Exam",
+            "questionIds": [],
+            "customPoints": {"q_1": 2},
+            "structure": {
+                "items": [
+                    {
+                        "type": "group",
+                        "id": "grp_1",
+                        "pickCount": 5,
+                        "questionIds": [],
+                        "poolQuery": {"disciplineCode": "BB"},
+                    }
+                ]
+            },
+            "license": "CC0-1.0",
+        },
+        {"q_1": {"discipline_code": "BB", "bloom_level": "AP", "difficulty": 4}},
+    )
+    assert pool_entry["structure"]["items"][0]["type"] == "group"
+    assert pool_entry["customPoints"] == {"q_1": 2.0}
+
+    with pytest.raises(PrebuiltValidationError, match="Local remixed question ID"):
+        validate_prebuilt_submission(
+            {"title": "Has Remix", "questionIds": ["remix_abc123"], "license": "CC0-1.0"},
+            {},
+        )
+
 

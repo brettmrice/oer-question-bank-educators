@@ -79,7 +79,7 @@ class DisciplineInfo(BaseModel):
 
 
 class GuidelineMappings(BaseModel):
-    """Complete mapping index across all 8 MLS disciplines."""
+    """Complete mapping index across all 12 MLS/specialist disciplines."""
 
     disciplines: dict[str, DisciplineInfo] = Field(default_factory=dict)
     by_folder: dict[str, MappingEntry] = Field(default_factory=dict)
@@ -93,7 +93,7 @@ class GuidelineMappings(BaseModel):
 
 _H1_RE = re.compile(r"^#\s+(.+?)\s*\(([A-Z]+)\)")
 _BULLET_RE = re.compile(r"^\*\s+\*\*([^*:]+):\*\*\s*(.+)$")
-_PCT_RANGE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*[–-]\s*(\d+(?:\.\d+)?)%")
+_PCT_RANGE_RE = re.compile(r"(\d+(?:\.\d+)?)(?:\s*[–-]\s*(\d+(?:\.\d+)?))?%")
 _CODE_PREFIX_RE = re.compile(r"^([A-Z]+_\d{2}(?:-[A-Za-z0-9]+)*?)(?:-__|_|$)")
 _AUDIT_SUFFIX_RE = re.compile(r"_(?:Raw_Discussion|Actual_Covered)(?:_Audit)?\.md$")
 _MD_SUFFIX_RE = re.compile(r"\.md$")
@@ -106,6 +106,8 @@ def extract_taxonomic_code(slug_or_filename: str) -> str:
     cleaned = _MD_SUFFIX_RE.sub("", cleaned)
     match = _CODE_PREFIX_RE.match(cleaned)
     raw_code = match.group(1) if match else cleaned
+    if raw_code.lower() == "n/a" or not any(ch.isalnum() for ch in raw_code):
+        return ""
     return normalize_taxonomic_code(raw_code)
 
 
@@ -118,16 +120,12 @@ def _parse_weight_bullet(key: str, val: str) -> BlueprintWeight | None:
     raw_value = paren_match.group(1).strip() if paren_match else val_clean
     raw_label = val_clean[: paren_match.start()].strip() if paren_match else val_clean
 
-    track_key = key_clean
-    if key_clean not in ("MLT", "MLS"):
-        track_key = "Specialist"
-
     min_pct: float | None = None
     max_pct: float | None = None
     pct_match = _PCT_RANGE_RE.search(raw_value)
     if pct_match:
         min_pct = float(pct_match.group(1))
-        max_pct = float(pct_match.group(2))
+        max_pct = float(pct_match.group(2)) if pct_match.group(2) is not None else min_pct
 
     return BlueprintWeight(
         track=key_clean,

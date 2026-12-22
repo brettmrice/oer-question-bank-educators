@@ -26,7 +26,8 @@ from typing import Any
 ROOT_DIR = Path(__file__).resolve().parent
 DEFAULT_DATA_DIR = ROOT_DIR / "local_data"
 DEFAULT_INPUT_DIR = Path(
-    r"C:\Users\brett\OneDrive - Augusta University\_Teach\AYs\2026-27\AI_Teach_OER_QB\ASCP"
+    os.environ.get("MLS_OER_INPUT_DIR")
+    or (ROOT_DIR.parent / "AI_Teach_OER_QB" / "ASCP")
 )
 CHUNK_SIZE = 65536
 _RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
@@ -345,7 +346,10 @@ def verify_local_data_server(data_dir: Path, throttle_mbps: float | None = None)
         if isinstance(manifest.get("questionIndex"), dict):
             assets.append(manifest["questionIndex"])
         for shard in shards:
-            assets.extend([shard["parquet"], shard["vectors"], shard["ids"]])
+            for key in ("parquet", "vectors", "vectorsGzip", "ids"):
+                asset = shard.get(key)
+                if isinstance(asset, dict):
+                    assets.append(asset)
 
         for asset in assets:
             fpath = data_dir / asset["path"]
@@ -454,7 +458,11 @@ def publish_data_to_orphan_branch(
     tmp_dir = Path(tempfile.mkdtemp(prefix="mls_oer_publish_"))
     try:
         stage_dir = tmp_dir / "stage"
-        shutil.copytree(data_dir, stage_dir, ignore=shutil.ignore_patterns(".git", ".cache", ".etl_cache"))
+        shutil.copytree(
+            data_dir,
+            stage_dir,
+            ignore=shutil.ignore_patterns(".git", ".cache", ".etl_cache", "parse_warnings.json"),
+        )
         (stage_dir / ".nojekyll").write_text("", encoding="utf-8")
         if cname and cname.strip():
             (stage_dir / "CNAME").write_text(f"{cname.strip()}\n", encoding="utf-8")
@@ -542,6 +550,8 @@ def main() -> None:
     )
     parser.add_argument(
         "--publish-cname",
+        "--cname",
+        dest="publish_cname",
         type=str,
         default=os.environ.get("MLS_OER_DATA_CNAME", "data-educators.mlsascp.prof"),
         help="Custom domain written to CNAME on --publish (pass empty string to omit).",
@@ -590,6 +600,18 @@ def main() -> None:
         sys.exit(0 if ok else 1)
 
     if args.publish:
+        manifest_path = args.data_dir / "manifest.json"
+        if manifest_path.is_file() and not args.allow_sample_publish:
+            try:
+                disk_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                if disk_manifest.get("partialTopicsFilter"):
+                    print(
+                        "[local.py] Refusing to publish a partial/sample build on disk (partialTopicsFilter is set) without --allow-sample-publish.",
+                        file=sys.stderr,
+                    )
+                    sys.exit(2)
+            except (OSError, ValueError):
+                pass
         try:
             publish_data_to_orphan_branch(
                 args.data_dir,

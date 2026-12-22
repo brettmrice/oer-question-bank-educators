@@ -23,16 +23,22 @@ import pyarrow.parquet as pq
 import torch
 from sentence_transformers import SentenceTransformer
 
-from pipeline.parse_mappings import GuidelineMappings, build_ascp_tree, load_guideline_mappings
+from pipeline.parse_mappings import (
+    GuidelineMappings,
+    _lookup_mapping_entry,
+    build_ascp_tree,
+    load_guideline_mappings,
+)
 from pipeline.parse_md import QuestionRecord, parse_all_markdown
 
 DEFAULT_INPUT_DIR = Path(
-    r"C:\Users\brett\OneDrive - Augusta University\_Teach\AYs\2026-27\AI_Teach_OER_QB\ASCP"
+    os.environ.get("MLS_OER_INPUT_DIR")
+    or (Path(__file__).resolve().parents[2] / "AI_Teach_OER_QB" / "ASCP")
 )
 DEFAULT_EXTRA_INPUT_GLOBS: tuple[str, ...] = ()
-DEFAULT_PUBLISH_REPO = "https://github.com/brettmrice/mls-oer-data.git"
+DEFAULT_PUBLISH_REPO = os.environ.get("MLS_OER_DATA_REPO", "https://github.com/brettmrice/mls-oer-data.git")
 DEFAULT_PUBLISH_BRANCH = "gh-pages"
-DEFAULT_CNAME = "data-educators.mlsascp.prof"
+DEFAULT_CNAME = os.environ.get("MLS_OER_DATA_CNAME", "data-educators.mlsascp.prof")
 DEFAULT_CACHE_DIR = Path(__file__).resolve().parent.parent / ".cache" / "mls_oer_etl"
 EMBEDDING_MODEL_ID = "BAAI/bge-small-en-v1.5"
 CLIENT_EMBEDDING_MODEL_ID = "Xenova/bge-small-en-v1.5"
@@ -700,6 +706,13 @@ def run_etl(
 
     prebuilt_quizzes: list[dict[str, Any]] = []
     prebuilt_path = output_dir / "prebuilt_quizzes.json"
+    if prebuilt_path.is_file():
+        try:
+            existing_pb = json.loads(prebuilt_path.read_text(encoding="utf-8"))
+            if isinstance(existing_pb, list):
+                prebuilt_quizzes = [item for item in existing_pb if isinstance(item, dict)]
+        except (OSError, ValueError):
+            prebuilt_quizzes = []
     prebuilt_path.write_text(json.dumps(prebuilt_quizzes, indent=2), encoding="utf-8")
     pb_bytes, pb_sha = sha256_file(prebuilt_path)
 
@@ -796,8 +809,26 @@ def refresh_guidelines_in_output_dir(output_dir: Path, mappings_dir: Path) -> di
         guideline_bloom: dict[str, Counter[str]] = defaultdict(Counter)
         guideline_diff: dict[str, Counter[str]] = defaultdict(Counter)
 
-        for tc, bloom, diff in zip(tax_codes, blooms, diffs, strict=True):
+        source_files_col = table.column("source_files_json").to_pylist()
+        leaf_topics_col = table.column("leaf_topic").to_pylist()
+
+        for tc, bloom, diff, src_json, leaf in zip(
+            tax_codes, blooms, diffs, source_files_col, leaf_topics_col, strict=True
+        ):
             entry = mappings.by_code.get(tc or "")
+            if entry is None:
+                src_hint = ""
+                try:
+                    srcs = json.loads(src_json or "[]")
+                    if isinstance(srcs, list) and srcs:
+                        src_hint = str(srcs[0])
+                except ValueError:
+                    src_hint = ""
+                _, _, entry = _lookup_mapping_entry(
+                    mappings,
+                    src_hint or (tc or ""),
+                    str(leaf or ""),
+                )
             gs = list(entry.guidelines) if entry else []
             new_guidelines_col.append(json.dumps(gs, ensure_ascii=False, separators=(",", ":")))
             for g in gs:
@@ -854,6 +885,14 @@ def is_etl_stale(
             return True
         if manifest.get("partialTopicsFilter"):
             return True
+        if not (output_dir / "question_index.json").is_file():
+            return True
+        if not (output_dir / "vocabulary.json").is_file():
+            return True
+        for shard in manifest.get("shards", []):
+            gz_meta = shard.get("vectorsGzip")
+            if not isinstance(gz_meta, dict) or not (output_dir / gz_meta.get("path", "")).is_file():
+                return True
     except (OSError, ValueError, TypeError):
         return True
 
@@ -887,14 +926,22 @@ def publish_to_gh_pages(
     repo_url: str = DEFAULT_PUBLISH_REPO,
     branch: str = DEFAULT_PUBLISH_BRANCH,
     cname: str = DEFAULT_CNAME,
+    allow_sample_publish: bool = False,
 ) -> None:
-    """Stage runtime data assets + CNAME in a temp directory and force-push an orphan commit."""
+    """Stage runtime data assets + .nojekyll + CNAME in a temp directory and force-push an orphan commit."""
     runtime_files = ("manifest.json", "prebuilt_quizzes.json", "vocabulary.json", "question_index.json")
     runtime_dirs = ("topics", "vectors")
 
     manifest_path = output_dir / "manifest.json"
     if not manifest_path.is_file():
         raise FileNotFoundError(f"Cannot publish: {manifest_path} not found.")
+
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if manifest.get("partialTopicsFilter") and not allow_sample_publish:
+        raise RuntimeError(
+            "Refusing to publish a partial/sample build (manifest.partialTopicsFilter is set). "
+            "Pass --allow-sample-publish to override."
+        )
 
     with tempfile.TemporaryDirectory(prefix="mls-oer-gh-pages-") as tmp_dir_str:
         tmp_dir = Path(tmp_dir_str)
@@ -907,14 +954,22 @@ def publish_to_gh_pages(
             if src_dir.is_dir():
                 shutil.copytree(src_dir, tmp_dir / dname)
 
+        (tmp_dir / ".nojekyll").write_text("", encoding="utf-8")
         clean_cname = cname.strip()
         if clean_cname:
-            (tmp_dir / "CNAME").write_text(clean_cname, encoding="utf-8")
+            (tmp_dir / "CNAME").write_text(f"{clean_cname}\n", encoding="utf-8")
+
+        name_res = subprocess.run(["git", "config", "--get", "user.name"], cwd=tmp_dir, capture_output=True, text=True)
+        email_res = subprocess.run(["git", "config", "--get", "user.email"], cwd=tmp_dir, capture_output=True, text=True)
+        commit_cmd = ["git"]
+        if not (name_res.returncode == 0 and name_res.stdout.strip() and email_res.returncode == 0 and email_res.stdout.strip()):
+            commit_cmd.extend(["-c", "user.name=MLS OER Publisher", "-c", "user.email=mls-oer-publisher@users.noreply.github.com"])
+        commit_cmd.extend(["commit", "-m", "chore(data): publish MLS OER Parquet & vector shards [skip ci]"])
 
         git_cmds = [
             ["git", "init", "-b", branch],
             ["git", "add", "-A"],
-            ["git", "commit", "-m", "chore(data): publish MLS OER Parquet & vector shards [skip ci]"],
+            commit_cmd,
             ["git", "remote", "add", "origin", repo_url],
             ["git", "push", "-f", "origin", branch],
         ]
@@ -929,7 +984,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Build MLS OER Parquet and int8 vector shards.")
     parser.add_argument("--input-dir", type=Path, default=DEFAULT_INPUT_DIR, help="Path to ASCP question bank directory.")
     parser.add_argument("--mappings-dir", type=Path, default=None, help="Directory with *_guideline_mapping.md files.")
-    parser.add_argument("--output-dir", type=Path, default=Path("./local_data"), help="Output directory for shards.")
+    parser.add_argument("--output-dir", "--data-dir", dest="output_dir", type=Path, default=Path("./local_data"), help="Output directory for shards.")
     parser.add_argument("--topics", nargs="*", default=None, help="Optional topic codes to filter (e.g. BB_01 CH_01).")
     parser.add_argument("--batch-size", type=int, default=256, help="Embedding batch size.")
     parser.add_argument("--similarity-threshold", type=float, default=0.90, help="Cosine threshold for similar_ids.")
@@ -937,7 +992,8 @@ def main() -> None:
     parser.add_argument("--publish", action="store_true", help="Publish runtime assets + CNAME as an orphan gh-pages commit.")
     parser.add_argument("--publish-repo", default=DEFAULT_PUBLISH_REPO, help="Target Git repository URL for --publish.")
     parser.add_argument("--publish-branch", default=DEFAULT_PUBLISH_BRANCH, help="Target branch name for --publish.")
-    parser.add_argument("--cname", default=DEFAULT_CNAME, help="Custom domain for CNAME file (pass '' to omit).")
+    parser.add_argument("--cname", "--publish-cname", dest="cname", default=DEFAULT_CNAME, help="Custom domain for CNAME file (pass '' to omit).")
+    parser.add_argument("--allow-sample-publish", action="store_true", help="Explicitly allow publishing a partial/sample build.")
     parser.add_argument("--force-etl", action="store_true", help="Force ETL rebuild even if output_dir is up-to-date.")
     parser.add_argument("--cache-dir", type=Path, default=DEFAULT_CACHE_DIR, help="Directory for incremental embedding cache.")
     parser.add_argument("--no-embedding-cache", action="store_true", help="Disable the incremental disk embedding cache.")

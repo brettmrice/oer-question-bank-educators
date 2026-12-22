@@ -116,6 +116,29 @@ def load_question_index_from_data_dir(data_dir: Path) -> dict[str, dict[str, Any
     return index
 
 
+def _has_pool_backed_groups(structure: Any) -> bool:
+    if not isinstance(structure, dict):
+        return False
+    items = structure.get("items")
+    if not isinstance(items, list):
+        return False
+
+    def _walk(nodes: list[Any]) -> bool:
+        for node in nodes:
+            if not isinstance(node, dict):
+                continue
+            if node.get("type") == "group":
+                pq = node.get("poolQuery")
+                if isinstance(pq, dict) and isinstance(pq.get("disciplineCode"), str) and pq.get("disciplineCode").strip():
+                    return True
+            elif node.get("type") == "section" and isinstance(node.get("items"), list):
+                if _walk(node["items"]):
+                    return True
+        return False
+
+    return _walk(items)
+
+
 def validate_prebuilt_submission(
     raw_payload: dict[str, Any],
     question_index: dict[str, dict[str, Any]],
@@ -128,9 +151,12 @@ def validate_prebuilt_submission(
         raise PrebuiltValidationError('Field "title" must be a non-empty string.')
     clean_title = title.strip()
 
+    structure = raw_payload.get("structure")
+    has_pool_backed = _has_pool_backed_groups(structure)
+
     raw_qids = raw_payload.get("questionIds")
-    if not isinstance(raw_qids, list) or len(raw_qids) == 0:
-        raise PrebuiltValidationError('Field "questionIds" must be a non-empty array of UIDs.')
+    if not isinstance(raw_qids, list) or (len(raw_qids) == 0 and not has_pool_backed):
+        raise PrebuiltValidationError('Field "questionIds" must be a non-empty array of UIDs (or include pool-backed structure).')
 
     seen: set[str] = set()
     clean_qids: list[str] = []
@@ -147,6 +173,14 @@ def validate_prebuilt_submission(
     if invalid_format:
         raise PrebuiltValidationError(
             f"Invalid question ID entries: {', '.join(invalid_format[:5])}"
+        )
+
+    remix_uids = [qid for qid in clean_qids if qid.startswith("remix_") or qid.startswith("rmx_")]
+    if remix_uids:
+        sample = ", ".join(remix_uids[:5])
+        raise PrebuiltValidationError(
+            f"Local remixed question ID(s) cannot be included directly in Pre-Built catalog quizzes: {sample}. "
+            "Submit them as community question variants first."
         )
 
     missing_uids = [qid for qid in clean_qids if qid not in question_index]
@@ -166,11 +200,14 @@ def validate_prebuilt_submission(
     disc_counts: Counter[str] = Counter()
     bloom_counts: Counter[str] = Counter()
     diff_sum = 0.0
+    minutes_sum = 0.0
     for qid in clean_qids:
         meta = question_index[qid]
         disc_counts[str(meta["discipline_code"])] += 1
-        bloom_counts[str(meta["bloom_level"])] += 1
+        bloom_code = str(meta["bloom_level"])
+        bloom_counts[bloom_code] += 1
         diff_sum += float(meta["difficulty"])
+        minutes_sum += 1.5 if bloom_code in ("AP", "AN") else 1.0
 
     tags_raw = raw_payload.get("tags") or []
     tags = [str(t).strip() for t in tags_raw if isinstance(t, str) and t.strip()]
@@ -193,11 +230,19 @@ def validate_prebuilt_submission(
         "questionCount": len(clean_qids),
         "disciplineCounts": dict(sorted(disc_counts.items())),
         "bloomCounts": dict(sorted(bloom_counts.items())),
-        "avgDifficulty": round(diff_sum / len(clean_qids), 2),
-        "estimatedMinutes": max(5, round(len(clean_qids) * 1.2)),
+        "avgDifficulty": round(diff_sum / len(clean_qids), 2) if clean_qids else 0.0,
+        "estimatedMinutes": max(5, round(minutes_sum)) if clean_qids else 5,
     }
     if institution:
         entry["institution"] = institution
+    if isinstance(raw_payload.get("customPoints"), dict):
+        entry["customPoints"] = {
+            str(k): float(v)
+            for k, v in raw_payload["customPoints"].items()
+            if isinstance(k, str) and isinstance(v, (int, float))
+        }
+    if isinstance(structure, dict):
+        entry["structure"] = structure
     return entry
 
 
