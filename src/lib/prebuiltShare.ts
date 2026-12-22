@@ -30,6 +30,164 @@ export interface ParsedPrebuiltHash {
   rawHash: string;
 }
 
+const MAX_LZ_HASH_CHARS = 32_768;
+const MAX_LZ_DECOMPRESSED_CHARS = 262_144;
+const MAX_LZ_DICT_SIZE = 65_536;
+const MAX_PREBUILT_QUESTION_IDS = 1_000;
+const LZ_KEY_STR_URI_SAFE = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+-$';
+const LZ_BASE_REVERSE_MAP = new Map<string, number>();
+for (let i = 0; i < LZ_KEY_STR_URI_SAFE.length; i += 1) {
+  LZ_BASE_REVERSE_MAP.set(LZ_KEY_STR_URI_SAFE[i], i);
+}
+
+/**
+ * Bounded LZString `decompressFromEncodedURIComponent` decoder.
+ * Aborts immediately inside the LZW loop once output length exceeds `maxOutputChars`
+ * so crafted hash links cannot trigger memory exhaustion.
+ */
+export function decompressLzEncodedBounded(
+  encoded: string,
+  maxOutputChars: number = MAX_LZ_DECOMPRESSED_CHARS,
+): string | null {
+  if (!encoded || encoded.length > MAX_LZ_HASH_CHARS) return null;
+  const input = encoded.replace(/ /g, '+');
+  const length = input.length;
+  const resetValue = 32;
+
+  const getNextValue = (index: number): number => {
+    const ch = input.charAt(index);
+    return LZ_BASE_REVERSE_MAP.get(ch) ?? -1;
+  };
+
+  const firstVal = getNextValue(0);
+  if (firstVal < 0) return null;
+
+  const data = { val: firstVal, position: resetValue, index: 1 };
+  const readBits = (numBits: number): number | null => {
+    let bits = 0;
+    const maxpower = Math.pow(2, numBits);
+    let power = 1;
+    while (power !== maxpower) {
+      const resb = data.val & data.position;
+      data.position >>= 1;
+      if (data.position === 0) {
+        data.position = resetValue;
+        if (data.index < length) {
+          const next = getNextValue(data.index++);
+          if (next < 0) return null;
+          data.val = next;
+        } else {
+          data.val = 0;
+        }
+      }
+      bits |= (resb > 0 ? 1 : 0) * power;
+      power <<= 1;
+    }
+    return bits;
+  };
+
+  const dictionary: string[] = ['0', '1', '2'];
+  const result: string[] = [];
+  let totalChars = 0;
+  let enlargeIn = 4;
+  let dictSize = 4;
+  let numBits = 3;
+
+  const next = readBits(2);
+  if (next === null) return null;
+  let c: string;
+  switch (next) {
+    case 0: {
+      const b = readBits(8);
+      if (b === null) return null;
+      c = String.fromCharCode(b);
+      break;
+    }
+    case 1: {
+      const b = readBits(16);
+      if (b === null) return null;
+      c = String.fromCharCode(b);
+      break;
+    }
+    case 2:
+      return '';
+    default:
+      return null;
+  }
+
+  dictionary[3] = c;
+  let w = c;
+  result.push(c);
+  totalChars += c.length;
+  if (totalChars > maxOutputChars) return null;
+
+  while (true) {
+    if (data.index > length) return '';
+    const cc = readBits(numBits);
+    if (cc === null) return null;
+
+    let code = cc;
+    if (code === 0) {
+      const b = readBits(8);
+      if (b === null) return null;
+      dictionary[dictSize++] = String.fromCharCode(b);
+      code = dictSize - 1;
+      enlargeIn -= 1;
+    } else if (code === 1) {
+      const b = readBits(16);
+      if (b === null) return null;
+      dictionary[dictSize++] = String.fromCharCode(b);
+      code = dictSize - 1;
+      enlargeIn -= 1;
+    } else if (code === 2) {
+      return result.join('');
+    }
+
+    if (dictSize > MAX_LZ_DICT_SIZE) return null;
+
+    if (enlargeIn === 0) {
+      enlargeIn = Math.pow(2, numBits);
+      numBits += 1;
+    }
+
+    let entry: string;
+    if (code < dictionary.length && dictionary[code] !== undefined) {
+      entry = dictionary[code];
+    } else if (code === dictSize) {
+      entry = w + w.charAt(0);
+    } else {
+      return null;
+    }
+
+    totalChars += entry.length;
+    if (totalChars > maxOutputChars) return null;
+    result.push(entry);
+
+    dictionary[dictSize++] = w + entry.charAt(0);
+    enlargeIn -= 1;
+    w = entry;
+
+    if (enlargeIn === 0) {
+      enlargeIn = Math.pow(2, numBits);
+      numBits += 1;
+    }
+  }
+}
+
+export function sanitizeCustomPoints(raw: unknown): Record<string, number> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: Record<string, number> = {};
+  let count = 0;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (count >= 500) break;
+    if (typeof v === 'number' && Number.isFinite(v) && v > 0 && v <= 1000) {
+      out[k] = v;
+      count += 1;
+    }
+  }
+  return count > 0 ? out : undefined;
+}
+
 export function encodePrebuiltHashUrl(
   payload: PrebuiltSharePayload,
   mode: PrebuiltShareMode = 'educator',
@@ -87,24 +245,34 @@ export function parsePrebuiltLocationHash(hashInput: string): ParsedPrebuiltHash
 
   if (prebuiltParam.startsWith('lz:')) {
     const encoded = prebuiltParam.slice(3);
-    const json = LZString.decompressFromEncodedURIComponent(encoded);
-    if (!json) return null;
+    if (!encoded || encoded.length > MAX_LZ_HASH_CHARS) return null;
+    const json = decompressLzEncodedBounded(encoded, MAX_LZ_DECOMPRESSED_CHARS);
+    if (!json || json.length > MAX_LZ_DECOMPRESSED_CHARS) return null;
     try {
       const parsed = JSON.parse(json) as Partial<PrebuiltSharePayload>;
-      if (!parsed.title || !Array.isArray(parsed.questionIds)) return null;
+      if (
+        !parsed.title ||
+        !Array.isArray(parsed.questionIds) ||
+        parsed.questionIds.length > MAX_PREBUILT_QUESTION_IDS
+      ) {
+        return null;
+      }
+      const cleanCustomPoints = sanitizeCustomPoints(parsed.customPoints);
       return {
         kind: 'lz',
         mode,
         rawHash: `#${cleanHash}`,
         payload: {
-          title: parsed.title,
-          description: parsed.description ?? '',
-          author: parsed.author,
-          institution: parsed.institution,
-          tags: Array.isArray(parsed.tags) ? parsed.tags : [],
-          questionIds: parsed.questionIds,
-          customPoints: parsed.customPoints,
-          ...(parsed.structure ? { structure: parsed.structure } : {}),
+          title: String(parsed.title).slice(0, 200),
+          description: typeof parsed.description === 'string' ? parsed.description.slice(0, 2000) : '',
+          author: typeof parsed.author === 'string' ? parsed.author.slice(0, 120) : undefined,
+          institution: typeof parsed.institution === 'string' ? parsed.institution.slice(0, 120) : undefined,
+          tags: Array.isArray(parsed.tags)
+            ? parsed.tags.filter((t): t is string => typeof t === 'string').slice(0, 50)
+            : [],
+          questionIds: parsed.questionIds.filter((id): id is string => typeof id === 'string'),
+          ...(cleanCustomPoints ? { customPoints: cleanCustomPoints } : {}),
+          ...(parsed.structure ? { structure: cloneQuizStructure(parsed.structure) } : {}),
           license: 'CC0-1.0',
         },
       };

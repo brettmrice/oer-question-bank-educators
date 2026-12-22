@@ -886,3 +886,31 @@ def test_parse_mappings_edge_cases_and_validate_prebuilt_pool_backed(tmp_path: P
         )
 
 
+def test_format_validation_report_md_sanitizes_markdown_and_mentions() -> None:
+    from pipeline.validate_prebuilt import format_validation_report_md
+
+    report = format_validation_report_md(
+        {
+            "id": "quiz_1`evil",
+            "title": "Bad [link](https://evil.test) @org/team <script>alert(1)</script>\nNewline",
+            "author": "Prof `@admin`",
+            "institution": "<b>AU</b>",
+            "license": "CC0-1.0",
+            "questionCount": 2,
+            "disciplineCounts": {"BB": 2},
+            "bloomCounts": {"AP": 2},
+            "avgDifficulty": 5.0,
+            "estimatedMinutes": 4,
+        }
+    )
+    assert "<!-- prebuilt-validation-bot -->" in report
+    assert "<script>" not in report
+    assert "&lt;script&gt;" in report
+    assert "\\[link\\]" in report
+    assert "@\u200borg/team" in report
+    assert "@\u200badmin" in report
+    assert "<b>" not in report
+    assert "&lt;b&gt;AU&lt;/b&gt;" in report
+
+
+

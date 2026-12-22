@@ -99,18 +99,27 @@ function sendShardToWorker(
 ): Promise<void> {
   const w = getOrCreateWorker();
   return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      w.removeEventListener('message', handler);
+      w.removeEventListener('error', onError);
+    };
+    const onError = (err: ErrorEvent) => {
+      cleanup();
+      reject(new Error(err.message || 'Semantic worker error while loading shard.'));
+    };
     const handler = (event: MessageEvent<WorkerOutMessage>) => {
       const msg = event.data;
       if (msg.type === 'SHARD_LOADED' && msg.shardId === shardId) {
-        w.removeEventListener('message', handler);
+        cleanup();
         workerLoadedShards.add(shardId);
         resolve();
       } else if (msg.type === 'WORKER_ERROR' && msg.requestId === undefined) {
-        w.removeEventListener('message', handler);
+        cleanup();
         reject(new Error(msg.error));
       }
     };
     w.addEventListener('message', handler);
+    w.addEventListener('error', onError);
     w.postMessage({ type: 'LOAD_SHARD', shardId, ids, vecBuffer, dim }, [vecBuffer]);
   });
 }
@@ -122,18 +131,27 @@ function sendCentroidsToWorker(
 ): Promise<void> {
   const w = getOrCreateWorker();
   return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      w.removeEventListener('message', handler);
+      w.removeEventListener('error', onError);
+    };
+    const onError = (err: ErrorEvent) => {
+      cleanup();
+      reject(new Error(err.message || 'Semantic worker error while loading centroids.'));
+    };
     const handler = (event: MessageEvent<WorkerOutMessage>) => {
       const msg = event.data;
       if (msg.type === 'CENTROIDS_LOADED') {
-        w.removeEventListener('message', handler);
+        cleanup();
         workerCentroidsLoaded = true;
         resolve();
       } else if (msg.type === 'WORKER_ERROR' && msg.requestId === undefined) {
-        w.removeEventListener('message', handler);
+        cleanup();
         reject(new Error(msg.error));
       }
     };
     w.addEventListener('message', handler);
+    w.addEventListener('error', onError);
     w.postMessage({ type: 'LOAD_CENTROIDS', buffer, shardOrder, dim }, [buffer]);
   });
 }
@@ -148,6 +166,14 @@ function initWorkerModel(
   }
   const w = getOrCreateWorker();
   return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      w.removeEventListener('message', handler);
+      w.removeEventListener('error', onError);
+    };
+    const onError = (err: ErrorEvent) => {
+      cleanup();
+      reject(new Error(err.message || 'Semantic worker error while initializing model.'));
+    };
     const handler = (event: MessageEvent<WorkerOutMessage>) => {
       const msg = event.data;
       if (msg.type === 'MODEL_PROGRESS') {
@@ -159,17 +185,18 @@ function initWorkerModel(
           file: msg.file,
         });
       } else if (msg.type === 'MODEL_READY') {
-        w.removeEventListener('message', handler);
+        cleanup();
         workerModelReady = true;
         markSemanticModelCached(modelId).catch(() => {});
         onProgress({ status: 'cached', loaded: 1, total: 1, percent: 100 });
         resolve();
       } else if (msg.type === 'WORKER_ERROR' && msg.requestId === undefined) {
-        w.removeEventListener('message', handler);
+        cleanup();
         reject(new Error(msg.error));
       }
     };
     w.addEventListener('message', handler);
+    w.addEventListener('error', onError);
     w.postMessage({ type: 'INIT_MODEL', modelId });
   });
 }
@@ -426,10 +453,18 @@ function queryWorkerDense(
   const w = getOrCreateWorker();
   const requestId = ++searchSeq;
   return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      w.removeEventListener('message', handler);
+      w.removeEventListener('error', onError);
+    };
+    const onError = (err: ErrorEvent) => {
+      cleanup();
+      reject(new Error(err.message || 'Semantic worker error during search.'));
+    };
     const handler = (event: MessageEvent<WorkerOutMessage>) => {
       const msg = event.data;
       if (msg.type === 'SEARCH_RESULT' && msg.requestId === requestId) {
-        w.removeEventListener('message', handler);
+        cleanup();
         resolve({
           denseHits: msg.denseHits,
           centroidSuggestions: msg.centroidSuggestions,
@@ -438,13 +473,14 @@ function queryWorkerDense(
         });
       } else if (
         (msg.type === 'SEARCH_ERROR' || msg.type === 'WORKER_ERROR') &&
-        msg.requestId === requestId
+        (msg.requestId === requestId || msg.requestId === undefined)
       ) {
-        w.removeEventListener('message', handler);
+        cleanup();
         reject(new Error(msg.error));
       }
     };
     w.addEventListener('message', handler);
+    w.addEventListener('error', onError);
     w.postMessage({
       type: 'SEARCH',
       requestId,

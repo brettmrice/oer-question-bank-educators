@@ -1,0 +1,85 @@
+export interface D1PreparedStatementLike {
+  bind(...values: unknown[]): D1PreparedStatementLike;
+  first<T = Record<string, unknown>>(colName?: string): Promise<T | null>;
+  all<T = Record<string, unknown>>(): Promise<{ results: T[] }>;
+  run(): Promise<{ success: boolean; meta?: { changes?: number } }>;
+}
+
+export interface D1DatabaseLike {
+  prepare(query: string): D1PreparedStatementLike;
+  batch(statements: D1PreparedStatementLike[]): Promise<unknown[]>;
+}
+
+export interface ExecutionContextLike {
+  waitUntil(promise: Promise<unknown>): void;
+}
+
+export interface WorkerExportedHandler<E> {
+  fetch(request: Request, env: E, ctx?: ExecutionContextLike): Promise<Response>;
+}
+
+export interface RateLimiterBinding {
+  limit(options: { key: string }): Promise<{ success: boolean }>;
+}
+
+export interface LearnerApiEnv {
+  DB: D1DatabaseLike;
+  ALLOWED_ORIGINS?: string;
+  EDUCATOR_EMAIL_ALLOWLIST?: string;
+  EDUCATOR_AUTO_ALLOW_EDU?: string;
+  EDUCATOR_REQUIRE_APPROVAL?: string;
+  ALLOW_NON_INSTITUTIONAL_LEARNERS?: string;
+  MIN_BENCHMARK_SAMPLE?: string;
+  RATE_LIMITER?: RateLimiterBinding;
+}
+
+export interface VerifiedGitHubUser {
+  githubId: number;
+  githubLogin: string;
+  displayName: string | null;
+  verifiedEmails: string[];
+  isInstitutionalLearner: boolean;
+  isVerifiedEducator: boolean;
+  educatorEmail: string | null;
+}
+
+export interface AttemptItemPayload {
+  questionId: string;
+  disciplineCode: string;
+  topicCode: string;
+  guidelineCode?: string;
+  selectedOption: string | null;
+  correctOption?: string;
+  isCorrect: boolean | null;
+  timeSpentMs?: number;
+}
+
+export interface AttemptUpsertBody {
+  id?: string;
+  kind: 'fixed' | 'adaptive';
+  sourceType: 'assigned' | 'prebuilt' | 'custom' | 'adaptive';
+  sourceId?: string | null;
+  assignmentId?: string | null;
+  title: string;
+  mode: 'tutor' | 'exam';
+  status: 'in_progress' | 'completed';
+  totalQuestions: number;
+  correctCount: number;
+  scorePct?: number | null;
+  adaptiveScore?: number | null;
+  adaptiveTheta?: number | null;
+  elapsedSeconds?: number;
+  startedAt: string;
+  completedAt?: string | null;
+  updatedAt?: string;
+  payload: Record<string, unknown>;
+  items?: AttemptItemPayload[];
+}
+
+export type AssignmentAnswerKeyMap = Record<string, string>;
+
+export interface GradedSummary {
+  totalQuestions: number;
+  correctCount: number;
+  scorePct: number | null;
+}

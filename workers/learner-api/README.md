@@ -13,13 +13,14 @@ Stateless Cloudflare Worker + D1 (SQLite) backend powering:
 ```bash
 cd workers/learner-api
 npx wrangler d1 create oer-learner-db
-# Copy the returned database_id into wrangler.toml
+# Copy the returned database_id into wrangler.jsonc
 npx wrangler d1 execute oer-learner-db --remote --file=migrations/0001_init.sql
 npx wrangler d1 execute oer-learner-db --remote --file=migrations/0002_indexes.sql
+npx wrangler d1 execute oer-learner-db --remote --file=migrations/0003_security_hardening.sql
 npx wrangler deploy
 ```
 
-### Runtime Configuration (`wrangler.toml`)
+### Runtime Configuration (`wrangler.jsonc`)
 
 - `ALLOWED_ORIGINS`: Comma-separated allowed SPA origins (originless requests to non-`/health` endpoints are rejected with `403`).
 - `EDUCATOR_EMAIL_ALLOWLIST`: Optional comma-separated extra verified emails/domains merged with `*.edu` and the 466 NAACLS domains.

@@ -587,11 +587,13 @@ export function QuizSidebarExportPanel({
           open={assignModalOpen}
           onClose={() => setAssignModalOpen(false)}
           githubToken={githubSession?.accessToken ?? null}
+          manifest={manifest}
           quizTitle={quiz.name}
           quizDescription={quiz.description}
           questionIds={quiz.questionIds}
           customPoints={quiz.customPoints}
           structure={quiz.structure}
+          questions={questions}
           questionOverrides={remixedOverrides}
           onAssigned={onNotice}
         />

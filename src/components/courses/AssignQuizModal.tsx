@@ -7,18 +7,29 @@ import {
   isLearnerApiConfigured,
   type EducatorCourseSummary,
 } from '@/lib/learnerApi';
-import type { QuizStructure } from '@/lib/quizStructure';
-import type { QuestionRecord } from '@/types/question';
+import { fetchManifest } from '@/lib/manifest';
+import { materializeQuizStructureForDelivery } from '@/lib/poolGroupSampler';
+import {
+  flattenStructureQuestionIds,
+  formatQuizQuestionCount,
+  hasPoolBackedGroups,
+  hasQuizSectionsOrGroups,
+  normalizeQuizStructure,
+  type QuizStructure,
+} from '@/lib/quizStructure';
+import type { ManifestData, QuestionRecord } from '@/types/question';
 
 export interface AssignQuizModalProps {
   open: boolean;
   onClose: () => void;
   githubToken: string | null;
+  manifest?: ManifestData | null;
   quizTitle: string;
   quizDescription?: string;
   questionIds: string[];
   customPoints?: Record<string, number>;
   structure?: QuizStructure;
+  questions?: QuestionRecord[];
   questionOverrides?: Record<string, QuestionRecord>;
   onAssigned?: (message: string) => void;
 }
@@ -27,11 +38,13 @@ export function AssignQuizModal({
   open,
   onClose,
   githubToken,
+  manifest = null,
   quizTitle,
   quizDescription = '',
   questionIds,
   customPoints = {},
   structure,
+  questions = [],
   questionOverrides = {},
   onAssigned,
 }: AssignQuizModalProps): React.ReactElement | null {
@@ -61,6 +74,9 @@ export function AssignQuizModal({
 
   if (!open) return null;
 
+  const isPoolBacked = hasPoolBackedGroups(structure);
+  const countLabel = formatQuizQuestionCount({ questionIds, structure });
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!githubToken || selectedCourseIds.length === 0) return;
@@ -73,6 +89,37 @@ export function AssignQuizModal({
     try {
       const parsedTime = Number(timeLimitMinutes);
       const parsedMax = Number(maxAttempts);
+      let effectiveQuestions = questions;
+      let effectiveStructure = structure;
+      let effectiveQuestionIds = questionIds;
+
+      if (isPoolBacked) {
+        const activeManifest = manifest ?? (await fetchManifest());
+        const mat = await materializeQuizStructureForDelivery(
+          activeManifest,
+          { questionIds, structure },
+          questions,
+          { mode: 'lms_pool', lmsPoolMultiplier: 3 },
+        );
+        effectiveQuestions = mat.questions;
+        effectiveStructure = mat.structure;
+        effectiveQuestionIds = flattenStructureQuestionIds(mat.structure);
+      } else if (structure && hasQuizSectionsOrGroups(structure).hasGroups) {
+        effectiveQuestionIds = Array.from(
+          new Set([
+            ...questionIds,
+            ...flattenStructureQuestionIds(normalizeQuizStructure(questionIds, structure)),
+          ]),
+        );
+      }
+
+      const answerKey: Record<string, string> = {};
+      for (const q of [...effectiveQuestions, ...Object.values(questionOverrides)]) {
+        const correct = q.options.find((o) => o.weight === 100)?.label;
+        if (correct && /^[A-F]$/i.test(correct)) {
+          answerKey[q.id] = correct.toUpperCase();
+        }
+      }
       for (const courseId of selectedCourseIds) {
         await createCourseAssignment(githubToken, courseId, {
           title: title.trim() || quizTitle,
@@ -82,10 +129,11 @@ export function AssignQuizModal({
           maxAttempts: Number.isFinite(parsedMax) && parsedMax > 0 ? Math.round(parsedMax) : null,
           dueAt: dueAt ? new Date(dueAt).toISOString() : null,
           feedbackPolicy,
+          ...(Object.keys(answerKey).length > 0 ? { answerKey } : {}),
           payload: {
-            questionIds,
+            questionIds: effectiveQuestionIds,
             customPoints,
-            structure,
+            structure: effectiveStructure,
             questionOverrides,
           },
         });
@@ -224,11 +272,11 @@ export function AssignQuizModal({
               <Button
                 type="submit"
                 size="sm"
-                disabled={submitting || selectedCourseIds.length === 0 || questionIds.length === 0}
+                disabled={submitting || selectedCourseIds.length === 0 || (questionIds.length === 0 && !isPoolBacked)}
                 className="gap-1.5"
               >
                 <Send className="h-3.5 w-3.5" />
-                {submitting ? 'Assigning...' : `Assign (${questionIds.length} Qs)`}
+                {submitting ? 'Assigning...' : `Assign (${countLabel})`}
               </Button>
             </div>
           </form>

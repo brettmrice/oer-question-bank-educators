@@ -395,8 +395,8 @@ describe('AssessmentsHubView', () => {
     // Spoiler-free: stems must NOT appear in the preview
     expect(screen.queryByText(/SECRET STEM/i)).not.toBeInTheDocument();
     // Preview chips show Scientist row (BB, H) alphabetically as "BB | 1", default all selected, never MLS or topic codes
-    const bbChip = screen.getByRole('button', { name: /^BB \| 1$/i });
-    const hChip = screen.getByRole('button', { name: /^H \| 1$/i });
+    const bbChip = screen.getByRole('button', { name: /^BB\s*\|\s*1$/i });
+    const hChip = screen.getByRole('button', { name: /^H\s*\|\s*1$/i });
     expect(bbChip).toHaveAttribute('aria-pressed', 'true');
     expect(hChip).toHaveAttribute('aria-pressed', 'true');
     expect(screen.queryByRole('button', { name: /MLS/i })).not.toBeInTheDocument();
@@ -683,18 +683,18 @@ describe('AssessmentsHubView', () => {
     const sciToggle = screen.getByRole('button', { name: 'Scientist' });
     const specToggle = screen.getByRole('button', { name: 'Specialist' });
     const qualToggle = screen.getByRole('button', { name: 'Qualification' });
-    expect(screen.getByRole('button', { name: /^BB \| 1$/i })).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByRole('button', { name: /^BB \| 1$/i })).toHaveAttribute(
+    expect(screen.getByRole('button', { name: /^BB\s*\|\s*1$/i })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: /^BB\s*\|\s*1$/i })).toHaveAttribute(
       'title',
       'Blood Banking',
     );
-    expect(screen.getByRole('button', { name: /^SBB \| 1$/i })).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByRole('button', { name: /^SBB \| 1$/i })).toHaveAttribute(
+    expect(screen.getByRole('button', { name: /^SBB\s*\|\s*1$/i })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: /^SBB\s*\|\s*1$/i })).toHaveAttribute(
       'title',
       'Blood Banking',
     );
-    expect(screen.getByRole('button', { name: /^QLS \| 1$/i })).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByRole('button', { name: /^QLS \| 1$/i })).toHaveAttribute(
+    expect(screen.getByRole('button', { name: /^QLS\s*\|\s*1$/i })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: /^QLS\s*\|\s*1$/i })).toHaveAttribute(
       'title',
       'Laboratory Safety',
     );
@@ -702,7 +702,7 @@ describe('AssessmentsHubView', () => {
     // Toggle Specialist row off -> count drops from 3 to 2
     await user.click(specToggle);
     expect(specToggle).toHaveAttribute('aria-pressed', 'false');
-    expect(screen.getByRole('button', { name: /^SBB \| 1$/i })).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByRole('button', { name: /^SBB\s*\|\s*1$/i })).toHaveAttribute('aria-pressed', 'false');
     expect(screen.getByText(/2 matching questions/i)).toBeInTheDocument();
 
     // Toggle Scientist row off -> only Qualification (QLS) remains active
@@ -739,19 +739,19 @@ describe('AssessmentsHubView', () => {
     await user.click(screen.getByRole('button', { name: 'Search' }));
 
     // Exclude BB in Search 1 -> Add as Group 1 (starts with Bank Size 1, collapsed)
-    await user.click(await screen.findByRole('button', { name: /^BB \| 1$/i }));
+    await user.click(await screen.findByRole('button', { name: /^BB\s*\|\s*1$/i }));
     expect(screen.getByText(/1 matching question$/i)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: /Add as Group/i }));
     const groupRow = screen.getByRole('cell', { name: 'agglutinin' }).closest('tr')!;
     expect(within(groupRow).getByText('1')).toBeInTheDocument();
     // Collapsed group hides cert pills
-    expect(screen.queryByRole('button', { name: /^BB \| 1$/i })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /^H \| 1$/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^BB\s*\|\s*1$/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^H\s*\|\s*1$/i })).not.toBeInTheDocument();
 
     // Search 2 carries over BB excluded from Search 1
     await user.type(searchInput, 'hemolytic');
     await user.click(screen.getByRole('button', { name: 'Search' }));
-    expect(await screen.findByRole('button', { name: /^BB \| 1$/i })).toHaveAttribute(
+    expect(await screen.findByRole('button', { name: /^BB\s*\|\s*1$/i })).toHaveAttribute(
       'aria-pressed',
       'false',
     );
@@ -759,7 +759,7 @@ describe('AssessmentsHubView', () => {
 
     // Refine Group 1: re-activating BB updates ONLY Group 1 (1 -> 2 in Bank Size), not preview
     await user.click(screen.getByRole('button', { name: 'Refine agglutinin' }));
-    const allBbChips = screen.getAllByRole('button', { name: /^BB \| 1$/i });
+    const allBbChips = screen.getAllByRole('button', { name: /^BB\s*\|\s*1$/i });
     expect(allBbChips).toHaveLength(2);
     // Click the group's BB chip (second in DOM, below preview)
     await user.click(allBbChips[1]);
@@ -873,7 +873,7 @@ describe('AssessmentsHubView', () => {
       'QLS',
     ];
     for (const code of zeroPills) {
-      const pill = screen.getByRole('button', { name: new RegExp(`^${code} \\| 0$`, 'i') });
+      const pill = screen.getByRole('button', { name: new RegExp(`^${code}\\s*\\|\\s*0$`, 'i') });
       expect(pill).toBeDisabled();
       expect(pill).toHaveAttribute('aria-pressed', 'false');
       expect(pill).not.toHaveClass('bg-[var(--cream-icon-surface)]');
@@ -894,7 +894,7 @@ describe('AssessmentsHubView', () => {
 
     // Live count updates and matched pill transitions to cream fill
     await waitFor(() => {
-      const hPill = screen.getByRole('button', { name: /^H \| 1$/i });
+      const hPill = screen.getByRole('button', { name: /^H\s*\|\s*1$/i });
       expect(hPill).toHaveClass('bg-[var(--cream-icon-surface)]');
       expect(hPill).toHaveAttribute('aria-pressed', 'true');
       expect(screen.getByText(/1 matching question$/i)).toBeInTheDocument();
@@ -911,9 +911,9 @@ describe('AssessmentsHubView', () => {
     expect(screen.getByRole('button', { name: /Add as Group/i })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Search' })).not.toBeInTheDocument();
     expect(form).toHaveTextContent(/Searched in \d+\.\ds/i);
-    expect(screen.getByRole('button', { name: /^H \| 1$/i })).toBeEnabled();
-    expect(screen.getByRole('button', { name: /^BB \| 1$/i })).toBeEnabled();
-    const qLsPill = screen.getByRole('button', { name: /^QLS \| 0$/i });
+    expect(screen.getByRole('button', { name: /^H\s*\|\s*1$/i })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /^BB\s*\|\s*1$/i })).toBeEnabled();
+    const qLsPill = screen.getByRole('button', { name: /^QLS\s*\|\s*0$/i });
     expect(qLsPill).toBeDisabled();
     expect(qLsPill).not.toHaveClass('bg-[var(--cream-icon-surface)]');
 
@@ -947,9 +947,9 @@ describe('AssessmentsHubView', () => {
     expect(screen.getByText(/No matching questions found\. Try broader clinical terms\./i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Clear' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Add as Group/i })).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /^BB \| 0$/i })).toBeDisabled();
-    expect(screen.getByRole('button', { name: /^SBB \| 0$/i })).toBeDisabled();
-    expect(screen.getByRole('button', { name: /^QLS \| 0$/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /^BB\s*\|\s*0$/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /^SBB\s*\|\s*0$/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /^QLS\s*\|\s*0$/i })).toBeDisabled();
 
     // Clicking Clear reverts Searched in #.#s back to the Search button
     await user.click(screen.getByRole('button', { name: 'Clear' }));

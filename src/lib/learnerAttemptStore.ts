@@ -15,6 +15,7 @@ import {
   fetchRemoteAttempts,
   flushSyncQueue,
   isLearnerApiConfigured,
+  isRetryableSyncError,
   serializeAttemptForApi,
   upsertRemoteAttempt,
 } from './learnerApi';
@@ -114,15 +115,22 @@ export async function saveLearnerAttempt(
 
   if (options.syncRemote !== false && options.githubToken && isLearnerApiConfigured()) {
     try {
-      await upsertRemoteAttempt(options.githubToken, record);
+      const res = await upsertRemoteAttempt(options.githubToken, record);
+      if (res.graded) {
+        record.totalQuestions = res.graded.totalQuestions;
+        record.correctCount = res.graded.correctCount;
+        record.scorePct = res.graded.scorePct;
+      }
       record.syncedAt = new Date().toISOString();
       await db.learnerAttempts.put(record);
-    } catch {
-      await enqueueSyncMutation(
-        `/api/attempts/${encodeURIComponent(record.id)}`,
-        'PUT',
-        serializeAttemptForApi(record),
-      );
+    } catch (err) {
+      if (isRetryableSyncError(err)) {
+        await enqueueSyncMutation(
+          `/api/attempts/${encodeURIComponent(record.id)}`,
+          'PUT',
+          serializeAttemptForApi(record),
+        );
+      }
     }
   }
 
@@ -257,7 +265,8 @@ export function canRevealAttemptFeedback(
     const dueMs = Date.parse(dueAt);
     return Number.isFinite(dueMs) && nowMs >= dueMs;
   }
-  return true;
+  if (!feedbackPolicy) return true;
+  return feedbackPolicy === 'immediate';
 }
 
 export async function setLearnerAttemptArchived(

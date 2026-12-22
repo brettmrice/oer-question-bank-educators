@@ -8,6 +8,20 @@ export function getDataBaseUrl(): string {
 
 export function getAssetUrl(relativePath: string): string {
   const base = getDataBaseUrl();
-  const cleanRel = relativePath.replace(/^\/+/, '');
+  const raw = String(relativePath ?? '').trim();
+  if (
+    !raw ||
+    raw.includes('\0') ||
+    raw.includes('\\') ||
+    raw.startsWith('//') ||
+    /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(raw)
+  ) {
+    throw new Error(`Unsafe asset relative path: ${relativePath}`);
+  }
+  const cleanRel = raw.replace(/^\/+/, '');
+  const pathPart = cleanRel.split('?')[0].split('#')[0];
+  if (pathPart.split('/').some((seg) => seg === '..')) {
+    throw new Error(`Unsafe asset relative path: ${relativePath}`);
+  }
   return `${base}/${cleanRel}`;
 }

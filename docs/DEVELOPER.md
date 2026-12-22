@@ -194,7 +194,7 @@ All runtime configuration is supplied via `VITE_*` variables (see [.env.example]
 
 Because a static SPA cannot safely store a GitHub OAuth App `client_secret`, sign-in uses a stateless Cloudflare Worker that only forwards `POST /oauth/exchange` to GitHub's token endpoint and stores zero user data
 
-See [workers/github-oauth-relay/README.md](../workers/github-oauth-relay/README.md) for deployment instructions with `wrangler`, setting `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` secrets, and configuring `ALLOWED_ORIGINS` in `workers/github-oauth-relay/wrangler.toml`
+See [workers/github-oauth-relay/README.md](../workers/github-oauth-relay/README.md) for deployment instructions with `wrangler`, setting `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` secrets, and configuring `ALLOWED_ORIGINS` in `workers/github-oauth-relay/wrangler.jsonc`
 
 ## CI/CD Workflows
 

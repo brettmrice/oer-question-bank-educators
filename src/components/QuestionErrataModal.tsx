@@ -23,6 +23,7 @@ import {
   startGitHubOAuthFlow,
   type GitHubSession,
 } from '@/lib/githubAuth';
+import { sanitizeGitHubUrl } from '@/lib/urlSafety';
 import { formatAscpBreadcrumb } from '@/lib/utils';
 import type { QuestionOption, QuestionRecord } from '@/types/question';
 import { Select } from '@/components/ui/Select';
@@ -251,7 +252,7 @@ export function QuestionErrataModal({
                 </span>
               </div>
               <a
-                href={createdIssue.url}
+                href={sanitizeGitHubUrl(createdIssue.url) ?? '#'}
                 target="_blank"
                 rel="noreferrer"
                 className="inline-flex items-center gap-1 font-semibold text-emerald-800 underline hover:text-emerald-950"

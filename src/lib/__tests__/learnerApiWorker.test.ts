@@ -35,12 +35,17 @@ const MIGRATION_0002 = fs.readFileSync(
   path.resolve(process.cwd(), 'workers/learner-api/migrations/0002_indexes.sql'),
   'utf8',
 );
+const MIGRATION_0003 = fs.readFileSync(
+  path.resolve(process.cwd(), 'workers/learner-api/migrations/0003_security_hardening.sql'),
+  'utf8',
+);
 
 function createSqliteD1(): D1DatabaseLike {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec('PRAGMA foreign_keys = ON;');
   sqlite.exec(MIGRATION_0001);
   sqlite.exec(MIGRATION_0002);
+  sqlite.exec(MIGRATION_0003);
 
   const makeStmt = (sql: string, values: unknown[] = []): D1PreparedStatementLike => ({
     bind(...nextValues: unknown[]) {
@@ -84,7 +89,8 @@ function createSqliteD1(): D1DatabaseLike {
 function makeFakeGitHubFetch() {
   const users: Record<string, { id: number; login: string; name: string; email: string }> = {
     tok_educator: { id: 100, login: 'prof_smith', name: 'Dr. Smith', email: 'smith@augusta.edu' },
-    tok_student: { id: 200, login: 'student_jane', name: 'Jane G.', email: 'jane@gmail.com' },
+    tok_student: { id: 200, login: 'student_jane', name: 'Jane G.', email: 'jane@student.augusta.edu' },
+    tok_anon: { id: 300, login: 'anon_user', name: 'Anon', email: 'anon@gmail.com' },
   };
   return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
@@ -437,5 +443,712 @@ describe('learner-api worker (real SQLite + migrations)', () => {
       fetchFn,
     );
     expect(delAttRes.status).toBe(200);
+  });
+
+  it('rejects non-institutional accounts from joining courses by default, enforces server grading, immutability, reassignment, past-due, benchmark clamping, and account/course deletes', async () => {
+    // 1. Educator creates course & assignment with answerKey + redacted questionOverride
+    const courseRes = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/educator/courses', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://educators.mlsascp.prof',
+          Authorization: 'Bearer tok_educator',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ title: 'Chemistry 301' }),
+      }),
+      env,
+      fetchFn,
+    );
+    expect(courseRes.status).toBe(201);
+    const { course } = await courseRes.json();
+
+    // Non-institutional user (gmail.com) blocked from joining course
+    const anonJoinRes = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/enrollments/join', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          Authorization: 'Bearer tok_anon',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ inviteCode: course.inviteCode }),
+      }),
+      env,
+      fetchFn,
+    );
+    expect(anonJoinRes.status).toBe(403);
+    expect((await anonJoinRes.json()).error).toBe('institutional_email_required');
+
+    // Student subdomain is NOT considered an educator
+    const studentCreateCourseRes = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/educator/courses', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://educators.mlsascp.prof',
+          Authorization: 'Bearer tok_student',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ title: 'Student Fake Course' }),
+      }),
+      env,
+      fetchFn,
+    );
+    expect(studentCreateCourseRes.status).toBe(403);
+
+    // Student joins Chemistry 301
+    const joinRes = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/enrollments/join', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          Authorization: 'Bearer tok_student',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ inviteCode: course.inviteCode }),
+      }),
+      env,
+      fetchFn,
+    );
+    expect(joinRes.status).toBe(200);
+
+    // Assignment with future due date & answerKey
+    const futureDue = new Date(Date.now() + 86_400_000).toISOString();
+    const asgRes = await handleLearnerApiRequest(
+      new Request(`https://api.example.com/api/educator/courses/${course.id}/assignments`, {
+        method: 'POST',
+        headers: {
+          Origin: 'https://educators.mlsascp.prof',
+          Authorization: 'Bearer tok_educator',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          title: 'Graded Quiz',
+          mode: 'exam',
+          dueAt: futureDue,
+          maxAttempts: 2,
+          feedbackPolicy: 'after_due_date',
+          answerKey: { q_bank: 'B', remix_q: 'A' },
+          payload: {
+            questionIds: ['q_bank', 'remix_q'],
+            questionOverrides: {
+              remix_q: {
+                id: 'remix_q',
+                options: [
+                  { label: 'A', text: 'Right', weight: 100 },
+                  { label: 'B', text: 'Wrong', weight: 0 },
+                ],
+              },
+            },
+          },
+        }),
+      }),
+      env,
+      fetchFn,
+    );
+    expect(asgRes.status).toBe(201);
+    const { assignment } = await asgRes.json();
+
+    // Student submits spoofed scorePct=100, isCorrect=true, but actually picks wrong options
+    const submitRes = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/attempts/att_graded_1', {
+        method: 'PUT',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          Authorization: 'Bearer tok_student',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          kind: 'fixed',
+          sourceType: 'assigned',
+          assignmentId: assignment.id,
+          title: 'Graded Quiz',
+          mode: 'exam',
+          status: 'completed',
+          totalQuestions: 2,
+          correctCount: 2,
+          scorePct: 100,
+          startedAt: new Date().toISOString(),
+          completedAt: new Date().toISOString(),
+          payload: {
+            items: [
+              { questionId: 'q_bank', disciplineCode: 'CH', topicCode: 'CH_01', selectedOption: 'A', isCorrect: true, timeSpentMs: 9e15 },
+              { questionId: 'remix_q', disciplineCode: 'CH', topicCode: 'CH_01', selectedOption: 'A', isCorrect: true, timeSpentMs: 5000 },
+            ],
+          },
+        }),
+      }),
+      env,
+      fetchFn,
+    );
+    expect(submitRes.status).toBe(200);
+    const submitData = await submitRes.json();
+    expect(submitData.graded).toEqual({
+      totalQuestions: 2,
+      correctCount: 1,
+      scorePct: 50,
+    });
+
+    // Completed assigned attempt is immutable
+    const mutateRes = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/attempts/att_graded_1', {
+        method: 'PUT',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          Authorization: 'Bearer tok_student',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          kind: 'fixed',
+          sourceType: 'assigned',
+          assignmentId: assignment.id,
+          title: 'Graded Quiz',
+          mode: 'exam',
+          status: 'completed',
+          totalQuestions: 2,
+          correctCount: 2,
+          startedAt: new Date().toISOString(),
+          completedAt: new Date().toISOString(),
+          payload: {},
+        }),
+      }),
+      env,
+      fetchFn,
+    );
+    expect(mutateRes.status).toBe(409);
+    expect((await mutateRes.json()).error).toBe('completed_assignment_immutable');
+
+    // Unassigned -> assigned reassignment is blocked
+    await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/attempts/att_free', {
+        method: 'PUT',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          Authorization: 'Bearer tok_student',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          kind: 'fixed',
+          sourceType: 'custom',
+          title: 'Free Practice',
+          mode: 'tutor',
+          status: 'in_progress',
+          totalQuestions: 1,
+          correctCount: 0,
+          startedAt: new Date().toISOString(),
+          payload: {},
+        }),
+      }),
+      env,
+      fetchFn,
+    );
+    const reassignRes = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/attempts/att_free', {
+        method: 'PUT',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          Authorization: 'Bearer tok_student',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          kind: 'fixed',
+          sourceType: 'assigned',
+          assignmentId: assignment.id,
+          title: 'Free Practice',
+          mode: 'tutor',
+          status: 'in_progress',
+          totalQuestions: 1,
+          correctCount: 0,
+          startedAt: new Date().toISOString(),
+          payload: {},
+        }),
+      }),
+      env,
+      fetchFn,
+    );
+    expect(reassignRes.status).toBe(409);
+    expect((await reassignRes.json()).error).toBe('cannot_reassign_attempt');
+
+    // Past-due assignment rejects new attempts with 409 assignment_past_due
+    const pastDue = new Date(Date.now() - 86_400_000).toISOString();
+    const pastAsgRes = await handleLearnerApiRequest(
+      new Request(`https://api.example.com/api/educator/courses/${course.id}/assignments`, {
+        method: 'POST',
+        headers: {
+          Origin: 'https://educators.mlsascp.prof',
+          Authorization: 'Bearer tok_educator',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ title: 'Expired Quiz', dueAt: pastDue, payload: { questionIds: ['q_1'] } }),
+      }),
+      env,
+      fetchFn,
+    );
+    const { assignment: pastAsg } = await pastAsgRes.json();
+    const pastSubmitRes = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/attempts/att_past', {
+        method: 'PUT',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          Authorization: 'Bearer tok_student',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          kind: 'fixed',
+          sourceType: 'assigned',
+          assignmentId: pastAsg.id,
+          title: 'Expired Quiz',
+          mode: 'exam',
+          status: 'completed',
+          totalQuestions: 1,
+          correctCount: 1,
+          startedAt: new Date().toISOString(),
+          completedAt: new Date().toISOString(),
+          payload: {},
+        }),
+      }),
+      env,
+      fetchFn,
+    );
+    expect(pastSubmitRes.status).toBe(409);
+    expect((await pastSubmitRes.json()).error).toBe('assignment_past_due');
+
+    // Benchmark poisoning: invalid selectedOption and extreme scorePct/timeSpentMs are ignored/clamped
+    const poisonRes = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/attempts/att_poison', {
+        method: 'PUT',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          Authorization: 'Bearer tok_student',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          kind: 'fixed',
+          sourceType: 'custom',
+          title: 'Poison Test',
+          mode: 'tutor',
+          status: 'completed',
+          totalQuestions: 1,
+          correctCount: 1,
+          scorePct: 1e15,
+          startedAt: new Date().toISOString(),
+          completedAt: new Date().toISOString(),
+          payload: {
+            items: [
+              { questionId: 'q_poison', disciplineCode: 'CH', topicCode: 'CH_01', selectedOption: 'INVALID_OPTION_LABEL', isCorrect: true, timeSpentMs: 9e15 },
+            ],
+          },
+        }),
+      }),
+      env,
+      fetchFn,
+    );
+    expect(poisonRes.status).toBe(200);
+
+    // DELETE /api/me removes learner data
+    const delMeRes = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/me', {
+        method: 'DELETE',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          Authorization: 'Bearer tok_student',
+        },
+      }),
+      env,
+      fetchFn,
+    );
+    expect(delMeRes.status).toBe(200);
+    expect((await delMeRes.json()).ok).toBe(true);
+
+    // DELETE /api/educator/courses/:id deletes course
+    const delCourseRes = await handleLearnerApiRequest(
+      new Request(`https://api.example.com/api/educator/courses/${course.id}`, {
+        method: 'DELETE',
+        headers: {
+          Origin: 'https://educators.mlsascp.prof',
+          Authorization: 'Bearer tok_educator',
+        },
+      }),
+      env,
+      fetchFn,
+    );
+    expect(delCourseRes.status).toBe(200);
+    expect((await delCourseRes.json()).ok).toBe(true);
+  });
+
+  it('enforces enrollment, streaming size limits, anti-tamper grading, structured pool denominators, server timer, pre-submit exam redaction, EDUCATOR_REQUIRE_APPROVAL, and preview endpoint', async () => {
+    // 1. Streaming chunked body > 512 KB without Content-Length returns 413
+    const hugeStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(JSON.stringify({ title: 'x'.repeat(600_000) })));
+        controller.close();
+      },
+    });
+    const tooLargeRes = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/educator/courses', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://educators.mlsascp.prof',
+          Authorization: 'Bearer tok_educator',
+          'Content-Type': 'application/json',
+        },
+        body: hugeStream,
+        duplex: 'half',
+      } as RequestInit),
+      env,
+      fetchFn,
+    );
+    expect(tooLargeRes.status).toBe(413);
+
+    // 2. EDUCATOR_REQUIRE_APPROVAL blocks unapproved .edu user unless allowlisted
+    clearAuthCacheForTests();
+    const strictEnv: LearnerApiEnv = {
+      ...env,
+      EDUCATOR_REQUIRE_APPROVAL: 'true',
+      EDUCATOR_EMAIL_ALLOWLIST: '',
+    };
+    const blockedEduRes = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/educator/courses', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://educators.mlsascp.prof',
+          Authorization: 'Bearer tok_educator',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ title: 'Blocked Course' }),
+      }),
+      strictEnv,
+      fetchFn,
+    );
+    expect(blockedEduRes.status).toBe(403);
+    clearAuthCacheForTests();
+
+    // 3. Domain checks: deep student subdomain rejected, cfcc.edu & mail.ccf.org accepted
+    expect(isVerifiedEducatorEmail('u@chem.students.augusta.edu', ALLOWED_EDUCATOR_DOMAINS)).toBe(false);
+    expect(isVerifiedEducatorEmail('prof@cfcc.edu', ALLOWED_EDUCATOR_DOMAINS)).toBe(true);
+    expect(isVerifiedEducatorEmail('director@mail.ccf.org', ALLOWED_EDUCATOR_DOMAINS)).toBe(true);
+
+    // 4. Create course & validate preview endpoint discloses domain without local-part
+    const courseRes = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/educator/courses', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://educators.mlsascp.prof',
+          Authorization: 'Bearer tok_educator',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ title: 'Security Test Course', term: 'Spring 2027' }),
+      }),
+      env,
+      fetchFn,
+    );
+    expect(courseRes.status).toBe(201);
+    const { course } = await courseRes.json();
+
+    const previewRes = await handleLearnerApiRequest(
+      new Request(`https://api.example.com/api/enrollments/preview?code=${course.inviteCode}`, {
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          Authorization: 'Bearer tok_student',
+        },
+      }),
+      env,
+      fetchFn,
+    );
+    expect(previewRes.status).toBe(200);
+    const previewData = await previewRes.json();
+    expect(previewData.course).toEqual({
+      id: course.id,
+      title: 'Security Test Course',
+      term: 'Spring 2027',
+      educatorLogin: 'prof_smith',
+      educatorDomain: 'augusta.edu',
+    });
+
+    // 5. Reject invalid feedbackPolicy & after_due_date without dueAt
+    const badPolicyRes = await handleLearnerApiRequest(
+      new Request(`https://api.example.com/api/educator/courses/${course.id}/assignments`, {
+        method: 'POST',
+        headers: {
+          Origin: 'https://educators.mlsascp.prof',
+          Authorization: 'Bearer tok_educator',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ title: 'Bad Policy', feedbackPolicy: 'magic_leak' }),
+      }),
+      env,
+      fetchFn,
+    );
+    expect(badPolicyRes.status).toBe(400);
+
+    const missingDueRes = await handleLearnerApiRequest(
+      new Request(`https://api.example.com/api/educator/courses/${course.id}/assignments`, {
+        method: 'POST',
+        headers: {
+          Origin: 'https://educators.mlsascp.prof',
+          Authorization: 'Bearer tok_educator',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ title: 'No Due', feedbackPolicy: 'after_due_date' }),
+      }),
+      env,
+      fetchFn,
+    );
+    expect(missingDueRes.status).toBe(400);
+
+    // 6. Create structured pool assignment (pickCount: 1 from 3-Q group, mode: exam, feedbackPolicy: immediate)
+    const structAsgRes = await handleLearnerApiRequest(
+      new Request(`https://api.example.com/api/educator/courses/${course.id}/assignments`, {
+        method: 'POST',
+        headers: {
+          Origin: 'https://educators.mlsascp.prof',
+          Authorization: 'Bearer tok_educator',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          title: 'Structured Pool Exam',
+          mode: 'exam',
+          timeLimitSeconds: 60,
+          feedbackPolicy: 'immediate',
+          answerKey: { q_p1: 'A', q_p2: 'B', q_p3: 'C' },
+          payload: {
+            questionIds: ['q_p1', 'q_p2', 'q_p3'],
+            structure: {
+              items: [
+                {
+                  type: 'group',
+                  id: 'grp_1',
+                  title: 'Pool',
+                  pickCount: 1,
+                  points: 2,
+                  questionIds: ['q_p1', 'q_p2', 'q_p3'],
+                },
+              ],
+            },
+            questionOverrides: {
+              q_p1: {
+                id: 'q_p1',
+                hint: 'Exam secret hint',
+                options: [
+                  { label: 'A', text: 'Right', weight: 100, feedback: 'Exam rationale' },
+                  { label: 'B', text: 'Wrong', weight: 0, feedback: 'No' },
+                ],
+              },
+            },
+          },
+        }),
+      }),
+      env,
+      fetchFn,
+    );
+    expect(structAsgRes.status).toBe(201);
+    const { assignment: structAsg } = await structAsgRes.json();
+
+    // 7. Unenrolled student cannot submit to assignment (403)
+    const unenrolledRes = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/attempts/att_unenrolled', {
+        method: 'PUT',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          Authorization: 'Bearer tok_student',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          kind: 'fixed',
+          sourceType: 'assigned',
+          assignmentId: structAsg.id,
+          title: 'Structured Pool Exam',
+          mode: 'exam',
+          status: 'completed',
+          totalQuestions: 1,
+          correctCount: 1,
+          startedAt: new Date().toISOString(),
+          completedAt: new Date().toISOString(),
+          payload: { items: [{ questionId: 'q_p1', disciplineCode: 'CH', topicCode: 'CH_01', selectedOption: 'A', isCorrect: true }] },
+        }),
+      }),
+      env,
+      fetchFn,
+    );
+    expect(unenrolledRes.status).toBe(403);
+    expect((await unenrolledRes.json()).error).toBe('not_enrolled_in_course');
+
+    // Join course
+    await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/enrollments/join', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          Authorization: 'Bearer tok_student',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ inviteCode: course.inviteCode }),
+      }),
+      env,
+      fetchFn,
+    );
+
+    // 8. Pre-submission exam redaction even when feedbackPolicy is 'immediate'
+    const enrBefore = await (
+      await handleLearnerApiRequest(
+        new Request('https://api.example.com/api/enrollments', {
+          headers: {
+            Origin: 'https://learners.mlsascp.prof',
+            Authorization: 'Bearer tok_student',
+          },
+        }),
+        env,
+        fetchFn,
+      )
+    ).json();
+    const preSubmitQ = enrBefore.enrollments[0].assignments[0].payload.questionOverrides.q_p1;
+    expect(preSubmitQ.hint).toBe('');
+    expect(preSubmitQ.options[0].weight).toBe(0);
+
+    // 9. Empty items tamper returns 0% (not client spoofed 100%)
+    const emptyTamperRes = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/attempts/att_empty_tamper', {
+        method: 'PUT',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          Authorization: 'Bearer tok_student',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          kind: 'fixed',
+          sourceType: 'assigned',
+          assignmentId: structAsg.id,
+          title: 'Structured Pool Exam',
+          mode: 'exam',
+          status: 'completed',
+          totalQuestions: 1,
+          correctCount: 1,
+          scorePct: 100,
+          startedAt: new Date().toISOString(),
+          completedAt: new Date().toISOString(),
+          payload: { items: [] },
+        }),
+      }),
+      env,
+      fetchFn,
+    );
+    expect(emptyTamperRes.status).toBe(200);
+    expect((await emptyTamperRes.json()).graded).toEqual({
+      totalQuestions: 1,
+      correctCount: 0,
+      scorePct: 0,
+    });
+
+    // 10. Structured pool grading uses pickCount=1 (not pool size=3) and deduplicates QIDs
+    const structOkRes = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/attempts/att_struct_ok', {
+        method: 'PUT',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          Authorization: 'Bearer tok_student',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          kind: 'fixed',
+          sourceType: 'assigned',
+          assignmentId: structAsg.id,
+          title: 'Structured Pool Exam',
+          mode: 'exam',
+          status: 'completed',
+          totalQuestions: 2,
+          correctCount: 2,
+          startedAt: new Date().toISOString(),
+          completedAt: new Date().toISOString(),
+          payload: {
+            items: [
+              { questionId: 'q_p1', disciplineCode: 'CH', topicCode: 'CH_01', selectedOption: 'A', isCorrect: true },
+              { questionId: 'q_p1', disciplineCode: 'CH', topicCode: 'CH_01', selectedOption: 'A', isCorrect: true },
+              { questionId: 'spoof_not_in_asg', disciplineCode: 'CH', topicCode: 'CH_01', selectedOption: 'A', isCorrect: true },
+            ],
+          },
+        }),
+      }),
+      env,
+      fetchFn,
+    );
+    expect(structOkRes.status).toBe(200);
+    expect((await structOkRes.json()).graded).toEqual({
+      totalQuestions: 1,
+      correctCount: 1,
+      scorePct: 100,
+    });
+
+    // 11. Time limit exceeded returns 422
+    const lateRes = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/attempts/att_late', {
+        method: 'PUT',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          Authorization: 'Bearer tok_student',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          kind: 'fixed',
+          sourceType: 'assigned',
+          assignmentId: structAsg.id,
+          title: 'Structured Pool Exam',
+          mode: 'exam',
+          status: 'completed',
+          elapsedSeconds: 500,
+          totalQuestions: 1,
+          correctCount: 1,
+          startedAt: new Date().toISOString(),
+          completedAt: new Date().toISOString(),
+          payload: { items: [{ questionId: 'q_p1', disciplineCode: 'CH', topicCode: 'CH_01', selectedOption: 'A', isCorrect: true }] },
+        }),
+      }),
+      env,
+      fetchFn,
+    );
+    expect(lateRes.status).toBe(422);
+    expect((await lateRes.json()).error).toBe('time_limit_exceeded');
+
+    // 12. Non-institutional account cannot pollute global benchmarks
+    const anonBenchRes = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/attempts/att_anon_no_bench', {
+        method: 'PUT',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          Authorization: 'Bearer tok_anon',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          kind: 'fixed',
+          sourceType: 'custom',
+          title: 'Anon Practice',
+          mode: 'tutor',
+          status: 'completed',
+          totalQuestions: 1,
+          correctCount: 1,
+          startedAt: new Date().toISOString(),
+          completedAt: new Date().toISOString(),
+          payload: {
+            items: [
+              { questionId: 'q_anon_guard', disciplineCode: 'CH', topicCode: 'CH_01', selectedOption: 'A', isCorrect: true, timeSpentMs: 1000 },
+            ],
+          },
+        }),
+      }),
+      env,
+      fetchFn,
+    );
+    expect(anonBenchRes.status).toBe(200);
+    const guardBench = await (
+      await handleLearnerApiRequest(
+        new Request('https://api.example.com/api/benchmarks/questions', {
+          method: 'POST',
+          headers: { Origin: 'https://learners.mlsascp.prof', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ questionIds: ['q_anon_guard'] }),
+        }),
+        env,
+        fetchFn,
+      )
+    ).json();
+    expect(guardBench.questions.q_anon_guard.attemptCount).toBe(0);
   });
 });

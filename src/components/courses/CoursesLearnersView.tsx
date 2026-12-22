@@ -17,6 +17,7 @@ import { getLearnerAppBaseUrl } from '@/config/appMode';
 import {
   createEducatorCourse,
   deleteCourseAssignment,
+  deleteEducatorCourse,
   fetchCourseRoster,
   fetchCourseSharedAttempts,
   fetchEducatorCourses,
@@ -288,6 +289,30 @@ export function CoursesLearnersView({
                       </Button>
                       <Button variant="outline" size="sm" onClick={() => handleDownloadCsv('canvas')} className="gap-1">
                         <Download className="h-3.5 w-3.5" /> Canvas CSV
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="text-rose-600 hover:bg-rose-50 dark:text-rose-400"
+                        onClick={async () => {
+                          if (!githubToken) return;
+                          if (
+                            !window.confirm(
+                              `Permanently delete "${activeCourse.title}" along with its roster, assignments, and shared attempt links?`,
+                            )
+                          ) {
+                            return;
+                          }
+                          await deleteEducatorCourse(githubToken, activeCourse.id);
+                          setActiveCourseId(null);
+                          setRoster([]);
+                          setAssignments([]);
+                          setSharedAttempts([]);
+                          await loadCourses();
+                          onNotice?.(`Deleted course "${activeCourse.title}" and its roster data.`);
+                        }}
+                      >
+                        Delete Course
                       </Button>
                     </div>
                   </Card>

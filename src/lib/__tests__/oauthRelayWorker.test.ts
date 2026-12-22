@@ -130,7 +130,7 @@ describe('github-oauth-relay worker', () => {
     );
     expect(res.status).toBe(200);
     expect(res.headers.get('Access-Control-Allow-Origin')).toBe('https://learners.mlsascp.prof');
-    const sentBody = JSON.parse((fetchMock.mock.calls[0]?.[1] as RequestInit).body as string);
+    const sentBody = JSON.parse(((fetchMock.mock.calls[0]?.[1] as RequestInit | undefined)?.body) as string);
     expect(sentBody.client_id).toBe('learner-id-999');
     expect(sentBody.client_secret).toBe('learner-secret-888');
   });
@@ -266,7 +266,7 @@ describe('github-oauth-relay worker', () => {
       ssoEnv,
     );
     expect(logoutRes.status).toBe(200);
-    await expect(logoutRes.json()).resolves.toEqual({ ok: true });
+    await expect(logoutRes.json()).resolves.toMatchObject({ ok: true });
     const clearCookie = logoutRes.headers.get('Set-Cookie') ?? '';
     expect(clearCookie).toContain('mls_oer_sso=');
     expect(clearCookie).toContain('Max-Age=0');
@@ -322,5 +322,210 @@ describe('github-oauth-relay worker', () => {
     const localCookie = localRes.headers.get('Set-Cookie') ?? '';
     expect(localCookie).toContain('mls_oer_sso=');
     expect(localCookie).not.toContain('Domain=');
+  });
+
+  it('forwards valid PKCE code_verifier and rejects invalid code_verifier with 400', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          access_token: 'gho_pkce',
+          token_type: 'bearer',
+          scope: 'read:user user:email',
+          refresh_token: 'should_be_stripped',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const badVerifierRes = await worker.fetch(
+      new Request('https://relay.example.com/oauth/exchange', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://educators.mlsascp.prof',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ code: 'abc', code_verifier: 'too-short' }),
+      }),
+      BASE_ENV,
+    );
+    expect(badVerifierRes.status).toBe(400);
+    await expect(badVerifierRes.json()).resolves.toEqual({ error: 'invalid_code_verifier' });
+
+    const validVerifier = 'a'.repeat(43);
+    const okRes = await worker.fetch(
+      new Request('https://relay.example.com/oauth/exchange', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://educators.mlsascp.prof',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ code: 'abc', code_verifier: validVerifier }),
+      }),
+      BASE_ENV,
+    );
+    expect(okRes.status).toBe(200);
+    const sent = JSON.parse(((fetchMock.mock.calls[0]?.[1] as RequestInit | undefined)?.body) as string);
+    expect(sent.code_verifier).toBe(validVerifier);
+    const data = await okRes.json();
+    expect(data.access_token).toBe('gho_pkce');
+    expect(data.refresh_token).toBeUndefined();
+  });
+
+  it('uses v2 HKDF cookie format, supports secret rotation, and blocks elevated scopes on Learner origin', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            access_token: 'gho_elevated',
+            scope: 'read:user user:email gist public_repo',
+            token_type: 'bearer',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      ),
+    );
+
+    const oldEnv: Env = {
+      ...BASE_ENV,
+      ALLOWED_ORIGINS: 'https://educators.mlsascp.prof,https://learners.mlsascp.prof',
+      SESSION_COOKIE_SECRET: 'old-secret-key-at-least-32-chars-long!',
+      SESSION_COOKIE_DOMAIN: '.mlsascp.prof',
+    };
+    const rotatedEnv: Env = {
+      ...oldEnv,
+      SESSION_COOKIE_SECRET:
+        'new-secret-key-at-least-32-chars-long!,old-secret-key-at-least-32-chars-long!',
+    };
+
+    const exRes = await worker.fetch(
+      new Request('https://auth.mlsascp.prof/oauth/exchange', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://educators.mlsascp.prof',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ code: 'elevated-code' }),
+      }),
+      oldEnv,
+    );
+    const setCookie = exRes.headers.get('Set-Cookie') ?? '';
+    expect(setCookie).toContain('mls_oer_sso=v2.');
+    const cookiePair = setCookie.split(';')[0];
+
+    // Educator origin hydrates using rotated secret list (old secret still accepted)
+    const educatorHydrate = await worker.fetch(
+      new Request('https://auth.mlsascp.prof/oauth/session', {
+        method: 'GET',
+        headers: {
+          Origin: 'https://educators.mlsascp.prof',
+          Cookie: cookiePair,
+        },
+      }),
+      rotatedEnv,
+    );
+    expect(await educatorHydrate.json()).toEqual({
+      access_token: 'gho_elevated',
+      scope: 'read:user user:email gist public_repo',
+      app: 'educator',
+      sso_configured: true,
+    });
+
+    // Learner origin must NOT receive elevated gist/public_repo token
+    const learnerHydrate = await worker.fetch(
+      new Request('https://auth.mlsascp.prof/oauth/session', {
+        method: 'GET',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          Cookie: cookiePair,
+        },
+      }),
+      rotatedEnv,
+    );
+    expect(await learnerHydrate.json()).toEqual({
+      access_token: null,
+      sso_configured: true,
+      scope_restricted: true,
+    });
+  });
+
+  it('forces learner origin exchanges onto learner credentials even if app=educator is spoofed', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ access_token: 'gho_lrn', token_type: 'bearer' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const multiEnv: Env = {
+      ...BASE_ENV,
+      LEARNER_GITHUB_CLIENT_ID: 'learner-id-999',
+      LEARNER_GITHUB_CLIENT_SECRET: 'learner-secret-888',
+      ALLOWED_ORIGINS: 'https://educators.mlsascp.prof,https://learners.mlsascp.prof',
+    };
+
+    const res = await worker.fetch(
+      new Request('https://auth.mlsascp.prof/oauth/exchange', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ code: 'abc123', app: 'educator' }),
+      }),
+      multiEnv,
+    );
+    expect(res.status).toBe(200);
+    const upstreamBody = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+    expect(upstreamBody.client_id).toBe('learner-id-999');
+  });
+
+  it('revokes OAuth token upstream on POST /oauth/logout and clears SSO cookie', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res = await worker.fetch(
+      new Request('https://auth.mlsascp.prof/oauth/logout', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://educators.mlsascp.prof',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ access_token: 'gho_revoke_me', app: 'educator' }),
+      }),
+      BASE_ENV,
+    );
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true, revoked: true });
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://api.github.com/applications/client-id-123/token',
+      expect.objectContaining({ method: 'DELETE' }),
+    );
+    expect(res.headers.get('Set-Cookie')).toContain('Max-Age=0');
+  });
+
+  it('returns 413 for streaming chunked body exceeding 16 KB without Content-Length', async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(JSON.stringify({ code: 'a'.repeat(20_000) })));
+        controller.close();
+      },
+    });
+    const res = await worker.fetch(
+      new Request('https://relay.example.com/oauth/exchange', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://educators.mlsascp.prof',
+          'Content-Type': 'application/json',
+        },
+        body: stream,
+        duplex: 'half',
+      } as RequestInit),
+      BASE_ENV,
+    );
+    expect(res.status).toBe(413);
+    expect(await res.json()).toEqual({ error: 'payload_too_large' });
   });
 });

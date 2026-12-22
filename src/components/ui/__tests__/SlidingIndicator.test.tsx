@@ -141,13 +141,13 @@ describe('SlidingIndicator', () => {
     expect(indicator).not.toHaveClass('sliding-pill-indicator-animated');
     expect(indicator.style.width).toBe('80px');
     expect(indicator.style.height).toBe('32px');
-    expect(indicator.style.transform).toBe('translate3d(4px, 4px, 0)');
+    expect(indicator.style.transform).toMatch(/^translate3d\(4px,\s*4px,\s*0(px)?\)$/);
 
     await user.click(screen.getByRole('button', { name: 'Beta' }));
     expect(indicator).toHaveClass('sliding-pill-indicator-animated');
     expect(indicator.style.width).toBe('100px');
     expect(indicator.style.height).toBe('32px');
-    expect(indicator.style.transform).toBe('translate3d(88px, 4px, 0)');
+    expect(indicator.style.transform).toMatch(/^translate3d\(88px,\s*4px,\s*0(px)?\)$/);
   });
 
   it('snaps without animation when ResizeObserver fires with updated geometry', async () => {
@@ -169,6 +169,6 @@ describe('SlidingIndicator', () => {
     expect(indicator).not.toHaveClass('sliding-pill-indicator-animated');
     expect(indicator.style.width).toBe('120px');
     expect(indicator.style.height).toBe('36px');
-    expect(indicator.style.transform).toBe('translate3d(12px, 44px, 0)');
+    expect(indicator.style.transform).toMatch(/^translate3d\(12px,\s*44px,\s*0(px)?\)$/);
   });
 });

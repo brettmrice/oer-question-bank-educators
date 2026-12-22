@@ -60,6 +60,7 @@ import {
   type PrebuiltSharePayload,
 } from '@/lib/prebuiltShare';
 import { detectEnemyPairs } from '@/lib/quizAnalytics';
+import { sanitizeGitHubUrl } from '@/lib/urlSafety';
 import {
   addQuestionsToQuiz,
   addQuizGroup,
@@ -2127,15 +2128,17 @@ export function QuizManagerDrawer({
                     <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-950 space-y-1.5">
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-semibold">Public Pre-Built Gist Published</span>
-                        <a
-                          href={publishedPrebuiltGist.htmlUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 font-medium underline"
-                        >
-                          View on GitHub
-                          <ExternalLink className="h-3 w-3" />
-                        </a>
+                        {sanitizeGitHubUrl(publishedPrebuiltGist.htmlUrl) && (
+                          <a
+                            href={sanitizeGitHubUrl(publishedPrebuiltGist.htmlUrl)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 font-medium underline"
+                          >
+                            View on GitHub
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                        )}
                       </div>
                       <div className="flex flex-wrap gap-2">
                         <Button

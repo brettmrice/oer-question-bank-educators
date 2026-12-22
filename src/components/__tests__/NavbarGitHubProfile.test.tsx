@@ -593,7 +593,7 @@ describe('Cross-subdomain SSO & scope upgrade helpers', () => {
   it('hydrates session from /oauth/session when local storage is empty and logs out via /oauth/logout', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString();
-      if (url === 'https://auth.mlsascp.prof/oauth/session') {
+      if (url.startsWith('https://auth.mlsascp.prof/oauth/session')) {
         expect(init?.credentials).toBe('include');
         return new Response(
           JSON.stringify({

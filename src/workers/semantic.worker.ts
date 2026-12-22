@@ -9,6 +9,10 @@ env.allowLocalModels = false;
 env.useBrowserCache = true;
 
 const BGE_QUERY_PREFIX = 'Represent this sentence for searching relevant passages: ';
+const ALLOWED_EMBEDDING_MODELS = new Set(['Xenova/bge-small-en-v1.5']);
+const PINNED_MODEL_REVISIONS: Record<string, string> = {
+  'Xenova/bge-small-en-v1.5': 'ea104dacec62c0de699686887e3f920caeb4f3e3',
+};
 
 let extractor: FeatureExtractionPipeline | null = null;
 let loadedModelId: string | null = null;
@@ -51,6 +55,13 @@ self.onmessage = async (event: MessageEvent<WorkerInMessage>) => {
 
   try {
     if (msg.type === 'INIT_MODEL') {
+      if (!ALLOWED_EMBEDDING_MODELS.has(msg.modelId)) {
+        self.postMessage({
+          type: 'WORKER_ERROR',
+          error: `Unsupported embedding model identifier: ${msg.modelId}`,
+        });
+        return;
+      }
       if (extractor && loadedModelId === msg.modelId) {
         self.postMessage({ type: 'MODEL_READY', modelId: msg.modelId });
         return;
@@ -60,6 +71,7 @@ self.onmessage = async (event: MessageEvent<WorkerInMessage>) => {
 
       const pipe = await pipeline('feature-extraction', msg.modelId, {
         dtype: 'q8',
+        revision: PINNED_MODEL_REVISIONS[msg.modelId],
         progress_callback: (info: Record<string, unknown>) => {
           const status = String(info.status ?? '');
           const file = String(info.file ?? '');

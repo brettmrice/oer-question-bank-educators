@@ -44,7 +44,7 @@ export interface NavbarProps {
   onOpenCourses?: () => void;
   onOpenFeedback: () => void;
   onGitHubLogin?: (options?: { sharedDevice?: boolean }) => void;
-  onGitHubLogout?: () => void;
+  onGitHubLogout?: (options?: { clearUserCache?: boolean }) => void;
   onClearLocalData?: () => Promise<void> | void;
   onOpenMobileQuizBuilder?: () => void;
   onNotice?: (message: string) => void;
@@ -289,6 +289,7 @@ export function Navbar({
                                 setProfileOpen(false);
                                 startGitHubOAuthFlow({
                                   sharedDevice: githubSession.sharedDevice,
+                                  elevateScopes: true,
                                 });
                               }}
                               className="w-full h-7 text-[11px] bg-[var(--bg-surface)]"
@@ -378,18 +379,32 @@ export function Navbar({
                       {onGitHubLogout && (
                         <>
                           <Separator />
-                          <button
-                            type="button"
-                            role="menuitem"
-                            onClick={() => {
-                              setProfileOpen(false);
-                              onGitHubLogout();
-                            }}
-                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-rose-700 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
-                          >
-                            <LogOut className="h-3.5 w-3.5" />
-                            Sign Out
-                          </button>
+                          <div className="space-y-1">
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setProfileOpen(false);
+                                onGitHubLogout({ clearUserCache: true });
+                              }}
+                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-amber-800 hover:bg-amber-50 dark:text-amber-300 dark:hover:bg-amber-950/40 transition-colors cursor-pointer"
+                            >
+                              <LogOut className="h-3.5 w-3.5" />
+                              Clear Device Cache &amp; Disconnect
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setProfileOpen(false);
+                                onGitHubLogout();
+                              }}
+                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-rose-700 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
+                            >
+                              <LogOut className="h-3.5 w-3.5" />
+                              Sign Out
+                            </button>
+                          </div>
                         </>
                       )}
                     </div>

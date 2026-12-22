@@ -1,0 +1,38 @@
+{
+  "name": "mls-oer-github-oauth-relay",
+  "main": "worker.ts",
+  "compatibility_date": "2026-04-01",
+  "vars": {
+    "ALLOWED_ORIGINS": "https://educators.mlsascp.prof,https://learners.mlsascp.prof",
+    "SESSION_COOKIE_DOMAIN": ".mlsascp.prof",
+    "REQUIRE_REDIRECT_URI": "true"
+  },
+  "env": {
+    "dev": {
+      "vars": {
+        "ALLOWED_ORIGINS": "http://localhost:5173,http://127.0.0.1:5173,http://localhost:5174,http://127.0.0.1:5174,http://localhost:4173,http://127.0.0.1:4173,http://localhost:4174,http://127.0.0.1:4174",
+        "SESSION_COOKIE_DOMAIN": ".mlsascp.prof",
+        "REQUIRE_REDIRECT_URI": "false"
+      }
+    }
+  },
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1.0
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 0.1
+    }
+  }
+  // Configure encrypted secrets via Wrangler before deploying:
+  //   wrangler secret put GITHUB_CLIENT_ID
+  //   wrangler secret put GITHUB_CLIENT_SECRET
+  //   # Required for encrypted HttpOnly SSO cookie across *.mlsascp.prof (supports comma-separated rotation):
+  //   wrangler secret put SESSION_COOKIE_SECRET
+  // Optional separate GitHub OAuth App for learners.mlsascp.prof:
+  //   wrangler secret put LEARNER_GITHUB_CLIENT_ID
+  //   wrangler secret put LEARNER_GITHUB_CLIENT_SECRET
+}

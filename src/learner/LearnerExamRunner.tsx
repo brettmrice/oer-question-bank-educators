@@ -44,7 +44,7 @@ export interface LearnerExamRunnerProps {
   questionBenchmarks?: Record<string, QuestionBenchmark>;
   onToggleBookmark: (q: QuestionRecord) => void;
   onSaveProgress: (attempt: LearnerAttemptRecord) => Promise<void> | void;
-  onComplete: (attempt: LearnerAttemptRecord) => Promise<void> | void;
+  onComplete: (attempt: LearnerAttemptRecord) => Promise<LearnerAttemptRecord | void> | LearnerAttemptRecord | void;
   onExit: (info?: LearnerExamExitInfo) => void;
 }
 
@@ -191,6 +191,11 @@ export function LearnerExamRunner({
   });
   const [elapsedSeconds, setElapsedSeconds] = useState(() => resumeAttempt?.elapsedSeconds ?? 0);
   const [submitted, setSubmitted] = useState(false);
+  const [gradedResult, setGradedResult] = useState<{
+    correctCount: number;
+    totalQuestions: number;
+    scorePct: number | null;
+  } | null>(null);
 
   const startedAtRef = useRef<string>(resumeAttempt?.startedAt || new Date().toISOString());
   const questionStartMsRef = useRef<number>(Date.now());
@@ -351,7 +356,14 @@ export function LearnerExamRunner({
     setSubmitted(true);
     setStage('running');
     const record = buildAttemptRecord('completed', finalTimes);
-    await onComplete(record);
+    const saved = await onComplete(record);
+    if (saved && typeof saved === 'object') {
+      setGradedResult({
+        correctCount: saved.correctCount,
+        totalQuestions: saved.totalQuestions,
+        scorePct: saved.scorePct,
+      });
+    }
   };
 
   // Auto-submit on timer expiration
@@ -437,12 +449,18 @@ export function LearnerExamRunner({
     const summaryEntries = activeQuestionsList
       .map((q, idx) => ({ q, idx, key: itemKey(idx, q) }))
       .filter(({ key }) => !endless || Boolean(answers[key]));
-    const correctCount = summaryEntries.filter(({ q, key }) => {
+    const localCorrectCount = summaryEntries.filter(({ q, key }) => {
       const correctOpt = q.options.find((o) => o.weight === 100)?.label;
       return answers[key] && answers[key] === correctOpt;
     }).length;
+    const correctCount = gradedResult?.correctCount ?? localCorrectCount;
+    const displayTotal = gradedResult?.totalQuestions ?? summaryEntries.length;
     const pct =
-      summaryEntries.length > 0 ? Math.round((correctCount / summaryEntries.length) * 100) : 0;
+      gradedResult && typeof gradedResult.scorePct === 'number'
+        ? Math.round(gradedResult.scorePct)
+        : displayTotal > 0
+          ? Math.round((correctCount / displayTotal) * 100)
+          : 0;
 
     return (
       <div className="mx-auto max-w-4xl space-y-6 py-6">
@@ -455,7 +473,7 @@ export function LearnerExamRunner({
               <h2 className="text-2xl font-bold text-[var(--text-primary)]">{title}</h2>
               <p className="text-sm text-[var(--text-secondary)]">
                 Elapsed time: {formatDeliveryClock(elapsedSeconds)} • {correctCount} /{' '}
-                {summaryEntries.length} correct
+                {displayTotal} correct
               </p>
             </div>
             <div className="text-right">

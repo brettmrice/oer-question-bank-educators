@@ -13,6 +13,7 @@ import {
   buildVariantIndexQuery,
   buildWhereClause,
   EMPTY_BANK_SELECTION,
+  MAX_KEYWORD_SEARCH_TOKENS,
   escapeSqlString,
   formatParquetSource,
   selectTargetShards,
@@ -394,5 +395,13 @@ describe('queryBuilder', () => {
     });
     expect(where).toContain(`guidelines_json ILIKE '%"MLS"%' ESCAPE '\\'`);
     expect(where).toContain(`guidelines_json ILIKE '%"SBB"%' ESCAPE '\\'`);
+  });
+
+  it('caps keyword search tokens at MAX_KEYWORD_SEARCH_TOKENS in buildWhereClause', () => {
+    const manyTokens = Array.from({ length: MAX_KEYWORD_SEARCH_TOKENS + 8 }, (_, i) => `tok${i + 1}`).join(' ');
+    const where = buildWhereClause({ ...DEFAULT_FILTERS, keyword: manyTokens });
+    expect(where).toContain("'%tok1%'");
+    expect(where).toContain(`'%tok${MAX_KEYWORD_SEARCH_TOKENS}%'`);
+    expect(where).not.toContain(`'%tok${MAX_KEYWORD_SEARCH_TOKENS + 1}%'`);
   });
 });

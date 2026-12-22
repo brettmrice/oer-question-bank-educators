@@ -91,3 +91,54 @@ describe('learnerAttemptStore spaced repetition scheduling', () => {
     expect(await db.adaptiveAttempts.get('adp_1')).toBeUndefined();
   });
 });
+
+describe('flushSyncQueue resilience', () => {
+  it('drops permanent 4xx errors and flushes subsequent valid items while retaining 5xx failures', async () => {
+    const { vi } = await import('vitest');
+    const { enqueueSyncMutation, flushSyncQueue } = await import('@/lib/learnerApi');
+    const origUrl = import.meta.env.VITE_LEARNER_API_URL;
+    import.meta.env.VITE_LEARNER_API_URL = 'https://api.example.com';
+    await db.learnerSyncQueue.clear();
+
+    try {
+      await enqueueSyncMutation('/api/attempts/bad_1', 'PUT', { a: 1 });
+      await new Promise((r) => setTimeout(r, 5));
+      await enqueueSyncMutation('/api/attempts/good_2', 'PUT', { a: 2 });
+
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ error: 'completed_assignment_immutable' }), {
+            status: 409,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        )
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ ok: true }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      vi.stubGlobal('fetch', fetchMock);
+
+      const res = await flushSyncQueue('tok_test');
+      expect(res.flushed).toBe(1);
+      expect(res.remaining).toBe(0);
+
+      await enqueueSyncMutation('/api/attempts/retry_3', 'PUT', { a: 3 });
+      fetchMock.mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: 'service_unavailable' }), {
+          status: 503,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+      const res2 = await flushSyncQueue('tok_test');
+      expect(res2.flushed).toBe(0);
+      expect(res2.remaining).toBe(1);
+    } finally {
+      vi.unstubAllGlobals();
+      import.meta.env.VITE_LEARNER_API_URL = origUrl;
+      await db.learnerSyncQueue.clear();
+    }
+  });
+});

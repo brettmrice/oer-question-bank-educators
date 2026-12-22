@@ -6,11 +6,11 @@ on:
       - main
     paths-ignore:
       - "pipeline/**"
-      - "workers/**"
       - "local.py"
       - ".github/workflows/publish-data.yml"
       - ".github/workflows/validate-prebuilt.yml"
       - ".github/workflows/deploy-app.yml"
+      - ".github/workflows/test-pipeline.yml"
       - "docs/**"
       - "README.md"
   workflow_dispatch:
@@ -27,16 +27,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Setup Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "22"
           cache: "npm"
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Lint TypeScript & Workers
+        run: npm run lint
 
       - name: Run unit & component tests
         run: npm run test
@@ -64,6 +67,10 @@ jobs:
             echo "::notice::Skipping publish: set LEARNERS_DEPLOY_REPO variable and LEARNERS_DEPLOY_TOKEN secret to enable automatic deployment to learners.mlsascp.prof."
             exit 0
           fi
+          if ! [[ "$LEARNERS_DEPLOY_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+            echo "::error::Invalid LEARNERS_DEPLOY_REPO format: $LEARNERS_DEPLOY_REPO"
+            exit 1
+          fi
           cd dist
           git init
           git config user.name "github-actions[bot]"
@@ -71,4 +78,5 @@ jobs:
           git checkout -b gh-pages
           git add -A
           git commit -m "Deploy learners.mlsascp.prof from ${{ github.sha }}"
-          git push --force "https://x-access-token:${LEARNERS_DEPLOY_TOKEN}@github.com/${LEARNERS_DEPLOY_REPO}.git" gh-pages
+          AUTH_B64="$(printf 'x-access-token:%s' "$LEARNERS_DEPLOY_TOKEN" | base64 | tr -d '\n')"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH_B64}" push --force "https://github.com/${LEARNERS_DEPLOY_REPO}.git" gh-pages

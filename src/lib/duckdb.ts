@@ -39,7 +39,8 @@ import type {
 } from '@/types/question';
 
 let dbInitPromise: Promise<{ db: duckdb.AsyncDuckDB; conn: duckdb.AsyncDuckDBConnection }> | null = null;
-const registeredShards = new Set<string>();
+export const MAX_REGISTERED_PARQUET_SHARDS = 32;
+const registeredShards = new Map<string, string>();
 const inFlightRegistrations = new Map<string, Promise<void>>();
 
 export function resetRegisteredShardsCache(): void {
@@ -98,6 +99,8 @@ export async function ensureShardsRegisteredWithProgress(
     const key = shard.parquet.path;
     const versionKey = `${getDataBaseUrl()}::${key}::${shard.parquet.sha256}`;
     if (registeredShards.has(versionKey)) {
+      registeredShards.delete(versionKey);
+      registeredShards.set(versionKey, key);
       loaded += 1;
       onProgress?.(loaded, total, shard.shardId);
       continue;
@@ -109,7 +112,8 @@ export async function ensureShardsRegisteredWithProgress(
         regPromise = (async () => {
           const buffer = await loadOrFetchParquetShard(shard);
           await db.registerFileBuffer(key, buffer);
-          registeredShards.add(versionKey);
+          registeredShards.delete(versionKey);
+          registeredShards.set(versionKey, key);
         })().finally(() => {
           inFlightRegistrations.delete(versionKey);
         });
@@ -132,6 +136,25 @@ export async function ensureShardsRegisteredWithProgress(
       }
     });
     await Promise.all(workers);
+  }
+
+  if (registeredShards.size > MAX_REGISTERED_PARQUET_SHARDS) {
+    const pinnedVersionKeys = new Set(
+      shards.map((s) => `${getDataBaseUrl()}::${s.parquet.path}::${s.parquet.sha256}`),
+    );
+    const evictable: Array<[string, string]> = [];
+    for (const [verKey, filePath] of registeredShards.entries()) {
+      if (registeredShards.size - evictable.length <= MAX_REGISTERED_PARQUET_SHARDS) break;
+      if (!pinnedVersionKeys.has(verKey)) {
+        evictable.push([verKey, filePath]);
+      }
+    }
+    for (const [verKey, filePath] of evictable) {
+      registeredShards.delete(verKey);
+      if (typeof db.dropFile === 'function') {
+        await db.dropFile(filePath).catch(() => {});
+      }
+    }
   }
 }
 
@@ -281,9 +304,9 @@ export async function queryQuestions(
     let groupedEntries: Array<{ item: number; count: number; variantIds: string[] }>;
     if (idCol && simCol && typeof indexTable.numRows === 'number') {
       const nRows = indexTable.numRows;
-      const rowIndices = new Array<number>(nRows);
-      const ids = new Array<string>(nRows);
-      const sims = new Array<string[]>(nRows);
+      const rowIndices = Array.from<number>({ length: nRows });
+      const ids = Array.from<string>({ length: nRows });
+      const sims = Array.from<string[]>({ length: nRows });
       for (let i = 0; i < nRows; i += 1) {
         rowIndices[i] = i;
         ids[i] = String(idCol.get(i) ?? '');

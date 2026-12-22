@@ -1,5 +1,5 @@
 import { getAppMode } from '@/config/appMode';
-import { isVerifiedEducatorEmail } from '@/config/allowedEducatorDomains';
+import { isInstitutionalEmail, isVerifiedEducatorEmail } from '@/config/allowedEducatorDomains';
 import { getGitHubConfig } from '@/config/github';
 import {
   clearUserWorkspaceDb,
@@ -25,8 +25,35 @@ const SESSION_STORAGE_KEY = 'mls_oer_github_session';
 const LEARNER_SESSION_KEY = 'githubSession_learner';
 const LEARNER_SESSION_STORAGE_KEY = 'mls_oer_github_session_learner';
 const OAUTH_STATE_STORAGE_KEY = 'mls_oer_github_oauth_state';
+const OAUTH_PKCE_VERIFIER_KEY = 'mls_oer_github_pkce_verifier';
 const OAUTH_SHARED_DEVICE_KEY = 'mls_oer_oauth_shared_device';
 const PENDING_JOIN_CODE_KEY = 'mls_oer_pending_join_code';
+const SESSION_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
+const ELEVATED_SCOPES = new Set(['gist', 'public_repo', 'repo']);
+
+function sessionHasElevatedScope(scopes: readonly string[]): boolean {
+  return scopes.some((s) => ELEVATED_SCOPES.has(s.trim().toLowerCase()));
+}
+
+function bytesToBase64Url(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+async function createPkcePair(): Promise<{ verifier: string; challenge: string } | null> {
+  if (typeof crypto === 'undefined' || !crypto.subtle || typeof crypto.getRandomValues !== 'function') {
+    return null;
+  }
+  const raw = new Uint8Array(32);
+  crypto.getRandomValues(raw);
+  const verifier = bytesToBase64Url(raw);
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
+  const challenge = bytesToBase64Url(new Uint8Array(digest));
+  return { verifier, challenge };
+}
 
 function getModeSessionKeys(): { idbKey: string; storageKey: string } {
   return getAppMode() === 'learner'
@@ -168,6 +195,16 @@ export function isEducatorContributor(
   return session.verifiedEmails.some((email) => isEmailAllowed(email, allowlist));
 }
 
+export function isInstitutionalLearnerSession(
+  session: GitHubSession | null | undefined,
+  allowlist: string[] = getGitHubConfig().educatorEmailAllowlist,
+): boolean {
+  if (!session || !Array.isArray(session.verifiedEmails) || session.verifiedEmails.length === 0) {
+    return false;
+  }
+  return session.verifiedEmails.some((email) => isInstitutionalEmail(email, allowlist));
+}
+
 export function hasGitHubScope(
   session: GitHubSession | null | undefined,
   requiredScope: string,
@@ -204,6 +241,11 @@ function normalizeStoredSession(raw: unknown): GitHubSession | null {
   if (!session.accessToken || !session.username) {
     return null;
   }
+  const connectedAt = session.connectedAt ?? new Date().toISOString();
+  const connectedMs = Date.parse(connectedAt);
+  if (Number.isFinite(connectedMs) && Date.now() - connectedMs > SESSION_MAX_AGE_MS) {
+    return null;
+  }
   return {
     accessToken: session.accessToken,
     githubId: typeof session.githubId === 'number' ? session.githubId : undefined,
@@ -215,16 +257,17 @@ function normalizeStoredSession(raw: unknown): GitHubSession | null {
     verifiedEmails: Array.isArray(session.verifiedEmails)
       ? session.verifiedEmails.filter((e): e is string => typeof e === 'string')
       : [],
-    connectedAt: session.connectedAt ?? new Date().toISOString(),
+    connectedAt,
     sharedDevice: Boolean(session.sharedDevice),
   };
 }
 
 export async function getGitHubSession(): Promise<GitHubSession | null> {
+  const appMode = getAppMode();
   const modeKeys = getModeSessionKeys();
-  const candidates: Array<{ idbKey: string; storageKey: string }> =
-    getAppMode() === 'learner'
-      ? [modeKeys, { idbKey: SESSION_KEY, storageKey: SESSION_STORAGE_KEY }]
+  const candidates: Array<{ idbKey: string; storageKey: string; isFallback?: boolean }> =
+    appMode === 'learner'
+      ? [modeKeys, { idbKey: SESSION_KEY, storageKey: SESSION_STORAGE_KEY, isFallback: true }]
       : [modeKeys];
 
   for (const keys of candidates) {
@@ -234,17 +277,27 @@ export async function getGitHubSession(): Promise<GitHubSession | null> {
         if (raw) {
           const parsed = normalizeStoredSession(JSON.parse(raw));
           if (parsed) {
+            if (keys.isFallback && sessionHasElevatedScope(parsed.scopes)) {
+              continue;
+            }
             return parsed;
           }
+          window.sessionStorage.removeItem(keys.storageKey);
         }
       } catch {
         // ignore sessionStorage read/parse errors
       }
     }
     const record = await localDb.appState.get(keys.idbKey);
-    const parsed = normalizeStoredSession(record?.value);
-    if (parsed) {
-      return parsed;
+    if (record?.value) {
+      const parsed = normalizeStoredSession(record.value);
+      if (parsed) {
+        if (keys.isFallback && sessionHasElevatedScope(parsed.scopes)) {
+          continue;
+        }
+        return parsed;
+      }
+      await localDb.appState.delete(keys.idbKey);
     }
   }
   return null;
@@ -274,13 +327,23 @@ export async function saveGitHubSession(session: GitHubSession): Promise<void> {
   });
 }
 
-async function clearSharedSsoCookie(): Promise<void> {
+async function clearSharedSsoCookie(session?: GitHubSession | null): Promise<void> {
   const cfg = getGitHubConfig();
   if (!cfg.oauthRelayUrl) return;
   try {
+    const shouldRevoke = session && session.authMethod === 'oauth' && session.accessToken;
     await fetch(`${cfg.oauthRelayUrl}/oauth/logout`, {
       method: 'POST',
       credentials: 'include',
+      ...(shouldRevoke
+        ? {
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              access_token: session.accessToken,
+              app: getAppMode() === 'learner' ? 'learner' : 'educator',
+            }),
+          }
+        : {}),
     });
   } catch {
     // ignore network errors when clearing optional SSO cookie
@@ -293,8 +356,9 @@ export async function hydrateSharedGitHubSession(): Promise<GitHubSession | null
     return null;
   }
   let res: Response;
+  const appMode = getAppMode();
   try {
-    res = await fetch(`${cfg.oauthRelayUrl}/oauth/session`, {
+    res = await fetch(`${cfg.oauthRelayUrl}/oauth/session?app=${encodeURIComponent(appMode)}`, {
       method: 'GET',
       credentials: 'include',
     });
@@ -304,15 +368,19 @@ export async function hydrateSharedGitHubSession(): Promise<GitHubSession | null
   if (!res.ok) {
     return null;
   }
-  let payload: { access_token?: string | null; scope?: string };
+  let payload: { access_token?: string | null; scope?: string; scope_restricted?: boolean };
   try {
-    payload = (await res.json()) as { access_token?: string | null; scope?: string };
+    payload = (await res.json()) as {
+      access_token?: string | null;
+      scope?: string;
+      scope_restricted?: boolean;
+    };
   } catch {
     return null;
   }
   const accessToken =
     typeof payload?.access_token === 'string' ? payload.access_token.trim() : '';
-  if (!accessToken) {
+  if (!accessToken || payload.scope_restricted) {
     return null;
   }
   let viewer: Awaited<ReturnType<typeof fetchGitHubViewer>>;
@@ -326,6 +394,10 @@ export async function hydrateSharedGitHubSession(): Promise<GitHubSession | null
     typeof payload.scope === 'string' && payload.scope.trim().length > 0
       ? payload.scope.split(/[,\s]+/).filter(Boolean)
       : viewer.scopes;
+
+  if (appMode === 'learner' && sessionHasElevatedScope(parsedScopes)) {
+    return null;
+  }
 
   const session: GitHubSession = {
     accessToken,
@@ -374,7 +446,7 @@ export async function signOutGitHub(
   await Promise.all([
     localDb.appState.delete(SESSION_KEY),
     localDb.appState.delete(LEARNER_SESSION_KEY),
-    clearSharedSsoCookie(),
+    clearSharedSsoCookie(current),
   ]);
   setActiveWorkspaceScope('local');
 
@@ -409,7 +481,10 @@ export async function signInWithPersonalToken(
   return session;
 }
 
-export function buildGitHubAuthorizeUrl(): { url: string; state: string; redirectUri: string } {
+export function buildGitHubAuthorizeUrl(options: {
+  elevateScopes?: boolean;
+  codeChallenge?: string;
+} = {}): { url: string; state: string; redirectUri: string } {
   const cfg = getGitHubConfig();
   if (!cfg.clientId || !cfg.oauthRelayUrl) {
     throw new Error(
@@ -428,13 +503,21 @@ export function buildGitHubAuthorizeUrl(): { url: string; state: string; redirec
     // ignore storage restriction errors
   }
 
-  const scope = getAppMode() === 'learner' ? 'read:user user:email' : 'gist public_repo user:email';
+  // Least-privilege default: only request repo/gist scopes when user explicitly opts in.
+  const scope =
+    options.elevateScopes && getAppMode() !== 'learner'
+      ? 'gist public_repo user:email'
+      : 'read:user user:email';
   const params = new URLSearchParams({
     client_id: cfg.clientId,
     redirect_uri: redirectUri,
     scope,
     state,
   });
+  if (options.codeChallenge) {
+    params.set('code_challenge', options.codeChallenge);
+    params.set('code_challenge_method', 'S256');
+  }
   return {
     url: `https://github.com/login/oauth/authorize?${params.toString()}`,
     state,
@@ -442,8 +525,13 @@ export function buildGitHubAuthorizeUrl(): { url: string; state: string; redirec
   };
 }
 
-export function startGitHubOAuthFlow(options: { sharedDevice?: boolean } = {}): void {
-  const { url } = buildGitHubAuthorizeUrl();
+export function startGitHubOAuthFlow(options: {
+  sharedDevice?: boolean;
+  elevateScopes?: boolean;
+} = {}): void {
+  const navigate = (url: string) => {
+    window.location.assign(url);
+  };
   if (typeof window !== 'undefined') {
     try {
       if (options.sharedDevice) {
@@ -451,11 +539,30 @@ export function startGitHubOAuthFlow(options: { sharedDevice?: boolean } = {}): 
       } else {
         window.sessionStorage.removeItem(OAUTH_SHARED_DEVICE_KEY);
       }
+      window.sessionStorage.removeItem(OAUTH_PKCE_VERIFIER_KEY);
     } catch {
       // ignore storage restriction errors
     }
   }
-  window.location.assign(url);
+  void createPkcePair()
+    .then((pkce) => {
+      if (pkce && typeof window !== 'undefined') {
+        try {
+          window.sessionStorage.setItem(OAUTH_PKCE_VERIFIER_KEY, pkce.verifier);
+        } catch {
+          // ignore storage restriction errors
+        }
+      }
+      const { url } = buildGitHubAuthorizeUrl({
+        elevateScopes: options.elevateScopes,
+        codeChallenge: pkce?.challenge,
+      });
+      navigate(url);
+    })
+    .catch(() => {
+      const { url } = buildGitHubAuthorizeUrl({ elevateScopes: options.elevateScopes });
+      navigate(url);
+    });
 }
 
 export interface OAuthCallbackResult {
@@ -546,11 +653,15 @@ export async function completeGitHubOAuthCallback(
     }
 
     let sharedDevice = false;
+    let codeVerifier: string | undefined;
     try {
       sharedDevice = window.sessionStorage.getItem(OAUTH_SHARED_DEVICE_KEY) === '1';
       window.sessionStorage.removeItem(OAUTH_SHARED_DEVICE_KEY);
+      codeVerifier = window.sessionStorage.getItem(OAUTH_PKCE_VERIFIER_KEY) ?? undefined;
+      window.sessionStorage.removeItem(OAUTH_PKCE_VERIFIER_KEY);
     } catch {
       sharedDevice = false;
+      codeVerifier = undefined;
     }
 
     const redirectUri = `${window.location.origin}${window.location.pathname}`;
@@ -564,6 +675,7 @@ export async function completeGitHubOAuthCallback(
         body: JSON.stringify({
           code,
           redirect_uri: redirectUri,
+          ...(codeVerifier ? { code_verifier: codeVerifier } : {}),
           app: getAppMode(),
           shared_device: sharedDevice,
         }),

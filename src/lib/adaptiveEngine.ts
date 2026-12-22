@@ -133,7 +133,7 @@ export function estimateAbilityTrajectoryEAP(
 
   const logPosterior = Float64Array.from(EAP_LOG_PRIOR);
   const weights = new Float64Array(EAP_NODE_COUNT);
-  const trajectory: Array<{ theta: number; se: number }> = new Array(responses.length);
+  const trajectory: Array<{ theta: number; se: number }> = Array.from({ length: responses.length });
 
   for (let j = 0; j < responses.length; j += 1) {
     const { b, correct } = responses[j];
@@ -449,7 +449,7 @@ function getPreparedPool(pool: ReadonlyArray<AdaptivePoolItem>): PreparedAdaptiv
   const cached = preparedPoolCache.get(pool);
   if (cached) return cached;
 
-  const all: PreparedPoolItem[] = new Array(pool.length);
+  const all: PreparedPoolItem[] = Array.from({ length: pool.length });
   const byDiscipline = new Map<string, PreparedPoolItem[]>();
   const bloomSet = new Set<string>();
   const diffSet = new Set<number>();
@@ -547,11 +547,11 @@ export function selectNextAdaptiveItem({
   const selectFromBucket = (bucket: ReadonlyArray<PreparedPoolItem>): AdaptivePoolItem | null => {
     const kLimit = Math.max(1, topK);
     const topScoresNonEnemy = new Float64Array(kLimit);
-    const topItemsNonEnemy: AdaptivePoolItem[] = new Array(kLimit);
+    const topItemsNonEnemy: AdaptivePoolItem[] = Array.from({ length: kLimit });
     let countNonEnemy = 0;
 
     const topScoresAny = new Float64Array(kLimit);
-    const topItemsAny: AdaptivePoolItem[] = new Array(kLimit);
+    const topItemsAny: AdaptivePoolItem[] = Array.from({ length: kLimit });
     let countAny = 0;
 
     for (let i = 0; i < bucket.length; i += 1) {
@@ -820,10 +820,10 @@ export function sampleStaticSnapshotForm(
   const selectedIds: string[] = [];
 
   const maxCandidates = Math.max(1, prepared.all.length);
-  const candidatesBuf: AdaptivePoolItem[] = new Array(maxCandidates);
+  const candidatesBuf: AdaptivePoolItem[] = Array.from({ length: maxCandidates });
   const scoresBuf = new Float64Array(maxCandidates);
   const topScores = new Float64Array(8);
-  const topItems: AdaptivePoolItem[] = new Array(8);
+  const topItems: AdaptivePoolItem[] = Array.from({ length: 8 });
 
   const scoreBucket = (
     bucket: ReadonlyArray<PreparedPoolItem>,

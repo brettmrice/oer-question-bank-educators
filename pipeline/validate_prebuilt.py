@@ -279,23 +279,39 @@ def apply_prebuilt_entry_to_data_dir(data_dir: Path, entry: dict[str, Any]) -> N
         manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
 
+def _sanitize_md_inline(value: Any, max_len: int = 120) -> str:
+    """Neutralize Markdown links, HTML tags, newlines, backticks, and @mentions in bot comments."""
+    cleaned = re.sub(r"[\x00-\x1f\x7f]+", " ", str(value if value is not None else ""))
+    cleaned = " ".join(cleaned.split())[:max_len]
+    cleaned = cleaned.replace("`", "'").replace("<", "&lt;").replace(">", "&gt;")
+    cleaned = cleaned.replace("[", "\\[").replace("]", "\\]")
+    cleaned = cleaned.replace("@", "@\u200b")
+    return cleaned
+
+
 def format_validation_report_md(entry: dict[str, Any]) -> str:
-    disc_summary = ", ".join(f"{k}: {v}" for k, v in entry["disciplineCounts"].items())
-    bloom_summary = ", ".join(f"{k}: {v}" for k, v in entry["bloomCounts"].items())
+    disc_summary = ", ".join(f"{_sanitize_md_inline(k, 16)}: {int(v)}" for k, v in entry["disciplineCounts"].items())
+    bloom_summary = ", ".join(f"{_sanitize_md_inline(k, 16)}: {int(v)}" for k, v in entry["bloomCounts"].items())
+    safe_id = _sanitize_md_inline(entry["id"], 80)
+    safe_title = _sanitize_md_inline(entry["title"], 160)
+    safe_author = _sanitize_md_inline(entry["author"], 100)
+    safe_inst = _sanitize_md_inline(entry["institution"], 100) if entry.get("institution") else ""
+    safe_license = _sanitize_md_inline(entry["license"], 32)
     return "\n".join(
         [
+            "<!-- prebuilt-validation-bot -->",
             "### Pre-Built Quiz Validation Passed",
             "",
-            f"- **ID:** `{entry['id']}`",
-            f"- **Title:** {entry['title']}",
-            f"- **Author:** {entry['author']}"
-            + (f" ({entry['institution']})" if entry.get("institution") else ""),
-            f"- **Question Count:** {entry['questionCount']}",
+            f"- **ID:** `{safe_id}`",
+            f"- **Title:** {safe_title}",
+            f"- **Author:** {safe_author}"
+            + (f" ({safe_inst})" if safe_inst else ""),
+            f"- **Question Count:** {int(entry['questionCount'])}",
             f"- **Disciplines:** {disc_summary}",
             f"- **Bloom Levels:** {bloom_summary}",
-            f"- **Mean Difficulty:** {entry['avgDifficulty']} / 10",
-            f"- **Estimated Time:** {entry['estimatedMinutes']} min",
-            f"- **License:** `{entry['license']}`",
+            f"- **Mean Difficulty:** {float(entry['avgDifficulty'])} / 10",
+            f"- **Estimated Time:** {int(entry['estimatedMinutes'])} min",
+            f"- **License:** `{safe_license}`",
         ]
     )
 
@@ -331,7 +347,7 @@ def main() -> int:
         print(report)
         return 0
     except PrebuiltValidationError as exc:
-        err_report = f"### Pre-Built Quiz Validation Failed\n\n- **Reason:** {exc}"
+        err_report = f"<!-- prebuilt-validation-bot -->\n### Pre-Built Quiz Validation Failed\n\n- **Reason:** {_sanitize_md_inline(str(exc), 400)}"
         if args.report_md is not None:
             args.report_md.write_text(err_report, encoding="utf-8")
         print(err_report)

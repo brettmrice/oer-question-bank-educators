@@ -56,4 +56,22 @@ describe('FormattedText', () => {
     expect(em?.querySelector('code')).toHaveTextContent('code');
     expect(em).toHaveTextContent('bold italic code span');
   });
+
+  it('keeps asterisks inside inline code literal within bold spans', () => {
+    const { container } = render(<FormattedText text="**bold `a**b` end**" />);
+    const strong = container.querySelector('strong');
+    expect(strong).toBeInTheDocument();
+    expect(strong?.querySelector('code')).toHaveTextContent('a**b');
+    expect(strong).toHaveTextContent('bold a**b end');
+  });
+
+  it('processes pathological markdown inputs in linear time without backtracking', () => {
+    const start = performance.now();
+    const { unmount: u1 } = render(<FormattedText text={'*a '.repeat(40_000)} />);
+    u1();
+    const { unmount: u2 } = render(<FormattedText text={'**bold `unclosed '.repeat(20_000)} />);
+    u2();
+    const elapsedMs = performance.now() - start;
+    expect(elapsedMs).toBeLessThan(1500);
+  });
 });

@@ -1,20 +1,18 @@
 import { lazy, StrictMode, Suspense } from 'react';
 import { createRoot } from 'react-dom/client';
-import { isLearnerMode } from '@/config/appMode';
 import './index.css';
 
-const learnerMode = isLearnerMode();
+// Use a direct static check against import.meta.env.VITE_APP_MODE so Vite/Rollup
+// dead-code eliminates the inactive app bundle in each target build.
+const isLearnerTarget = import.meta.env.VITE_APP_MODE === 'learner';
 
 if (typeof document !== 'undefined') {
-  document.title = learnerMode ? 'OER QB | Learners' : 'OER QB | Educators';
+  document.title = isLearnerTarget ? 'OER QB | Learners' : 'OER QB | Educators';
 }
 
-const EducatorApp = lazy(() =>
-  import('@/App').then((mod) => ({ default: mod.App })),
-);
-const LearnerApp = lazy(() =>
-  import('@/learner/LearnerApp').then((mod) => ({ default: mod.LearnerApp })),
-);
+const RootApp = isLearnerTarget
+  ? lazy(() => import('@/learner/LearnerApp').then((mod) => ({ default: mod.LearnerApp })))
+  : lazy(() => import('@/App').then((mod) => ({ default: mod.App })));
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
@@ -25,7 +23,7 @@ createRoot(document.getElementById('root')!).render(
         </div>
       }
     >
-      {learnerMode ? <LearnerApp /> : <EducatorApp />}
+      <RootApp />
     </Suspense>
   </StrictMode>,
 );

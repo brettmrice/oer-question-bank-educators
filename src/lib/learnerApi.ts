@@ -50,11 +50,46 @@ export interface LearnerEnrollment {
   courseTitle: string;
   term: string | null;
   educatorLogin: string;
+  educatorDomain?: string | null;
   courseDisplayName: string | null;
   studentIdentifier: string | null;
   joinedAt: string;
   assignments: RemoteAssignment[];
   sharedAttempts: RemoteSharedAttemptSummary[];
+}
+
+export interface CoursePreview {
+  course: {
+    id: string;
+    title: string;
+    term: string | null;
+    educatorLogin: string;
+    educatorDomain: string | null;
+  };
+}
+
+export class LearnerApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.name = 'LearnerApiError';
+    this.status = status;
+    this.code = code ?? message;
+  }
+}
+
+export function isRetryableSyncError(err: unknown): boolean {
+  if (err instanceof LearnerApiError) {
+    return (
+      err.status === 401 ||
+      err.status === 408 ||
+      err.status === 425 ||
+      err.status === 429 ||
+      err.status >= 500
+    );
+  }
+  return true;
 }
 
 export interface QuestionBenchmark {
@@ -153,14 +188,16 @@ async function apiFetch<T>(
   });
   if (!res.ok) {
     let message = `API error (${res.status})`;
+    let code = message;
     try {
       const err = (await res.json()) as { error?: string; message?: string };
+      if (err.error) code = err.error;
       if (err.message) message = err.message;
       else if (err.error) message = err.error;
     } catch {
       // ignore non-json error
     }
-    throw new Error(message);
+    throw new LearnerApiError(message, res.status, code);
   }
   return (await res.json()) as T;
 }
@@ -193,8 +230,13 @@ export async function flushSyncQueue(token: string): Promise<{ flushed: number; 
       });
       await db.learnerSyncQueue.delete(item.id);
       flushed += 1;
-    } catch {
-      // Stop on first network/auth error to preserve ordering
+    } catch (err) {
+      if (!isRetryableSyncError(err)) {
+        // Drop permanently rejected client mutations (400/403/404/409/413/422) so the queue cannot wedge.
+        await db.learnerSyncQueue.delete(item.id);
+        continue;
+      }
+      // Stop on first transient network/auth/5xx error to preserve ordering.
       break;
     }
   }
@@ -257,10 +299,19 @@ export async function fetchRemoteAttempts(
   return apiFetch('/api/attempts', { token });
 }
 
+export async function deleteLearnerAccount(token: string): Promise<{ ok: boolean }> {
+  return apiFetch('/api/me', { method: 'DELETE', token });
+}
+
 export async function upsertRemoteAttempt(
   token: string,
   attempt: LearnerAttemptRecord,
-): Promise<{ ok: boolean; id: string; autoSharedCourseIds: string[] }> {
+): Promise<{
+  ok: boolean;
+  id: string;
+  autoSharedCourseIds: string[];
+  graded?: { totalQuestions: number; correctCount: number; scorePct: number | null };
+}> {
   return apiFetch(`/api/attempts/${encodeURIComponent(attempt.id)}`, {
     method: 'PUT',
     token,
@@ -294,6 +345,16 @@ export async function bulkImportRemoteAttempts(
     imported += res.imported ?? 0;
   }
   return { ok: true, imported };
+}
+
+export async function previewCourseByInviteCode(
+  token: string,
+  inviteCode: string,
+): Promise<CoursePreview> {
+  return apiFetch<CoursePreview>(
+    `/api/enrollments/preview?code=${encodeURIComponent(inviteCode.trim().toUpperCase())}`,
+    { token },
+  );
 }
 
 export async function joinCourseByInviteCode(
@@ -393,6 +454,16 @@ export async function fetchCourseRoster(
   return apiFetch(`/api/educator/courses/${encodeURIComponent(courseId)}/roster`, { token });
 }
 
+export async function deleteEducatorCourse(
+  token: string,
+  courseId: string,
+): Promise<{ ok: boolean }> {
+  return apiFetch(`/api/educator/courses/${encodeURIComponent(courseId)}`, {
+    method: 'DELETE',
+    token,
+  });
+}
+
 export async function createCourseAssignment(
   token: string,
   courseId: string,
@@ -404,6 +475,7 @@ export async function createCourseAssignment(
     maxAttempts?: number | null;
     dueAt?: string | null;
     feedbackPolicy: 'immediate' | 'after_due_date' | 'score_only';
+    answerKey?: Record<string, string>;
     payload: Record<string, unknown>;
   },
 ): Promise<{ assignment: RemoteAssignment }> {

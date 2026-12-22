@@ -34,6 +34,7 @@ import {
   X,
 } from 'lucide-react';
 import { FormattedText } from '@/components/FormattedText';
+import { sanitizeGitHubUrl } from '@/lib/urlSafety';
 import {
   CardMenuContext,
   type CardMenuCloseReason,
@@ -1801,9 +1802,9 @@ export const QuestionCard = React.memo(function QuestionCard({
             {activeRemix && (onOpenRemix || onDeleteRemix) && (
               <div className="flex flex-wrap items-center justify-center gap-2 pt-0.5 text-[11px] text-[var(--text-secondary)]">
                 <span>Local remix</span>
-                {activeRemix.submittedIssueNumber && activeRemix.submittedIssueUrl && (
+                {activeRemix.submittedIssueNumber && sanitizeGitHubUrl(activeRemix.submittedIssueUrl) && (
                   <a
-                    href={activeRemix.submittedIssueUrl}
+                    href={sanitizeGitHubUrl(activeRemix.submittedIssueUrl)}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="font-medium text-teal-700 dark:text-teal-300 underline"

@@ -18,10 +18,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Setup Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
           cache: "pip"
@@ -42,14 +42,21 @@ jobs:
             pip install pyarrow
             curl -fsSL "$DATA_BASE_URL/manifest.json" -o /tmp/data/manifest.json
             python -c '
-          import concurrent.futures, json, os, pathlib, urllib.request
+          import concurrent.futures, hashlib, json, os, pathlib, urllib.request
           base = os.environ["DATA_BASE_URL"].rstrip("/")
-          manifest = json.loads(pathlib.Path("/tmp/data/manifest.json").read_text())
+          base_dir = pathlib.Path("/tmp/data").resolve()
+          manifest = json.loads((base_dir / "manifest.json").read_text())
           def fetch_shard(shard):
               rel = shard["parquet"]["path"]
-              dest = pathlib.Path("/tmp/data") / rel
+              expected_sha = str(shard.get("parquet", {}).get("sha256", "")).strip().lower()
+              dest = (base_dir / rel).resolve()
+              if not dest.is_relative_to(base_dir):
+                  raise SystemExit(f"Unsafe shard path in manifest: {rel}")
               dest.parent.mkdir(parents=True, exist_ok=True)
               urllib.request.urlretrieve(f"{base}/{rel}", dest)
+              actual_sha = hashlib.sha256(dest.read_bytes()).hexdigest().lower()
+              if not expected_sha or actual_sha != expected_sha:
+                  raise SystemExit(f"SHA-256 mismatch for {rel}: expected {expected_sha}, got {actual_sha}")
           with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
               list(pool.map(fetch_shard, manifest["shards"]))
           '
@@ -63,18 +70,38 @@ jobs:
           echo "exit_code=$?" >> "$GITHUB_OUTPUT"
           set -e
 
-      - name: Comment Validation Result on Issue
-        uses: actions/github-script@v7
+      - name: Upsert Validation Comment on Issue
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         with:
           script: |
             const fs = require('fs');
+            const marker = '<!-- prebuilt-validation-bot -->';
             const report = fs.readFileSync('/tmp/prebuilt_report.md', 'utf8');
-            await github.rest.issues.createComment({
+            const body = report.includes(marker) ? report : `${marker}\n${report}`;
+            const { data: comments } = await github.rest.issues.listComments({
               owner: context.repo.owner,
               repo: context.repo.repo,
               issue_number: context.issue.number,
-              body: report,
+              per_page: 100,
             });
+            const existing = comments.find(
+              (c) => c.user?.login === 'github-actions[bot]' && (c.body || '').includes(marker),
+            );
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body,
+              });
+            }
 
       - name: Enforce validation result status
         if: steps.validate.outputs.exit_code != '0'

@@ -1,0 +1,817 @@
+import { recordBenchmarksForCompletedAttempt } from './benchmarks';
+import type {
+  AssignmentAnswerKeyMap,
+  AttemptItemPayload,
+  AttemptUpsertBody,
+  ExecutionContextLike,
+  GradedSummary,
+  LearnerApiEnv,
+  VerifiedGitHubUser,
+} from './types';
+import {
+  canRevealFeedback,
+  checkRateLimit,
+  json,
+  parseJsonBodyOrError,
+  randomId,
+  safeParseJson,
+} from './utils';
+
+const ATTEMPT_ID_RE = /^[A-Za-z0-9_.:-]{3,96}$/;
+const MAX_ATTEMPT_ITEMS = 250;
+const MAX_PAYLOAD_JSON_BYTES = 262_144;
+const MAX_TOTAL_QUESTIONS = 500;
+const MAX_TITLE_LENGTH = 200;
+const MAX_BULK_BENCHMARKS = 5;
+const DUE_DATE_GRACE_MS = 60_000;
+const TIME_LIMIT_GRACE_SECONDS = 120;
+
+interface AssignmentDeliveryExpectation {
+  allowedQuestionIds: Set<string>;
+  pointWeights: Map<string, number>;
+  expectedDeliveredCount: number;
+  expectedMaxPoints: number;
+}
+
+function toPositivePoints(val: unknown, fallback = 1): number {
+  return typeof val === 'number' && Number.isFinite(val) && val > 0 && val <= 1000
+    ? val
+    : fallback;
+}
+
+function computeAssignmentDeliveryExpectation(
+  asgPayload: Record<string, unknown>,
+  answerKey: AssignmentAnswerKeyMap,
+  overrides: Record<string, unknown>,
+): AssignmentDeliveryExpectation {
+  const allowedQuestionIds = new Set<string>();
+  const pointWeights = new Map<string, number>();
+
+  const customPointsRaw = asgPayload.customPoints;
+  const customPoints: Record<string, number> = {};
+  if (customPointsRaw && typeof customPointsRaw === 'object') {
+    for (const [k, v] of Object.entries(customPointsRaw as Record<string, unknown>)) {
+      if (typeof v === 'number' && Number.isFinite(v) && v > 0 && v <= 1000) {
+        customPoints[k] = v;
+      }
+    }
+  }
+
+  const addQid = (q: unknown) => {
+    if (typeof q === 'string' && q.trim()) {
+      allowedQuestionIds.add(q.trim());
+    }
+  };
+
+  if (Array.isArray(asgPayload.questionIds)) {
+    for (const q of asgPayload.questionIds) addQid(q);
+  }
+  for (const q of Object.keys(answerKey)) addQid(q);
+  for (const q of Object.keys(overrides)) addQid(q);
+
+  const structure = asgPayload.structure as Record<string, unknown> | undefined;
+  let hasStructuredContent = false;
+  let expectedDeliveredCount = 0;
+  let expectedMaxPoints = 0;
+  const seenStandalone = new Set<string>();
+
+  const processStandalone = (list: unknown) => {
+    if (!Array.isArray(list)) return;
+    for (const rawQ of list) {
+      if (typeof rawQ !== 'string' || !rawQ.trim()) continue;
+      const qid = rawQ.trim();
+      allowedQuestionIds.add(qid);
+      if (!seenStandalone.has(qid)) {
+        seenStandalone.add(qid);
+        const pts = toPositivePoints(customPoints[qid], 1);
+        pointWeights.set(qid, pts);
+        expectedDeliveredCount += 1;
+        expectedMaxPoints += pts;
+      }
+    }
+  };
+
+  const processGroups = (groups: unknown) => {
+    if (!Array.isArray(groups)) return;
+    for (const rawG of groups) {
+      if (!rawG || typeof rawG !== 'object') continue;
+      const g = rawG as Record<string, unknown>;
+      const gIds = Array.isArray(g.questionIds)
+        ? g.questionIds.filter((q): q is string => typeof q === 'string' && q.trim().length > 0).map((q) => q.trim())
+        : [];
+      for (const qid of gIds) allowedQuestionIds.add(qid);
+      const ptsPerQ = toPositivePoints(g.points, 1);
+      for (const qid of gIds) {
+        if (!pointWeights.has(qid)) {
+          pointWeights.set(qid, toPositivePoints(customPoints[qid], ptsPerQ));
+        }
+      }
+      if (gIds.length > 0) {
+        hasStructuredContent = true;
+        const pickRaw = typeof g.pickCount === 'number' && Number.isFinite(g.pickCount) ? Math.floor(g.pickCount) : 1;
+        const pick = Math.max(0, Math.min(gIds.length, pickRaw));
+        expectedDeliveredCount += pick;
+        expectedMaxPoints += pick * ptsPerQ;
+      }
+    }
+  };
+
+  if (structure && typeof structure === 'object') {
+    const rootItems = Array.isArray(structure.items) ? structure.items : [];
+    const sections = Array.isArray(structure.sections) ? structure.sections : [];
+    const topGroups = Array.isArray(structure.questionGroups) ? structure.questionGroups : [];
+
+    if (rootItems.length > 0) {
+      for (const rawNode of rootItems) {
+        if (!rawNode || typeof rawNode !== 'object') continue;
+        const node = rawNode as Record<string, unknown>;
+        if (node.type === 'question') {
+          hasStructuredContent = true;
+          processStandalone([node.questionId]);
+        } else if (node.type === 'group') {
+          processGroups([node]);
+        } else if (node.type === 'section') {
+          hasStructuredContent = true;
+          const children = Array.isArray(node.items) ? node.items : [];
+          for (const rawChild of children) {
+            if (!rawChild || typeof rawChild !== 'object') continue;
+            const child = rawChild as Record<string, unknown>;
+            if (child.type === 'question') {
+              processStandalone([child.questionId]);
+            } else if (child.type === 'group') {
+              processGroups([child]);
+            }
+          }
+        }
+      }
+    } else if (sections.length > 0 || topGroups.length > 0) {
+      processStandalone(structure.standaloneQuestionIds);
+      processGroups(topGroups);
+      for (const rawSec of sections) {
+        if (!rawSec || typeof rawSec !== 'object') continue;
+        const sec = rawSec as Record<string, unknown>;
+        hasStructuredContent = true;
+        processStandalone(sec.standaloneQuestionIds);
+        processGroups(sec.questionGroups);
+      }
+    }
+  }
+
+  if (!hasStructuredContent) {
+    const flatIds = Array.isArray(asgPayload.questionIds)
+      ? Array.from(
+          new Set(
+            asgPayload.questionIds
+              .filter((q): q is string => typeof q === 'string' && q.trim().length > 0)
+              .map((q) => q.trim()),
+          ),
+        )
+      : Array.from(allowedQuestionIds);
+    expectedDeliveredCount = flatIds.length;
+    expectedMaxPoints = 0;
+    for (const qid of flatIds) {
+      const pts = toPositivePoints(customPoints[qid], 1);
+      pointWeights.set(qid, pts);
+      expectedMaxPoints += pts;
+    }
+  } else {
+    for (const qid of allowedQuestionIds) {
+      if (!pointWeights.has(qid)) {
+        pointWeights.set(qid, toPositivePoints(customPoints[qid], 1));
+      }
+    }
+  }
+
+  return {
+    allowedQuestionIds,
+    pointWeights,
+    expectedDeliveredCount,
+    expectedMaxPoints,
+  };
+}
+
+export function isValidAttemptBody(body: AttemptUpsertBody | null): body is AttemptUpsertBody {
+  if (!body || typeof body !== 'object') return false;
+  if (body.kind !== 'fixed' && body.kind !== 'adaptive') return false;
+  if (!['assigned', 'prebuilt', 'custom', 'adaptive'].includes(body.sourceType)) return false;
+  if (body.mode !== 'tutor' && body.mode !== 'exam') return false;
+  if (body.status !== 'in_progress' && body.status !== 'completed') return false;
+  if (typeof body.title !== 'string' || !body.title.trim() || body.title.length > MAX_TITLE_LENGTH) {
+    return false;
+  }
+  if (
+    typeof body.totalQuestions !== 'number' ||
+    !Number.isFinite(body.totalQuestions) ||
+    body.totalQuestions < 0 ||
+    body.totalQuestions > MAX_TOTAL_QUESTIONS
+  ) {
+    return false;
+  }
+  if (
+    typeof body.correctCount !== 'number' ||
+    !Number.isFinite(body.correctCount) ||
+    body.correctCount < 0 ||
+    body.correctCount > body.totalQuestions
+  ) {
+    return false;
+  }
+  if (typeof body.startedAt !== 'string' || !body.startedAt.trim()) return false;
+  if (Array.isArray(body.items) && body.items.length > MAX_ATTEMPT_ITEMS) return false;
+  if (Array.isArray(body.payload?.items) && body.payload.items.length > MAX_ATTEMPT_ITEMS) {
+    return false;
+  }
+  return true;
+}
+
+function extractAnswerKeyFromOverrides(rawPayload: Record<string, unknown>): AssignmentAnswerKeyMap {
+  const key: AssignmentAnswerKeyMap = {};
+  const overrides = rawPayload.questionOverrides;
+  if (!overrides || typeof overrides !== 'object') return key;
+  for (const [qid, rec] of Object.entries(overrides as Record<string, unknown>)) {
+    if (!rec || typeof rec !== 'object') continue;
+    const options = (rec as { options?: unknown }).options;
+    if (!Array.isArray(options)) continue;
+    const correctOpt = options.find(
+      (opt) => opt && typeof opt === 'object' && (opt as { weight?: unknown }).weight === 100,
+    ) as { label?: unknown } | undefined;
+    if (typeof correctOpt?.label === 'string' && correctOpt.label.trim()) {
+      key[qid] = correctOpt.label.trim();
+    }
+  }
+  return key;
+}
+
+export async function upsertAttemptRecord(
+  env: LearnerApiEnv,
+  user: VerifiedGitHubUser,
+  attemptId: string,
+  body: AttemptUpsertBody,
+  ctx?: ExecutionContextLike,
+  options?: { deferBenchmark?: boolean },
+): Promise<
+  | { ok: true; autoSharedCourseIds: string[]; graded: GradedSummary; benchmarkTask?: AttemptUpsertBody }
+  | { ok: false; error: string; status: number }
+> {
+  const db = env.DB;
+  const now = new Date().toISOString();
+  const nowMs = Date.parse(now);
+  const updatedAt = body.updatedAt ?? now;
+  const targetAssignmentId = body.assignmentId ?? null;
+  const safeTitle = body.title.trim().slice(0, MAX_TITLE_LENGTH);
+
+  const existing = await db
+    .prepare(
+      `SELECT learner_github_id, assignment_id, status, benchmark_recorded, started_at,
+              total_questions, correct_count, score_pct, payload_json
+       FROM learner_attempts WHERE id = ?`,
+    )
+    .bind(attemptId)
+    .first<{
+      learner_github_id: number;
+      assignment_id: string | null;
+      status: string;
+      benchmark_recorded: number;
+      started_at: string;
+      total_questions: number;
+      correct_count: number;
+      score_pct: number | null;
+      payload_json: string;
+    }>();
+
+  if (existing && existing.learner_github_id !== user.githubId) {
+    return { ok: false, error: 'forbidden', status: 403 };
+  }
+
+  // Prevent reassigning an existing attempt row (blocks unassigned -> assigned max_attempts bypass).
+  if (existing && existing.assignment_id !== targetAssignmentId) {
+    return { ok: false, error: 'cannot_reassign_attempt', status: 409 };
+  }
+
+  // Completed assigned submissions are immutable (only allow toggling archivedAt metadata).
+  if (existing && existing.status === 'completed' && existing.assignment_id !== null) {
+    const incomingPayload = (body.payload ?? {}) as Record<string, unknown>;
+    const existingPayload = safeParseJson<Record<string, unknown>>(existing.payload_json, {});
+    const isArchiveOnlyUpdate =
+      body.status === 'completed' &&
+      Object.prototype.hasOwnProperty.call(incomingPayload, 'archivedAt') &&
+      incomingPayload.archivedAt !== existingPayload.archivedAt &&
+      body.totalQuestions === existing.total_questions &&
+      body.correctCount === existing.correct_count;
+    if (isArchiveOnlyUpdate) {
+      const mergedPayload = { ...existingPayload, archivedAt: incomingPayload.archivedAt ?? null };
+      await db
+        .prepare(`UPDATE learner_attempts SET payload_json = ?, updated_at = ? WHERE id = ?`)
+        .bind(JSON.stringify(mergedPayload), updatedAt, attemptId)
+        .run();
+      return {
+        ok: true,
+        autoSharedCourseIds: [],
+        graded: {
+          totalQuestions: existing.total_questions,
+          correctCount: existing.correct_count,
+          scorePct: existing.score_pct,
+        },
+      };
+    }
+    return { ok: false, error: 'completed_assignment_immutable', status: 409 };
+  }
+
+  let effectiveTotal = body.totalQuestions;
+  let effectiveCorrect = body.correctCount;
+  let effectiveScorePct: number | null =
+    body.status === 'in_progress'
+      ? null
+      : typeof body.scorePct === 'number' && Number.isFinite(body.scorePct)
+        ? Math.max(0, Math.min(100, body.scorePct))
+        : effectiveTotal > 0
+          ? Number(((effectiveCorrect / effectiveTotal) * 100).toFixed(2))
+          : null;
+  const parsedClientStart = Date.parse(body.startedAt);
+  let effectiveStartedAt = existing?.started_at
+    ? existing.started_at
+    : targetAssignmentId && body.status === 'in_progress'
+      ? now
+      : Number.isFinite(parsedClientStart) && parsedClientStart <= nowMs
+        ? body.startedAt
+        : now;
+  let effectiveElapsed = Math.max(0, Math.round(body.elapsedSeconds ?? 0));
+  const payloadCopy: Record<string, unknown> = { ...body.payload };
+  let effectiveItems: AttemptItemPayload[] | undefined = Array.isArray(body.items)
+    ? body.items.map((item) => ({ ...item }))
+    : Array.isArray(payloadCopy.items)
+      ? (payloadCopy.items as AttemptItemPayload[]).map((item) => ({ ...item }))
+      : undefined;
+
+  // Enforce enrollment, deadlines, attempt limits, server-anchored timers, and authoritative grading.
+  if (targetAssignmentId) {
+    const asg = await db
+      .prepare(
+        `SELECT a.id, a.course_id, a.max_attempts, a.due_at, a.time_limit_seconds,
+                a.feedback_policy, a.mode, a.answer_key_json, a.payload_json,
+                c.educator_github_id
+         FROM assignments a
+         JOIN courses c ON c.id = a.course_id
+         WHERE a.id = ?`,
+      )
+      .bind(targetAssignmentId)
+      .first<{
+        id: string;
+        course_id: string;
+        max_attempts: number | null;
+        due_at: string | null;
+        time_limit_seconds: number | null;
+        feedback_policy: string;
+        mode: string;
+        answer_key_json: string | null;
+        payload_json: string;
+        educator_github_id: number;
+      }>();
+    if (!asg) {
+      return { ok: false, error: 'assignment_not_found', status: 404 };
+    }
+
+    if (asg.educator_github_id !== user.githubId) {
+      const enrollmentRow = await db
+        .prepare(
+          `SELECT id FROM enrollments
+           WHERE course_id = ? AND learner_github_id = ? AND status = 'active'`,
+        )
+        .bind(asg.course_id, user.githubId)
+        .first<{ id: string }>();
+      if (!enrollmentRow) {
+        return { ok: false, error: 'not_enrolled_in_course', status: 403 };
+      }
+    }
+
+    if (typeof asg.max_attempts === 'number' && asg.max_attempts > 0) {
+      const countRow = await db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM learner_attempts
+           WHERE assignment_id = ? AND learner_github_id = ? AND status = 'completed' AND id != ?`,
+        )
+        .bind(targetAssignmentId, user.githubId, attemptId)
+        .first<{ cnt: number }>();
+      if ((countRow?.cnt ?? 0) >= asg.max_attempts) {
+        return { ok: false, error: 'max_attempts_reached', status: 409 };
+      }
+    }
+
+    if (asg.due_at && Number.isFinite(Date.parse(asg.due_at))) {
+      if (nowMs > Date.parse(asg.due_at) + DUE_DATE_GRACE_MS) {
+        return { ok: false, error: 'assignment_past_due', status: 409 };
+      }
+    }
+
+    if (body.status === 'completed' && existing?.started_at) {
+      const startedMs = Date.parse(existing.started_at);
+      if (Number.isFinite(startedMs)) {
+        const wallClockElapsed = Math.max(0, Math.floor((nowMs - startedMs) / 1000));
+        effectiveElapsed = Math.max(effectiveElapsed, wallClockElapsed);
+      }
+    }
+
+    if (
+      body.status === 'completed' &&
+      typeof asg.time_limit_seconds === 'number' &&
+      asg.time_limit_seconds > 0 &&
+      effectiveElapsed > asg.time_limit_seconds + TIME_LIMIT_GRACE_SECONDS
+    ) {
+      return { ok: false, error: 'time_limit_exceeded', status: 422 };
+    }
+
+    // Authoritative server-side grading using stored answer_key_json + override weights fallback.
+    // Runs on every completed assigned attempt — including empty items arrays — and deduplicates QIDs.
+    if (body.status === 'completed') {
+      const asgPayload = safeParseJson<Record<string, unknown>>(asg.payload_json, {});
+      const explicitAnswerKey = safeParseJson<AssignmentAnswerKeyMap>(asg.answer_key_json, {});
+      const overrideMap =
+        asgPayload.questionOverrides && typeof asgPayload.questionOverrides === 'object'
+          ? (asgPayload.questionOverrides as Record<string, unknown>)
+          : {};
+      const answerKey: AssignmentAnswerKeyMap = {
+        ...extractAnswerKeyFromOverrides(asgPayload),
+        ...explicitAnswerKey,
+      };
+      const hasExplicitAnswerKey = Object.keys(explicitAnswerKey).length > 0;
+      const expectation = computeAssignmentDeliveryExpectation(asgPayload, answerKey, overrideMap);
+      const hasAnyGradingKey =
+        hasExplicitAnswerKey ||
+        Object.keys(overrideMap).length > 0 ||
+        expectation.allowedQuestionIds.size > 0;
+
+      if (hasAnyGradingKey) {
+        const revealKey = canRevealFeedback(asg.feedback_policy, asg.due_at);
+        const submittedItems = effectiveItems ?? [];
+        const seenQids = new Set<string>();
+        const gradedItems: AttemptItemPayload[] = [];
+        let gradedCorrect = 0;
+        let earnedPoints = 0;
+        let submittedMaxPoints = 0;
+
+        for (const item of submittedItems) {
+          if (!item || typeof item.questionId !== 'string') continue;
+          const qid = item.questionId.trim();
+          if (!qid || seenQids.has(qid)) continue;
+          if (expectation.allowedQuestionIds.size > 0 && !expectation.allowedQuestionIds.has(qid)) {
+            continue;
+          }
+          seenQids.add(qid);
+
+          const selected =
+            typeof item.selectedOption === 'string' && item.selectedOption.trim()
+              ? item.selectedOption.trim().toUpperCase()
+              : null;
+          const expected = answerKey[qid];
+          let isCorrect: boolean;
+          if (expected) {
+            isCorrect = selected !== null && selected === expected.trim().toUpperCase();
+          } else if (hasExplicitAnswerKey) {
+            isCorrect = false;
+          } else {
+            // Legacy pre-0003 assignment without answer_key_json and without override for this QID.
+            isCorrect = Boolean(item.isCorrect === true && selected !== null);
+          }
+
+          const weight = expectation.pointWeights.get(qid) ?? 1;
+          submittedMaxPoints += weight;
+          if (isCorrect) {
+            gradedCorrect += 1;
+            earnedPoints += weight;
+          }
+
+          gradedItems.push({
+            ...item,
+            questionId: qid,
+            selectedOption: selected,
+            isCorrect,
+            correctOption: revealKey && expected ? expected : '',
+          });
+        }
+
+        effectiveItems = gradedItems;
+        payloadCopy.items = gradedItems;
+
+        effectiveTotal = Math.max(gradedItems.length, expectation.expectedDeliveredCount);
+        const denomPoints = Math.max(submittedMaxPoints, expectation.expectedMaxPoints);
+        effectiveCorrect = Math.min(gradedCorrect, effectiveTotal);
+        effectiveScorePct =
+          effectiveTotal > 0 && denomPoints > 0
+            ? Number(((earnedPoints / denomPoints) * 100).toFixed(2))
+            : 0;
+      }
+    }
+  }
+
+  const payloadJson = JSON.stringify(payloadCopy);
+  if (payloadJson.length > MAX_PAYLOAD_JSON_BYTES) {
+    return { ok: false, error: 'payload_too_large', status: 413 };
+  }
+
+  await db
+    .prepare(
+      `INSERT INTO learner_attempts
+         (id, learner_github_id, kind, source_type, source_id, assignment_id, title, mode, status,
+          total_questions, correct_count, score_pct, adaptive_score, adaptive_theta, elapsed_seconds,
+          benchmark_recorded, started_at, completed_at, updated_at, payload_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         kind = excluded.kind,
+         source_type = excluded.source_type,
+         source_id = excluded.source_id,
+         assignment_id = COALESCE(learner_attempts.assignment_id, excluded.assignment_id),
+         title = excluded.title,
+         mode = excluded.mode,
+         status = excluded.status,
+         total_questions = excluded.total_questions,
+         correct_count = excluded.correct_count,
+         score_pct = excluded.score_pct,
+         adaptive_score = excluded.adaptive_score,
+         adaptive_theta = excluded.adaptive_theta,
+         elapsed_seconds = excluded.elapsed_seconds,
+         started_at = learner_attempts.started_at,
+         completed_at = excluded.completed_at,
+         updated_at = excluded.updated_at,
+         payload_json = excluded.payload_json
+       WHERE learner_attempts.learner_github_id = excluded.learner_github_id`,
+    )
+    .bind(
+      attemptId,
+      user.githubId,
+      body.kind,
+      body.sourceType,
+      body.sourceId ?? null,
+      targetAssignmentId,
+      safeTitle,
+      body.mode,
+      body.status,
+      effectiveTotal,
+      effectiveCorrect,
+      effectiveScorePct,
+      body.adaptiveScore ?? null,
+      body.adaptiveTheta ?? null,
+      effectiveElapsed,
+      effectiveStartedAt,
+      body.completedAt ?? null,
+      updatedAt,
+      payloadJson,
+    )
+    .run();
+
+  const autoSharedCourseIds: string[] = [];
+
+  if (body.status === 'completed') {
+    if (targetAssignmentId) {
+      const assignmentRow = await db
+        .prepare(
+          `SELECT a.id, a.course_id
+           FROM assignments a
+           JOIN enrollments e ON e.course_id = a.course_id
+           WHERE a.id = ? AND e.learner_github_id = ? AND e.status = 'active'`,
+        )
+        .bind(targetAssignmentId, user.githubId)
+        .first<{ id: string; course_id: string }>();
+      if (assignmentRow) {
+        const shareId = randomId('shr');
+        await db
+          .prepare(
+            `INSERT INTO shared_attempts (id, attempt_id, course_id, learner_github_id, assignment_id, shared_at, share_source)
+             VALUES (?, ?, ?, ?, ?, ?, 'assignment')
+             ON CONFLICT(attempt_id, course_id) DO NOTHING`,
+          )
+          .bind(shareId, attemptId, assignmentRow.course_id, user.githubId, assignmentRow.id, now)
+          .run();
+        autoSharedCourseIds.push(assignmentRow.course_id);
+      }
+    }
+
+    const canContributeBenchmarks =
+      user.isInstitutionalLearner ||
+      user.isVerifiedEducator ||
+      env.ALLOW_NON_INSTITUTIONAL_LEARNERS === 'true';
+    const alreadyRecorded = existing?.benchmark_recorded === 1;
+    if (!alreadyRecorded && canContributeBenchmarks) {
+      const learnerPref = await db
+        .prepare(`SELECT contribute_benchmarks FROM learners WHERE github_id = ?`)
+        .bind(user.githubId)
+        .first<{ contribute_benchmarks: number }>();
+      const optedIn = (learnerPref?.contribute_benchmarks ?? 1) === 1;
+      if (optedIn) {
+        const benchmarkBody: AttemptUpsertBody = {
+          ...body,
+          totalQuestions: effectiveTotal,
+          correctCount: effectiveCorrect,
+          scorePct: effectiveScorePct,
+          items: effectiveItems,
+          payload: payloadCopy,
+        };
+        if (options?.deferBenchmark) {
+          return {
+            ok: true,
+            autoSharedCourseIds,
+            graded: {
+              totalQuestions: effectiveTotal,
+              correctCount: effectiveCorrect,
+              scorePct: effectiveScorePct,
+            },
+            benchmarkTask: benchmarkBody,
+          };
+        }
+        const task = recordBenchmarksForCompletedAttempt(db, attemptId, benchmarkBody);
+        if (ctx?.waitUntil) {
+          ctx.waitUntil(task);
+        } else {
+          await task;
+        }
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    autoSharedCourseIds,
+    graded: {
+      totalQuestions: effectiveTotal,
+      correctCount: effectiveCorrect,
+      scorePct: effectiveScorePct,
+    },
+  };
+}
+
+export async function handleAttemptsRoute(
+  request: Request,
+  path: string,
+  env: LearnerApiEnv,
+  user: VerifiedGitHubUser,
+  corsHeaders: Record<string, string>,
+  ctx?: ExecutionContextLike,
+): Promise<Response | null> {
+  const db = env.DB;
+  // GET /api/attempts
+  if (request.method === 'GET' && path === '/api/attempts') {
+    const { results } = await db
+      .prepare(
+        `SELECT id, kind, source_type, source_id, assignment_id, title, mode, status,
+                total_questions, correct_count, score_pct, adaptive_score, adaptive_theta,
+                elapsed_seconds, started_at, completed_at, updated_at, payload_json
+         FROM learner_attempts
+         WHERE learner_github_id = ?
+         ORDER BY updated_at DESC
+         LIMIT 500`,
+      )
+      .bind(user.githubId)
+      .all<Record<string, unknown>>();
+
+    const { results: shareRows } = await db
+      .prepare(
+        `SELECT s.id, s.attempt_id, s.course_id, s.assignment_id, s.shared_at, s.share_source, c.title AS course_title
+         FROM shared_attempts s
+         JOIN courses c ON c.id = s.course_id
+         WHERE s.learner_github_id = ?`,
+      )
+      .bind(user.githubId)
+      .all<{
+        id: string;
+        attempt_id: string;
+        course_id: string;
+        assignment_id: string | null;
+        shared_at: string;
+        share_source: string;
+        course_title: string;
+      }>();
+
+    const sharesByAttempt = new Map<string, typeof shareRows>();
+    for (const s of shareRows) {
+      const list = sharesByAttempt.get(s.attempt_id) ?? [];
+      list.push(s);
+      sharesByAttempt.set(s.attempt_id, list);
+    }
+
+    const attempts = results.map((row) => ({
+      id: row.id,
+      kind: row.kind,
+      sourceType: row.source_type,
+      sourceId: row.source_id,
+      assignmentId: row.assignment_id,
+      title: row.title,
+      mode: row.mode,
+      status: row.status,
+      totalQuestions: row.total_questions,
+      correctCount: row.correct_count,
+      scorePct: row.score_pct,
+      adaptiveScore: row.adaptive_score,
+      adaptiveTheta: row.adaptive_theta,
+      elapsedSeconds: row.elapsed_seconds,
+      startedAt: row.started_at,
+      completedAt: row.completed_at,
+      updatedAt: row.updated_at,
+      payload: safeParseJson(row.payload_json, {}),
+      shares: (sharesByAttempt.get(row.id as string) ?? []).map((s) => ({
+        shareId: s.id,
+        courseId: s.course_id,
+        courseTitle: s.course_title,
+        assignmentId: s.assignment_id,
+        sharedAt: s.shared_at,
+        shareSource: s.share_source,
+      })),
+    }));
+
+    return json({ attempts }, 200, corsHeaders);
+  }
+
+  // PUT /api/attempts/:id
+  const attemptMatch = path.match(/^\/api\/attempts\/([^/]+)$/);
+  if (attemptMatch && request.method === 'PUT') {
+    if (!(await checkRateLimit(env, request, 'attempt-write', `u:${user.githubId}`, 120, 60_000))) {
+      return json({ error: 'rate_limited' }, 429, corsHeaders);
+    }
+    const attemptId = decodeURIComponent(attemptMatch[1]);
+    if (!ATTEMPT_ID_RE.test(attemptId)) {
+      return json({ error: 'invalid_attempt_id' }, 400, corsHeaders);
+    }
+    const parsed = await parseJsonBodyOrError<AttemptUpsertBody | null>(request, corsHeaders);
+    if (!parsed.ok) return parsed.response;
+    const body = parsed.data;
+    if (!isValidAttemptBody(body)) {
+      return json({ error: 'invalid_attempt_payload' }, 400, corsHeaders);
+    }
+    const result = await upsertAttemptRecord(env, user, attemptId, body, ctx);
+    if (!result.ok) {
+      return json({ error: result.error }, result.status, corsHeaders);
+    }
+    return json(
+      {
+        ok: true,
+        id: attemptId,
+        autoSharedCourseIds: result.autoSharedCourseIds,
+        graded: result.graded,
+      },
+      200,
+      corsHeaders,
+    );
+  }
+
+  // DELETE /api/attempts/:id
+  if (attemptMatch && request.method === 'DELETE') {
+    const attemptId = decodeURIComponent(attemptMatch[1]);
+    if (!ATTEMPT_ID_RE.test(attemptId)) {
+      return json({ error: 'invalid_attempt_id' }, 400, corsHeaders);
+    }
+    const row = await db
+      .prepare(`SELECT learner_github_id, assignment_id FROM learner_attempts WHERE id = ?`)
+      .bind(attemptId)
+      .first<{ learner_github_id: number; assignment_id: string | null }>();
+    if (!row) return json({ error: 'not_found' }, 404, corsHeaders);
+    if (row.learner_github_id !== user.githubId) {
+      return json({ error: 'forbidden' }, 403, corsHeaders);
+    }
+    if (row.assignment_id) {
+      return json({ error: 'cannot_delete_assigned_submission' }, 409, corsHeaders);
+    }
+    await db.batch([
+      db.prepare(`DELETE FROM shared_attempts WHERE attempt_id = ?`).bind(attemptId),
+      db.prepare(`DELETE FROM learner_attempts WHERE id = ?`).bind(attemptId),
+    ]);
+    return json({ ok: true }, 200, corsHeaders);
+  }
+
+  // POST /api/attempts/bulk-import
+  if (request.method === 'POST' && path === '/api/attempts/bulk-import') {
+    if (!(await checkRateLimit(env, request, 'attempt-bulk', `u:${user.githubId}`, 10, 60_000))) {
+      return json({ error: 'rate_limited' }, 429, corsHeaders);
+    }
+    const parsed = await parseJsonBodyOrError<{ attempts?: AttemptUpsertBody[] } | null>(
+      request,
+      corsHeaders,
+    );
+    if (!parsed.ok) return parsed.response;
+    const body = parsed.data;
+    const list = Array.isArray(body?.attempts) ? body.attempts : [];
+    let imported = 0;
+    const benchmarkQueue: Array<{ attemptId: string; body: AttemptUpsertBody }> = [];
+    for (const item of list.slice(0, 100)) {
+      if (!item?.id || !ATTEMPT_ID_RE.test(item.id) || !isValidAttemptBody(item)) continue;
+      const res = await upsertAttemptRecord(env, user, item.id, item, ctx, { deferBenchmark: true });
+      if (res.ok) {
+        imported += 1;
+        if (res.benchmarkTask && benchmarkQueue.length < MAX_BULK_BENCHMARKS) {
+          benchmarkQueue.push({ attemptId: item.id, body: res.benchmarkTask });
+        }
+      }
+    }
+    if (benchmarkQueue.length > 0) {
+      const runBatch = async () => {
+        for (const job of benchmarkQueue) {
+          await recordBenchmarksForCompletedAttempt(db, job.attemptId, job.body);
+        }
+      };
+      if (ctx?.waitUntil) {
+        ctx.waitUntil(runBatch());
+      } else {
+        await runBatch();
+      }
+    }
+    return json({ ok: true, imported }, 200, corsHeaders);
+  }
+
+  return null;
+}

@@ -36,6 +36,7 @@ import {
   type QuizContainerRef,
   type QuizStructure,
 } from '@/lib/quizStructure';
+import { sanitizeExternalHttpsUrl, sanitizeGitHubUrl } from '@/lib/urlSafety';
 import type { MarkFilterTag, MarkQueryConstraint } from '@/types/question';
 
 export const NOTE_MAX_LENGTH = 280;
@@ -262,7 +263,7 @@ export async function createQuiz(
     updatedAt: now,
     questionIds: dedupedIds,
     ...(mergedTopicCodes ? { topicCodes: mergedTopicCodes } : {}),
-    customPoints: { ...(options.customPoints ?? {}) },
+    customPoints: { ...options.customPoints },
     ...(prunedStructure ? { structure: prunedStructure } : {}),
     tags: options.tags ? [...options.tags] : undefined,
     sourcePrebuiltId: options.sourcePrebuiltId,
@@ -815,7 +816,7 @@ export async function updateSavedNote(
   const now = new Date().toISOString();
   await db.savedQuestions.put(
     withLocalSessionStamp({
-      ...(existing ?? {}),
+      ...existing,
       questionId,
       bookmarkedAt: existing?.bookmarkedAt ?? now,
       updatedAt: now,
@@ -835,7 +836,7 @@ export async function updateQuestionMark(
   const existing = await db.savedQuestions.get(questionId);
   const now = new Date().toISOString();
   const next: SavedQuestionRecord = withLocalSessionStamp({
-    ...(existing ?? {}),
+    ...existing,
     questionId,
     bookmarkedAt: existing?.bookmarkedAt ?? now,
     updatedAt: now,
@@ -972,20 +973,52 @@ export async function exportWorkspaceBackupJson(): Promise<string> {
   return JSON.stringify(payload, null, 2);
 }
 
+const MAX_BACKUP_JSON_CHARS = 15 * 1024 * 1024;
+const MAX_BACKUP_QUIZZES = 500;
+const MAX_BACKUP_BOOKMARKS = 20_000;
+const MAX_BACKUP_REMIXES = 5_000;
+const MAX_BACKUP_SEARCH_HISTORY = 2_000;
+const MAX_BACKUP_ADAPTIVE_ATTEMPTS = 1_000;
+
+function sanitizeQuizRemixProvenance(
+  provenance: QuizRemixProvenance | undefined,
+): QuizRemixProvenance | undefined {
+  if (!provenance || typeof provenance !== 'object') return undefined;
+  const safeShareUrl = sanitizeExternalHttpsUrl(provenance.shareUrl, undefined, {
+    allowLocalhostHttp: true,
+  });
+  return {
+    ...provenance,
+    ...(safeShareUrl ? { shareUrl: safeShareUrl } : { shareUrl: undefined }),
+  };
+}
+
 export async function importWorkspaceBackupJson(
   jsonText: string,
   mode: 'merge' | 'replace' = 'merge',
 ): Promise<{ importedQuizzes: number; importedBookmarks: number }> {
+  if (jsonText.length > MAX_BACKUP_JSON_CHARS) {
+    throw new Error('Invalid MLS OER backup JSON: payload exceeds 15 MB limit.');
+  }
   const parsed = JSON.parse(jsonText) as Partial<WorkspaceBackupPayload>;
   if (!parsed || !Array.isArray(parsed.quizzes)) {
     throw new Error('Invalid MLS OER backup JSON: missing quizzes array.');
   }
-  const bookmarks = Array.isArray(parsed.savedQuestions) ? parsed.savedQuestions : [];
-  const searchHistory = Array.isArray(parsed.semanticSearchHistory)
-    ? parsed.semanticSearchHistory
-    : [];
-  const remixes = Array.isArray(parsed.remixedQuestions) ? parsed.remixedQuestions : [];
-  const adaptiveAttempts = Array.isArray(parsed.adaptiveAttempts) ? parsed.adaptiveAttempts : [];
+  const rawQuizzes = parsed.quizzes.slice(0, MAX_BACKUP_QUIZZES);
+  const bookmarks = (Array.isArray(parsed.savedQuestions) ? parsed.savedQuestions : []).slice(
+    0,
+    MAX_BACKUP_BOOKMARKS,
+  );
+  const searchHistory = (
+    Array.isArray(parsed.semanticSearchHistory) ? parsed.semanticSearchHistory : []
+  ).slice(0, MAX_BACKUP_SEARCH_HISTORY);
+  const remixes = (Array.isArray(parsed.remixedQuestions) ? parsed.remixedQuestions : []).slice(
+    0,
+    MAX_BACKUP_REMIXES,
+  );
+  const adaptiveAttempts = (
+    Array.isArray(parsed.adaptiveAttempts) ? parsed.adaptiveAttempts : []
+  ).slice(0, MAX_BACKUP_ADAPTIVE_ATTEMPTS);
   const now = new Date().toISOString();
 
   let importedQuizzesCount = 0;
@@ -1013,7 +1046,7 @@ export async function importWorkspaceBackupJson(
         if (parsed.adaptiveAttempts !== undefined) {
           await db.adaptiveAttempts.clear();
         }
-        for (const quiz of parsed.quizzes!) {
+        for (const quiz of rawQuizzes) {
           if (!quiz?.id || !quiz?.name || !Array.isArray(quiz.questionIds)) continue;
           const normalizedFull = quiz.structure
             ? normalizeQuizStructure(quiz.questionIds, quiz.structure)
@@ -1022,10 +1055,12 @@ export async function importWorkspaceBackupJson(
             ? flattenStructureQuestionIds(normalizedFull)
             : Array.from(new Set(quiz.questionIds));
           const prunedStructure = normalizedFull ? pruneStructureIfFlat(normalizedFull) : undefined;
+          const safeProv = sanitizeQuizRemixProvenance(quiz.remixedFrom);
           const recordToPut: QuizWorkspaceRecord = {
             ...withLocalSessionStamp(quiz),
             questionIds: flattenedIds,
             customPoints: quiz.customPoints ?? {},
+            ...(safeProv ? { remixedFrom: safeProv } : {}),
           };
           if (prunedStructure) {
             recordToPut.structure = prunedStructure;
@@ -1044,7 +1079,7 @@ export async function importWorkspaceBackupJson(
           allNames.push(q.name);
         }
 
-        for (const quiz of parsed.quizzes!) {
+        for (const quiz of rawQuizzes) {
           if (!quiz?.id || !quiz?.name || !Array.isArray(quiz.questionIds)) continue;
           const prevOwner = existingById.get(quiz.id);
           if (prevOwner) {
@@ -1067,11 +1102,13 @@ export async function importWorkspaceBackupJson(
             ? flattenStructureQuestionIds(normalizedFull)
             : Array.from(new Set(quiz.questionIds));
           const prunedStructure = normalizedFull ? pruneStructureIfFlat(normalizedFull) : undefined;
+          const safeProv = sanitizeQuizRemixProvenance(quiz.remixedFrom);
           const recordToPut: QuizWorkspaceRecord = {
             ...withLocalSessionStamp(quiz),
             name: resolvedName,
             questionIds: flattenedIds,
             customPoints: quiz.customPoints ?? {},
+            ...(safeProv ? { remixedFrom: safeProv } : {}),
           };
           if (prunedStructure) {
             recordToPut.structure = prunedStructure;
@@ -1108,7 +1145,14 @@ export async function importWorkspaceBackupJson(
         await db.semanticSearchHistory.bulkPut(historyToPut);
       }
 
-      const remixesToPut = remixes.filter((r) => Boolean(r?.id && r?.question?.id));
+      const remixesToPut = remixes
+        .filter((r) => Boolean(r?.id && r?.question?.id))
+        .map((r) => {
+          const safeIssueUrl = sanitizeGitHubUrl(r.submittedIssueUrl);
+          return safeIssueUrl
+            ? { ...r, submittedIssueUrl: safeIssueUrl }
+            : { ...r, submittedIssueUrl: undefined };
+        });
       if (remixesToPut.length > 0) {
         await db.remixedQuestions.bulkPut(remixesToPut);
       }

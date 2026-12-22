@@ -4,10 +4,13 @@ import type { ManifestData, PreBuiltQuizSummary } from '@/types/question';
 
 export const VOCAB_CACHE_NAME = 'mls-oer-vocab-cache-v1';
 
+export type QuestionIndexMap = Record<string, [string, string, number]>;
+
 export function resetManifestCaches(): void {
   cachedManifest = null;
   cachedPrebuilt = null;
   cachedVocabulary = null;
+  cachedQuestionIndex = null;
 }
 
 let cachedManifest: ManifestData | null = null;
@@ -16,6 +19,28 @@ let cachedPrebuilt: PreBuiltQuizSummary[] | null = null;
 let inFlightPrebuilt: Promise<PreBuiltQuizSummary[]> | null = null;
 let cachedVocabulary: Array<[string, number]> | null = null;
 let inFlightVocabulary: Promise<Array<[string, number]>> | null = null;
+let cachedQuestionIndex: QuestionIndexMap | null = null;
+let inFlightQuestionIndex: Promise<QuestionIndexMap | null> | null = null;
+
+async function verifyAssetDigestStrict(
+  buffer: ArrayBuffer,
+  expectedSha256: string | undefined,
+  label: string,
+): Promise<void> {
+  if (!expectedSha256 || !/^[a-f0-9]{64}$/i.test(expectedSha256)) {
+    throw new Error(`Integrity check failed: missing or invalid SHA-256 digest for ${label}.`);
+  }
+  if (typeof crypto === 'undefined' || !crypto.subtle) {
+    throw new Error(`Integrity check unavailable: Web Crypto SHA-256 is required for ${label}.`);
+  }
+  const digest = await crypto.subtle.digest('SHA-256', buffer);
+  const actualHex = Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  if (actualHex.toLowerCase() !== expectedSha256.toLowerCase()) {
+    throw new Error(`Integrity check failed: SHA-256 mismatch for ${label}.`);
+  }
+}
 
 export async function fetchManifest(forceRefresh = false): Promise<ManifestData> {
   if (cachedManifest && !forceRefresh) {
@@ -61,7 +86,9 @@ export async function fetchPrebuiltCatalog(
     if (!response.ok) {
       throw new Error(`Failed to fetch ${relPath} (${response.status}) from ${url}`);
     }
-    const remoteData = (await response.json()) as PreBuiltQuizSummary[];
+    const buf = await response.arrayBuffer();
+    await verifyAssetDigestStrict(buf, manifest.prebuiltCatalog?.sha256, relPath);
+    const remoteData = JSON.parse(new TextDecoder().decode(buf)) as PreBuiltQuizSummary[];
     const builtins = buildBuiltinAdaptivePrebuilts(manifest);
     const remoteById = new Map(remoteData.map((item) => [item.id, item]));
     const merged: PreBuiltQuizSummary[] = [];
@@ -126,14 +153,21 @@ export async function fetchVocabulary(
     if (!response.ok) {
       throw new Error(`Failed to fetch ${relPath} (${response.status}) from ${url}`);
     }
+    const buf = await response.arrayBuffer();
+    await verifyAssetDigestStrict(buf, sha, relPath);
+    const text = new TextDecoder().decode(buf);
     if (cacheKey && 'caches' in globalThis) {
-      const clone = response.clone();
       void caches
         .open(VOCAB_CACHE_NAME)
-        .then((cache) => cache.put(cacheKey, clone))
+        .then((cache) =>
+          cache.put(
+            cacheKey,
+            new Response(text, { headers: { 'Content-Type': 'application/json' } }),
+          ),
+        )
         .catch(() => {});
     }
-    const data = (await response.json()) as Array<[string, number]>;
+    const data = JSON.parse(text) as Array<[string, number]>;
     cachedVocabulary = data;
     return data;
   })().finally(() => {
@@ -143,6 +177,48 @@ export async function fetchVocabulary(
   });
   if (!forceRefresh) {
     inFlightVocabulary = promise;
+  }
+  return promise;
+}
+
+export async function fetchQuestionIndex(
+  manifest: ManifestData,
+  forceRefresh = false,
+): Promise<QuestionIndexMap | null> {
+  if (!manifest.questionIndex?.path) {
+    return null;
+  }
+  if (cachedQuestionIndex && !forceRefresh) {
+    return cachedQuestionIndex;
+  }
+  if (!forceRefresh && inFlightQuestionIndex) {
+    return inFlightQuestionIndex;
+  }
+  const relPath = manifest.questionIndex.path;
+  const sha = manifest.questionIndex.sha256;
+  const url = getAssetUrl(relPath);
+  const promise = (async () => {
+    try {
+      const response = await fetch(url);
+      if (!response.ok) return null;
+      const buf = await response.arrayBuffer();
+      await verifyAssetDigestStrict(buf, sha, relPath);
+      const parsed = JSON.parse(new TextDecoder().decode(buf)) as QuestionIndexMap;
+      if (parsed && typeof parsed === 'object') {
+        cachedQuestionIndex = parsed;
+        return parsed;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  })().finally(() => {
+    if (inFlightQuestionIndex === promise) {
+      inFlightQuestionIndex = null;
+    }
+  });
+  if (!forceRefresh) {
+    inFlightQuestionIndex = promise;
   }
   return promise;
 }

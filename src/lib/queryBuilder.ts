@@ -3,6 +3,7 @@ import type { FilterState, ManifestData, ShardManifest, SortOption } from '@/typ
 
 export const EMPTY_BANK_SELECTION = '__NONE__';
 export const EMPTY_BLOOM_SELECTION = '__NONE__';
+export const MAX_KEYWORD_SEARCH_TOKENS = 12;
 
 let activeSearchVocabulary: VocabularyIndex | null = null;
 
@@ -159,7 +160,7 @@ export function buildWhereClause(
   const trimmedKeyword = options.excludeKeyword ? '' : filters.keyword.trim();
   if (trimmedKeyword.length > 0) {
     const activeVocab = options.vocab !== undefined ? options.vocab : activeSearchVocabulary;
-    const tokens = trimmedKeyword.split(/\s+/).filter(Boolean);
+    const tokens = trimmedKeyword.split(/\s+/).filter(Boolean).slice(0, MAX_KEYWORD_SEARCH_TOKENS);
     for (const token of tokens) {
       const variants = expandSearchToken(token, activeVocab);
       const variantClauses = variants.map((variant) => {

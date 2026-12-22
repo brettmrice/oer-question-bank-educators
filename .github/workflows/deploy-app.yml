@@ -10,6 +10,7 @@ on:
       - ".github/workflows/publish-data.yml"
       - ".github/workflows/validate-prebuilt.yml"
       - ".github/workflows/deploy-learners.yml"
+      - ".github/workflows/test-pipeline.yml"
       - "docs/**"
       - "README.md"
   pull_request:
@@ -21,14 +22,13 @@ on:
       - ".github/workflows/publish-data.yml"
       - ".github/workflows/validate-prebuilt.yml"
       - ".github/workflows/deploy-learners.yml"
+      - ".github/workflows/test-pipeline.yml"
       - "docs/**"
       - "README.md"
   workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: "pages-spa"
@@ -39,16 +39,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Setup Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "22"
           cache: "npm"
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Lint TypeScript & Workers
+        run: npm run lint
 
       - name: Run unit & component tests
         run: npm run test
@@ -68,15 +71,19 @@ jobs:
         run: npm run build
 
       - name: Setup GitHub Pages
-        uses: actions/configure-pages@v5
+        uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5
 
       - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
         with:
           path: dist
 
   deploy:
     if: github.event_name != 'pull_request'
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -85,4 +92,4 @@ jobs:
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4

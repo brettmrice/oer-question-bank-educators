@@ -22,18 +22,63 @@ export function getShardCacheStatus(
   return 'update_available';
 }
 
-async function verifySha256IfAvailable(buffer: ArrayBuffer, expectedHex?: string): Promise<boolean> {
-  if (!expectedHex || !/^[a-f0-9]{64}$/i.test(expectedHex)) return true;
-  if (typeof crypto === 'undefined' || !crypto.subtle) return true;
-  try {
-    const digest = await crypto.subtle.digest('SHA-256', buffer);
-    const actualHex = Array.from(new Uint8Array(digest))
-      .map((b) => b.toString(16).padStart(2, '0'))
-      .join('');
-    return actualHex.toLowerCase() === expectedHex.toLowerCase();
-  } catch {
-    return true;
+export async function verifySha256Strict(
+  buffer: ArrayBuffer,
+  expectedHex: string | undefined,
+  label: string,
+): Promise<void> {
+  if (!expectedHex || !/^[a-f0-9]{64}$/i.test(expectedHex)) {
+    throw new Error(`Integrity check failed: missing or invalid SHA-256 digest for ${label}.`);
   }
+  if (typeof crypto === 'undefined' || !crypto.subtle) {
+    throw new Error(`Integrity check failed: Web Crypto SHA-256 is unavailable for ${label}.`);
+  }
+  const digest = await crypto.subtle.digest('SHA-256', buffer);
+  const actualHex = Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  if (actualHex.toLowerCase() !== expectedHex.toLowerCase()) {
+    throw new Error(`Integrity check failed: SHA-256 mismatch for ${label}.`);
+  }
+}
+
+export async function decompressGzipBounded(
+  compressedBuffer: ArrayBuffer,
+  maxBytes: number,
+): Promise<ArrayBuffer> {
+  const ds = new DecompressionStream('gzip');
+  const writer = ds.writable.getWriter();
+  const writePromise = writer.write(new Uint8Array(compressedBuffer)).then(() => writer.close());
+  const reader = ds.readable.getReader();
+  const chunks: Uint8Array[] = [];
+  let loadedBytes = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        loadedBytes += value.byteLength;
+        if (loadedBytes > maxBytes) {
+          await reader.cancel('Decompressed payload exceeded expected byte limit.');
+          throw new Error(`Decompressed gzip payload exceeded ${maxBytes} bytes.`);
+        }
+        chunks.push(value);
+      }
+    }
+    await writePromise;
+  } catch (err) {
+    await writePromise.catch(() => undefined);
+    throw err;
+  }
+
+  const merged = new Uint8Array(loadedBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return merged.buffer;
 }
 
 export async function fetchWithProgress(
@@ -155,10 +200,7 @@ export async function downloadAndCacheShard(
   let vecBuffer = downloadedVecBuf;
   if (useGzip) {
     try {
-      const ds = new DecompressionStream('gzip');
-      const writer = ds.writable.getWriter();
-      void writer.write(new Uint8Array(downloadedVecBuf)).then(() => writer.close());
-      const decompressed = await new Response(ds.readable).arrayBuffer();
+      const decompressed = await decompressGzipBounded(downloadedVecBuf, shard.vectors.bytes);
       if (decompressed.byteLength === shard.vectors.bytes) {
         vecBuffer = decompressed;
       } else {
@@ -179,16 +221,17 @@ export async function downloadAndCacheShard(
     }
   }
 
+  // Fail closed: never cache or return unverified vector/ID payloads.
+  await Promise.all([
+    verifySha256Strict(vecBuffer, shard.vectors.sha256, shard.vectors.path),
+    verifySha256Strict(idsBuffer, shard.ids.sha256, shard.ids.path),
+  ]);
+
   const totalBytes = shard.vectors.bytes + shard.ids.bytes;
   const idsText = new TextDecoder().decode(idsBuffer);
   const ids = JSON.parse(idsText) as string[];
 
-  const [vecValid, idsValid] = await Promise.all([
-    verifySha256IfAvailable(vecBuffer, shard.vectors.sha256),
-    verifySha256IfAvailable(idsBuffer, shard.ids.sha256),
-  ]);
-
-  if ('caches' in globalThis && vecValid && idsValid) {
+  if ('caches' in globalThis) {
     const cache = await caches.open(SHARD_CACHE_NAME);
     const vecKey = `${getAssetUrl(shard.vectors.path)}?sha256=${shard.vectors.sha256}`;
     const idsKey = `${getAssetUrl(shard.ids.path)}?sha256=${shard.ids.sha256}`;
@@ -244,7 +287,9 @@ export async function downloadOrLoadCentroids(
     signal,
   );
 
-  if ('caches' in globalThis && (await verifySha256IfAvailable(buf, manifest.centroids.sha256))) {
+  await verifySha256Strict(buf, manifest.centroids.sha256, manifest.centroids.path);
+
+  if ('caches' in globalThis) {
     const cache = await caches.open(SHARD_CACHE_NAME);
     await cache.put(
       cacheKey,
@@ -320,16 +365,21 @@ export async function loadOrFetchParquetShard(shard: ShardManifest): Promise<Uin
     );
   }
   let buffer = await response.arrayBuffer();
-  let hashOk = await verifySha256IfAvailable(buffer, shard.parquet.sha256);
-  if (!hashOk) {
+  try {
+    await verifySha256Strict(buffer, shard.parquet.sha256, shard.parquet.path);
+  } catch {
     response = await fetch(getAssetUrl(shard.parquet.path), { cache: 'reload' });
-    if (response.ok) {
-      buffer = await response.arrayBuffer();
-      hashOk = await verifySha256IfAvailable(buffer, shard.parquet.sha256);
+    if (!response.ok) {
+      throw new Error(
+        `HTTP ${response.status} ${response.statusText} re-fetching ${shard.parquet.path}`,
+      );
     }
+    buffer = await response.arrayBuffer();
+    // Fail closed if the reloaded shard still fails SHA-256 verification.
+    await verifySha256Strict(buffer, shard.parquet.sha256, shard.parquet.path);
   }
 
-  if ('caches' in globalThis && hashOk) {
+  if ('caches' in globalThis) {
     const cacheCopy = buffer.slice(0);
     void caches
       .open(PARQUET_SHARD_CACHE_NAME)

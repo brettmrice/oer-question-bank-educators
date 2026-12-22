@@ -258,9 +258,17 @@ export function buildQti21PackageFiles(
     }
   }
 
+  const usedItemIds = new Set<string>();
   const items: Array<{ href: string; xml: string; itemId: string; pts: number; qId: string }> =
-    questions.map((q) => {
-      const itemId = safeXmlId(q.id);
+    questions.map((q, idx) => {
+      const baseItemId = safeXmlId(q.id);
+      let itemId = baseItemId;
+      let suffix = idx + 1;
+      while (usedItemIds.has(itemId)) {
+        itemId = `${baseItemId}_${suffix}`;
+        suffix += 1;
+      }
+      usedItemIds.add(itemId);
       const pts = groupPointsByQid.get(q.id) ?? customPoints[q.id] ?? 1;
       const correctOpt = q.options.find((o) => o.weight === 100) ?? q.options[0];
       const correctId = safeXmlId(`opt_${correctOpt?.label ?? 'A'}`);

@@ -2833,8 +2833,8 @@ export function App(): React.ReactElement {
               setFeedbackDrawerOpen(true);
             }
           }}
-          onGitHubLogout={() => {
-            void handleGitHubLogout();
+          onGitHubLogout={(options) => {
+            void handleGitHubLogout(options);
           }}
           onClearLocalData={handleClearLocalData}
           onNotice={showNotice}
@@ -2924,8 +2924,8 @@ export function App(): React.ReactElement {
             setFeedbackDrawerOpen(true);
           }
         }}
-        onGitHubLogout={() => {
-          void handleGitHubLogout();
+        onGitHubLogout={(options) => {
+          void handleGitHubLogout(options);
         }}
         onClearLocalData={handleClearLocalData}
         onOpenMobileQuizBuilder={() => setMobileQuizBuilderOpen(true)}

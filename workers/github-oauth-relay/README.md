@@ -21,11 +21,11 @@ This stateless Cloudflare Worker runs at **$0/month on Cloudflare's free tier**,
    npx wrangler secret put LEARNER_GITHUB_CLIENT_SECRET
    ```
 3. To enable cross-subdomain SSO between `educators.mlsascp.prof` and `learners.mlsascp.prof`:
-   - Attach a custom domain such as `auth.mlsascp.prof` to this Worker (in the Cloudflare dashboard or via `[[routes]]` in `wrangler.toml` if DNS is on Cloudflare).
-   - If DNS is managed externally (e.g. AWS Route 53), put an HTTPS reverse proxy such as AWS CloudFront (`CachingDisabled` + `AllViewerExceptHostHeader`) in front of `*.workers.dev` for `auth.mlsascp.prof`.
+   - Attach a custom domain such as `auth.mlsascp.prof` to this Worker (in the Cloudflare dashboard or via `routes` in `wrangler.jsonc` if DNS is on Cloudflare). This is strongly preferred over third-party proxies because `CF-Connecting-IP` accurately identifies the end-user IP for rate limiting.
+   - If DNS is managed externally (e.g. AWS Route 53) and you proxy through CloudFront (`CachingDisabled` + `AllViewerExceptHostHeader`) in front of `*.workers.dev`, note that `CF-Connecting-IP` will reflect the CloudFront edge IP rather than the end-user IP; consider binding Cloudflare's native Rate Limiter (`RATE_LIMITER`) or putting rate limiting at the CloudFront WAF layer.
    - Point `VITE_OAUTH_RELAY_URL` in both SPAs to `https://auth.mlsascp.prof`.
    - `SESSION_COOKIE_DOMAIN = ".mlsascp.prof"` is applied automatically when served from `*.mlsascp.prof` or proxied for a validated `*.mlsascp.prof` `Origin` (and safely omitted on `localhost`).
-4. Update `ALLOWED_ORIGINS` in `wrangler.toml` with your Educator and Learner SPA origins. The relay fails closed on empty `ALLOWED_ORIGINS` and strictly validates that `redirect_uri` (when provided) matches an allowed origin.
+4. Update `ALLOWED_ORIGINS` in `wrangler.jsonc` with your Educator and Learner SPA origins. The relay fails closed on empty `ALLOWED_ORIGINS` and strictly validates that `redirect_uri` (when provided) matches an allowed origin.
 5. Deploy:
    ```bash
    npx wrangler deploy

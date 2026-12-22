@@ -39,16 +39,15 @@ import {
   thetaToScaledScore,
 } from '@/lib/adaptiveEngine';
 import {
-  ensureShardsRegistered,
   fetchQuestionsByIds,
-  getDuckDB,
   queryCandidateQuestionsForBuilder,
+  resolveCandidateShards,
 } from '@/lib/duckdb';
 import {
   completeGitHubOAuthCallback,
   consumePendingJoinCode,
   getUserScopeKey,
-  isEducatorContributor,
+  isInstitutionalLearnerSession,
   restoreGitHubSession,
   signOutGitHub,
   startGitHubOAuthFlow,
@@ -58,13 +57,24 @@ import { VocabularyIndex } from '@/lib/fuzzySearch';
 import { setSearchVocabulary } from '@/lib/queryBuilder';
 import { fetchPrebuiltFromGist } from '@/lib/githubApi';
 import { parsePrebuiltLocationHash } from '@/lib/prebuiltShare';
+import { materializeQuizStructureForDelivery } from '@/lib/poolGroupSampler';
 import {
+  flattenStructureQuestionIds,
+  hasPoolBackedGroups,
+  hasQuizSectionsOrGroups,
+  normalizeQuizStructure,
+  sampleQuizForDelivery,
+  type QuizStructure,
+} from '@/lib/quizStructure';
+import {
+  deleteLearnerAccount,
   fetchBenchmarkSummary,
   fetchEnrollments,
   fetchLearnerProfile,
   fetchQuestionBenchmarks,
   isLearnerApiConfigured,
   joinCourseByInviteCode,
+  previewCourseByInviteCode,
   revokeSharedAttempt,
   shareAttemptsWithCourses,
   unlinkEnrollment,
@@ -73,8 +83,10 @@ import {
   type GlobalBenchmarkSummary,
   type LearnerEnrollment,
   type QuestionBenchmark,
+  type RemoteAssignment,
 } from '@/lib/learnerApi';
 import {
+  canRevealAttemptFeedback,
   deleteLearnerAttempt,
   getLocalGuestLearnerAttemptCount,
   importLocalLearnerAttemptsToAccount,
@@ -92,7 +104,12 @@ import {
   selectTopicGuidelineQuestions,
   type TopicBuilderCriteria,
 } from '@/lib/learnerBuilderEngine';
-import { fetchManifest, fetchPrebuiltCatalog, fetchVocabulary } from '@/lib/manifest';
+import {
+  fetchManifest,
+  fetchPrebuiltCatalog,
+  fetchQuestionIndex,
+  fetchVocabulary,
+} from '@/lib/manifest';
 import { DEFAULT_FILTERS, type AdaptiveMode, type ManifestData, type PreBuiltQuizSummary, type QuestionRecord } from '@/types/question';
 import { cn } from '@/lib/utils';
 
@@ -191,7 +208,7 @@ export function LearnerApp(): React.ReactElement {
     }
   }, [theme]);
 
-  const canAccessEducators = useMemo(() => isEducatorContributor(githubSession), [githubSession]);
+  const canAccessEducators = useMemo(() => isInstitutionalLearnerSession(githubSession), [githubSession]);
 
   useEffect(() => {
     if (activeTab === 'educators' && !canAccessEducators) {
@@ -287,7 +304,11 @@ export function LearnerApp(): React.ReactElement {
                   retry: () => undefined,
                   task: async (setProgress) => {
                     setProgress(40);
-                    const qs = await loadQuestionsWithBenchmarks(shared.questionIds);
+                    const qs = await resolveDeliveredQuizQuestions(
+                      shared.questionIds,
+                      shared.structure,
+                      shared.customPoints,
+                    );
                     if (qs.length === 0) throw new Error('Could not load questions for this link.');
                     setProgress(85);
                     return {
@@ -303,7 +324,11 @@ export function LearnerApp(): React.ReactElement {
               },
               task: async (setProgress) => {
                 setProgress(40);
-                const qs = await loadQuestionsWithBenchmarks(shared.questionIds);
+                const qs = await resolveDeliveredQuizQuestions(
+                  shared.questionIds,
+                  shared.structure,
+                  shared.customPoints,
+                );
                 if (cancelled || qs.length === 0) return null;
                 setProgress(85);
                 return {
@@ -327,7 +352,11 @@ export function LearnerApp(): React.ReactElement {
                 const shared = await fetchPrebuiltFromGist(refId);
                 setPreparingSession((prev) => (prev ? { ...prev, title: shared.title } : prev));
                 setProgress(55);
-                const qs = await loadQuestionsWithBenchmarks(shared.questionIds);
+                const qs = await resolveDeliveredQuizQuestions(
+                  shared.questionIds,
+                  shared.structure,
+                  shared.customPoints,
+                );
                 if (cancelled || qs.length === 0) return null;
                 setProgress(85);
                 return {
@@ -395,9 +424,19 @@ export function LearnerApp(): React.ReactElement {
   const loadQuestionsWithBenchmarks = useCallback(
     async (questionIds: string[], overrides?: Record<string, QuestionRecord>): Promise<QuestionRecord[]> => {
       if (!manifest || questionIds.length === 0) return [];
-      const { db } = await getDuckDB();
-      await ensureShardsRegistered(db, manifest.shards);
-      const fetched = await fetchQuestionsByIds(manifest, questionIds, manifest.shards);
+      // Selectively load only the shards matching requested IDs via question_index.json
+      // (with automatic fallback inside fetchQuestionsByIds if any ID is missing).
+      const questionIndex = await fetchQuestionIndex(manifest);
+      let candidateShards = undefined;
+      if (questionIndex) {
+        const discCodes = new Set<string>();
+        for (const id of questionIds) {
+          const meta = questionIndex[id];
+          if (meta?.[0]) discCodes.add(meta[0]);
+        }
+        candidateShards = resolveCandidateShards(manifest, { disciplineCodes: discCodes });
+      }
+      const fetched = await fetchQuestionsByIds(manifest, questionIds, candidateShards);
       const byId = new Map(fetched.map((q) => [q.id, q]));
       if (overrides) {
         for (const [id, rec] of Object.entries(overrides)) {
@@ -412,6 +451,161 @@ export function LearnerApp(): React.ReactElement {
     },
     [manifest],
   );
+
+  const resolveDeliveredQuizQuestions = useCallback(
+    async (
+      rawQuestionIds: string[],
+      rawStructure: unknown,
+      customPoints?: Record<string, number>,
+      overrides?: Record<string, QuestionRecord>,
+    ): Promise<QuestionRecord[]> => {
+      const structure =
+        rawStructure && typeof rawStructure === 'object'
+          ? (rawStructure as QuizStructure)
+          : undefined;
+      if (manifest && hasPoolBackedGroups(structure)) {
+        const mat = await materializeQuizStructureForDelivery(
+          manifest,
+          { questionIds: rawQuestionIds, structure },
+          [],
+          { mode: 'drawn' },
+        );
+        const byId = new Map(mat.questions.map((q) => [q.id, q]));
+        if (overrides) {
+          for (const [id, rec] of Object.entries(overrides)) {
+            if (rec && rec.questionText) byId.set(id, rec);
+          }
+        }
+        const allIds = flattenStructureQuestionIds(mat.structure);
+        const delivery = sampleQuizForDelivery(
+          normalizeQuizStructure(allIds, mat.structure),
+          byId,
+          customPoints,
+        );
+        const delivered = delivery.questions.map((item) => item.question);
+        fetchQuestionBenchmarks(delivered.map((q) => q.id))
+          .then((res) => setQuestionBenchmarks((prev) => ({ ...prev, ...res.questions })))
+          .catch(() => undefined);
+        return delivered;
+      }
+      const { hasSections, hasGroups } = hasQuizSectionsOrGroups(structure);
+      if (structure && (hasSections || hasGroups)) {
+        const allIds = Array.from(
+          new Set([...rawQuestionIds, ...flattenStructureQuestionIds(structure)]),
+        );
+        const loaded = await loadQuestionsWithBenchmarks(allIds, overrides);
+        const byId = new Map(loaded.map((q) => [q.id, q]));
+        const delivery = sampleQuizForDelivery(
+          normalizeQuizStructure(allIds, structure),
+          byId,
+          customPoints,
+        );
+        return delivery.questions.map((item) => item.question);
+      }
+      return loadQuestionsWithBenchmarks(rawQuestionIds, overrides);
+    },
+    [manifest, loadQuestionsWithBenchmarks],
+  );
+
+  const handleStartAssignment = async (enrollment: LearnerEnrollment, assignment: RemoteAssignment) => {
+    const qIds = Array.isArray(assignment.payload?.questionIds)
+      ? assignment.payload.questionIds.filter((x): x is string => typeof x === 'string')
+      : [];
+    const structure = assignment.payload?.structure as QuizStructure | undefined;
+    if (qIds.length === 0 && !hasPoolBackedGroups(structure)) {
+      showNotice('This assignment does not contain any questions.', 'error');
+      return;
+    }
+    const overrides = (assignment.payload?.questionOverrides ?? undefined) as
+      | Record<string, QuestionRecord>
+      | undefined;
+    await runWithPreparingScreen({
+      action: 'preparing',
+      title: assignment.title,
+      retry: () => void handleStartAssignment(enrollment, assignment),
+      task: async (setProgress) => {
+        setProgress(35);
+        let questions = await resolveDeliveredQuizQuestions(
+          qIds,
+          structure,
+          assignment.payload?.customPoints,
+          overrides,
+        );
+        if (questions.length === 0) {
+          throw new Error('Could not load questions for this assignment.');
+        }
+        // Strip answer weights, rationales, and hints from in-memory React state
+        // when feedback is locked (score_only or pre-due after_due_date).
+        if (!canRevealAttemptFeedback(assignment.feedbackPolicy, assignment.dueAt)) {
+          questions = questions.map((q) => ({
+            ...q,
+            hint: '',
+            options: q.options.map((opt) => ({ ...opt, weight: 0, feedback: '' })),
+          }));
+        }
+        setProgress(85);
+        const attemptId = `att_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+        const nowIso = new Date().toISOString();
+        const initialAttempt: LearnerAttemptRecord = {
+          id: attemptId,
+          kind: 'fixed',
+          sourceType: 'assigned',
+          sourceId: assignment.id,
+          assignmentId: assignment.id,
+          courseId: enrollment.courseId,
+          courseTitle: enrollment.courseTitle,
+          feedbackPolicy: assignment.feedbackPolicy,
+          dueAt: assignment.dueAt,
+          title: assignment.title,
+          mode: assignment.mode,
+          status: 'in_progress',
+          totalQuestions: questions.length,
+          correctCount: 0,
+          scorePct: null,
+          timeLimitSeconds: assignment.timeLimitSeconds,
+          remainingSeconds: assignment.timeLimitSeconds,
+          elapsedSeconds: 0,
+          currentIndex: 0,
+          items: questions.map((q, idx) => ({
+            index: idx,
+            questionId: q.id,
+            disciplineCode: q.disciplineCode,
+            topicCode: q.topicCode,
+            guidelineCode: q.guidelines?.[0],
+            bloomLevel: q.bloomLevel,
+            difficulty: q.difficulty,
+            selectedOption: null,
+            correctOption: '',
+            isCorrect: null,
+            flagged: false,
+            eliminatedOptions: [],
+            timeSpentMs: 0,
+          })),
+          startedAt: nowIso,
+          completedAt: null,
+          updatedAt: nowIso,
+        };
+        const savedInitial = await saveLearnerAttempt(initialAttempt, {
+          githubToken: githubSession?.accessToken,
+        });
+        return {
+          attemptId,
+          title: assignment.title,
+          mode: assignment.mode,
+          sourceType: 'assigned',
+          sourceId: assignment.id,
+          assignmentId: assignment.id,
+          courseId: enrollment.courseId,
+          courseTitle: enrollment.courseTitle,
+          feedbackPolicy: assignment.feedbackPolicy,
+          dueAt: assignment.dueAt,
+          timeLimitSeconds: assignment.timeLimitSeconds,
+          questions,
+          resumeAttempt: savedInitial,
+        };
+      },
+    });
+  };
 
   const runWithPreparingScreen = useCallback(
     async (opts: {
@@ -848,8 +1042,8 @@ export function LearnerApp(): React.ReactElement {
             showNotice(err instanceof Error ? err.message : 'GitHub sign-in unavailable.', 'error');
           }
         }}
-        onGitHubLogout={async () => {
-          await signOutGitHub();
+        onGitHubLogout={async (options) => {
+          await signOutGitHub(options);
           setGithubSession(null);
           setEnrollments([]);
           setSyncStatusLabel(null);
@@ -988,7 +1182,7 @@ export function LearnerApp(): React.ReactElement {
               );
             }}
             onComplete={async (record) => {
-              await saveLearnerAttempt(
+              const saved = await saveLearnerAttempt(
                 { ...record, title: activeRunner.historyTitle ?? record.title },
                 { githubToken: githubSession?.accessToken },
               );
@@ -1000,6 +1194,7 @@ export function LearnerApp(): React.ReactElement {
                   : 'Assessment saved to your history.',
                 'success',
               );
+              return saved;
             }}
             onExit={(info) => {
               const exitingRunner = activeRunner;
@@ -1147,8 +1342,17 @@ export function LearnerApp(): React.ReactElement {
           <MyEducatorsView
             isSignedIn={Boolean(githubSession)}
             enrollments={enrollments}
+            attempts={attempts}
             initialInviteCode={initialInviteCode}
             onGitHubLogin={() => startGitHubOAuthFlow()}
+            onPreviewCourse={
+              githubSession && isLearnerApiConfigured()
+                ? async (code) => {
+                    const res = await previewCourseByInviteCode(githubSession.accessToken, code);
+                    return res.course;
+                  }
+                : undefined
+            }
             onJoinCourse={async (input) => {
               if (!githubSession) return;
               await joinCourseByInviteCode(githubSession.accessToken, input);
@@ -1172,6 +1376,29 @@ export function LearnerApp(): React.ReactElement {
               await refreshRemoteState(githubSession);
               showNotice('Attempt share revoked.', 'info');
             }}
+            onStartAssignment={(enr, asg) => void handleStartAssignment(enr, asg)}
+            onResumeAttempt={(a) => void handleResumeAttempt(a)}
+            onReviewAttempt={(a) => void handleReviewAttempt(a)}
+            onDeleteAccount={
+              githubSession && isLearnerApiConfigured()
+                ? async () => {
+                    try {
+                      await deleteLearnerAccount(githubSession.accessToken);
+                      await signOutGitHub({ clearUserCache: true });
+                      setGithubSession(null);
+                      setEnrollments([]);
+                      setSyncStatusLabel(null);
+                      await refreshLocalState();
+                      showNotice('Your cloud sync account and data have been deleted.', 'info');
+                    } catch (err) {
+                      showNotice(
+                        err instanceof Error ? err.message : 'Could not delete cloud account.',
+                        'error',
+                      );
+                    }
+                  }
+                : undefined
+            }
           />
         ) : (
           <AssessmentsHubView

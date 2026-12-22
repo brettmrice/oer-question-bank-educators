@@ -1,0 +1,510 @@
+import type { D1PreparedStatementLike, LearnerApiEnv, VerifiedGitHubUser } from './types';
+import {
+  D1_IN_CHUNK_SIZE,
+  checkRateLimit,
+  extractEmailDomain,
+  json,
+  parseJsonBodyOrError,
+  randomId,
+  redactAssignmentPayloadIfNeeded,
+  safeParseJson,
+  trimBounded,
+} from './utils';
+
+const MAX_DISPLAY_NAME_LEN = 120;
+const MAX_STUDENT_ID_LEN = 64;
+const MAX_SHARE_ATTEMPTS = 50;
+const MAX_SHARE_COURSES = 20;
+
+function sanitizeDailyGoal(raw: unknown): { ok: true; value: string } | { ok: false } {
+  if (raw === null) return { ok: true, value: JSON.stringify({ questionsPerDay: 20 }) };
+  if (typeof raw !== 'object' || Array.isArray(raw)) return { ok: false };
+  const obj = raw as Record<string, unknown>;
+  const rawQ = Number(obj.questionsPerDay);
+  const questionsPerDay = Number.isFinite(rawQ)
+    ? Math.max(1, Math.min(500, Math.round(rawQ)))
+    : 20;
+  const sanitized: Record<string, unknown> = { questionsPerDay };
+  if (typeof obj.enabled === 'boolean') {
+    sanitized.enabled = obj.enabled;
+  }
+  return { ok: true, value: JSON.stringify(sanitized) };
+}
+
+export async function handleEnrollmentsAndProfileRoute(
+  request: Request,
+  url: URL,
+  path: string,
+  env: LearnerApiEnv,
+  user: VerifiedGitHubUser,
+  corsHeaders: Record<string, string>,
+): Promise<Response | null> {
+  // GET /api/me
+  if (request.method === 'GET' && path === '/api/me') {
+    const profile = await env.DB.prepare(
+      `SELECT github_id, github_login, display_name, contribute_benchmarks, daily_goal_json, updated_at
+       FROM learners WHERE github_id = ?`,
+    )
+      .bind(user.githubId)
+      .first<{
+        github_id: number;
+        github_login: string;
+        display_name: string | null;
+        contribute_benchmarks: number;
+        daily_goal_json: string | null;
+        updated_at: string;
+      }>();
+
+    return json(
+      {
+        githubId: user.githubId,
+        githubLogin: user.githubLogin,
+        displayName: profile?.display_name ?? user.displayName,
+        contributeBenchmarks: (profile?.contribute_benchmarks ?? 1) === 1,
+        dailyGoal: safeParseJson(profile?.daily_goal_json, { questionsPerDay: 20 }),
+        isInstitutionalLearner: user.isInstitutionalLearner,
+        isVerifiedEducator: user.isVerifiedEducator,
+        educatorEmail: user.educatorEmail,
+      },
+      200,
+      corsHeaders,
+    );
+  }
+
+  // DELETE /api/me (FERPA self-service account & PII erasure)
+  if (request.method === 'DELETE' && path === '/api/me') {
+    await env.DB.batch([
+      env.DB.prepare(`DELETE FROM shared_attempts WHERE learner_github_id = ?`).bind(user.githubId),
+      env.DB.prepare(`DELETE FROM learner_attempts WHERE learner_github_id = ?`).bind(user.githubId),
+      env.DB.prepare(`DELETE FROM enrollments WHERE learner_github_id = ?`).bind(user.githubId),
+      env.DB.prepare(`DELETE FROM learners WHERE github_id = ?`).bind(user.githubId),
+    ]);
+    return json({ ok: true }, 200, corsHeaders);
+  }
+
+  // PATCH /api/me/settings
+  if (request.method === 'PATCH' && path === '/api/me/settings') {
+    const parsed = await parseJsonBodyOrError<{
+      contributeBenchmarks?: boolean;
+      displayName?: string | null;
+      dailyGoal?: Record<string, unknown> | null;
+    }>(request, corsHeaders, 65_536);
+    if (!parsed.ok) return parsed.response;
+    const body = parsed.data ?? {};
+    const now = new Date().toISOString();
+    const current = await env.DB.prepare(
+      `SELECT contribute_benchmarks, display_name, daily_goal_json FROM learners WHERE github_id = ?`,
+    )
+      .bind(user.githubId)
+      .first<{
+        contribute_benchmarks: number;
+        display_name: string | null;
+        daily_goal_json: string | null;
+      }>();
+
+    const nextContribute =
+      typeof body.contributeBenchmarks === 'boolean'
+        ? body.contributeBenchmarks
+          ? 1
+          : 0
+        : (current?.contribute_benchmarks ?? 1);
+    const nextDisplayName =
+      body.displayName !== undefined
+        ? trimBounded(body.displayName, MAX_DISPLAY_NAME_LEN)
+        : (current?.display_name ?? null);
+    let nextGoal = current?.daily_goal_json ?? null;
+    if (body.dailyGoal !== undefined) {
+      const cleanGoal = sanitizeDailyGoal(body.dailyGoal);
+      if (!cleanGoal.ok) {
+        return json({ error: 'invalid_daily_goal' }, 400, corsHeaders);
+      }
+      nextGoal = cleanGoal.value;
+    }
+
+    await env.DB.prepare(
+      `UPDATE learners
+       SET contribute_benchmarks = ?, display_name = ?, daily_goal_json = ?, updated_at = ?
+       WHERE github_id = ?`,
+    )
+      .bind(nextContribute, nextDisplayName, nextGoal, now, user.githubId)
+      .run();
+
+    return json(
+      {
+        contributeBenchmarks: nextContribute === 1,
+        displayName: nextDisplayName,
+        dailyGoal: safeParseJson(nextGoal, { questionsPerDay: 20 }),
+      },
+      200,
+      corsHeaders,
+    );
+  }
+
+  // GET /api/enrollments/preview?code=...
+  if (request.method === 'GET' && path === '/api/enrollments/preview') {
+    if (!(await checkRateLimit(env, request, 'preview', `u:${user.githubId}`, 20, 60_000))) {
+      return json({ error: 'rate_limited' }, 429, corsHeaders);
+    }
+    const code = (url.searchParams.get('code') ?? '').trim().toUpperCase().slice(0, 32);
+    if (!code) return json({ error: 'missing_invite_code' }, 400, corsHeaders);
+    const course = await env.DB.prepare(
+      `SELECT id, title, term, educator_login, educator_email, archived FROM courses WHERE invite_code = ?`,
+    )
+      .bind(code)
+      .first<{
+        id: string;
+        title: string;
+        term: string | null;
+        educator_login: string;
+        educator_email: string | null;
+        archived: number;
+      }>();
+    if (!course || course.archived === 1) {
+      return json({ error: 'course_not_found' }, 404, corsHeaders);
+    }
+    return json(
+      {
+        course: {
+          id: course.id,
+          title: course.title,
+          term: course.term,
+          educatorLogin: course.educator_login,
+          educatorDomain: extractEmailDomain(course.educator_email),
+        },
+      },
+      200,
+      corsHeaders,
+    );
+  }
+
+  // POST /api/enrollments/join
+  if (request.method === 'POST' && path === '/api/enrollments/join') {
+    if (!(await checkRateLimit(env, request, 'join', `u:${user.githubId}`, 20, 60_000))) {
+      return json({ error: 'rate_limited' }, 429, corsHeaders);
+    }
+    if (env.ALLOW_NON_INSTITUTIONAL_LEARNERS !== 'true' && !user.isInstitutionalLearner) {
+      return json(
+        {
+          error: 'institutional_email_required',
+          message: 'Course enrollment requires a verified institutional email on your GitHub account.',
+        },
+        403,
+        corsHeaders,
+      );
+    }
+    const parsed = await parseJsonBodyOrError<{
+      inviteCode?: string;
+      courseDisplayName?: string;
+      studentIdentifier?: string;
+    } | null>(request, corsHeaders, 65_536);
+    if (!parsed.ok) return parsed.response;
+    const body = parsed.data;
+    const code = (body?.inviteCode ?? '').trim().toUpperCase().slice(0, 32);
+    if (!code) return json({ error: 'missing_invite_code' }, 400, corsHeaders);
+
+    const course = await env.DB.prepare(
+      `SELECT id, title, term, educator_login, educator_email, archived FROM courses WHERE invite_code = ?`,
+    )
+      .bind(code)
+      .first<{
+        id: string;
+        title: string;
+        term: string | null;
+        educator_login: string;
+        educator_email: string | null;
+        archived: number;
+      }>();
+    if (!course || course.archived === 1) {
+      return json({ error: 'course_not_found' }, 404, corsHeaders);
+    }
+
+    const now = new Date().toISOString();
+    const id = randomId('enr');
+    await env.DB.prepare(
+      `INSERT INTO enrollments (id, course_id, learner_github_id, course_display_name, student_identifier, status, joined_at)
+       VALUES (?, ?, ?, ?, ?, 'active', ?)
+       ON CONFLICT(course_id, learner_github_id) DO UPDATE SET
+         status = 'active',
+         course_display_name = COALESCE(excluded.course_display_name, enrollments.course_display_name),
+         student_identifier = COALESCE(excluded.student_identifier, enrollments.student_identifier)`,
+    )
+      .bind(
+        id,
+        course.id,
+        user.githubId,
+        trimBounded(body?.courseDisplayName, MAX_DISPLAY_NAME_LEN),
+        trimBounded(body?.studentIdentifier, MAX_STUDENT_ID_LEN),
+        now,
+      )
+      .run();
+
+    return json(
+      {
+        ok: true,
+        course: {
+          id: course.id,
+          title: course.title,
+          term: course.term,
+          educatorLogin: course.educator_login,
+          educatorDomain: extractEmailDomain(course.educator_email),
+        },
+      },
+      200,
+      corsHeaders,
+    );
+  }
+
+  // GET /api/enrollments (batched to avoid N+1 D1 queries)
+  if (request.method === 'GET' && path === '/api/enrollments') {
+    const [{ results: enrollments }, { results: completedRows }] = await Promise.all([
+      env.DB.prepare(
+        `SELECT e.id AS enrollment_id, e.course_id, e.course_display_name, e.student_identifier,
+                e.status, e.joined_at, c.title AS course_title, c.term, c.educator_login,
+                c.educator_email, c.invite_code
+         FROM enrollments e
+         JOIN courses c ON c.id = e.course_id
+         WHERE e.learner_github_id = ? AND e.status = 'active' AND c.archived = 0
+         ORDER BY e.joined_at DESC`,
+      )
+        .bind(user.githubId)
+        .all<Record<string, unknown>>(),
+      env.DB.prepare(
+        `SELECT DISTINCT assignment_id FROM learner_attempts
+         WHERE learner_github_id = ? AND status = 'completed' AND assignment_id IS NOT NULL`,
+      )
+        .bind(user.githubId)
+        .all<{ assignment_id: string }>(),
+    ]);
+    const completedAsgIds = new Set(completedRows.map((r) => String(r.assignment_id)));
+
+    const courseIds = Array.from(
+      new Set(enrollments.map((e) => String(e.course_id)).filter(Boolean)),
+    );
+    const assignmentsByCourse = new Map<string, Record<string, unknown>[]>();
+    const sharedByCourse = new Map<string, Record<string, unknown>[]>();
+
+    for (let i = 0; i < courseIds.length; i += D1_IN_CHUNK_SIZE) {
+      const chunk = courseIds.slice(i, i + D1_IN_CHUNK_SIZE);
+      const placeholders = chunk.map(() => '?').join(', ');
+
+      const [asgRes, shareRes] = await Promise.all([
+        env.DB.prepare(
+          `SELECT id, course_id, title, description, mode, time_limit_seconds, max_attempts,
+                  due_at, feedback_policy, payload_json, created_at
+           FROM assignments WHERE course_id IN (${placeholders}) ORDER BY created_at DESC`,
+        )
+          .bind(...chunk)
+          .all<Record<string, unknown>>(),
+        env.DB.prepare(
+          `SELECT s.id AS share_id, s.course_id, s.attempt_id, s.assignment_id, s.shared_at, s.share_source,
+                  a.title, a.score_pct, a.correct_count, a.total_questions, a.completed_at, a.status
+           FROM shared_attempts s
+           JOIN learner_attempts a ON a.id = s.attempt_id
+           WHERE s.course_id IN (${placeholders}) AND s.learner_github_id = ?
+           ORDER BY s.shared_at DESC`,
+        )
+          .bind(...chunk, user.githubId)
+          .all<Record<string, unknown>>(),
+      ]);
+
+      for (const a of asgRes.results) {
+        const cid = String(a.course_id);
+        const list = assignmentsByCourse.get(cid) ?? [];
+        list.push(a);
+        assignmentsByCourse.set(cid, list);
+      }
+      for (const s of shareRes.results) {
+        const cid = String(s.course_id);
+        const list = sharedByCourse.get(cid) ?? [];
+        list.push(s);
+        sharedByCourse.set(cid, list);
+      }
+    }
+
+    const enriched = enrollments.map((enr) => {
+      const cid = String(enr.course_id);
+      const assignments = assignmentsByCourse.get(cid) ?? [];
+      const shared = sharedByCourse.get(cid) ?? [];
+      return {
+        enrollmentId: enr.enrollment_id,
+        courseId: enr.course_id,
+        courseTitle: enr.course_title,
+        term: enr.term,
+        educatorLogin: enr.educator_login,
+        educatorDomain: extractEmailDomain(enr.educator_email),
+        courseDisplayName: enr.course_display_name,
+        studentIdentifier: enr.student_identifier,
+        joinedAt: enr.joined_at,
+        assignments: assignments.map((a) => ({
+          id: a.id,
+          courseId: a.course_id,
+          title: a.title,
+          description: a.description,
+          mode: a.mode,
+          timeLimitSeconds: a.time_limit_seconds,
+          maxAttempts: a.max_attempts,
+          dueAt: a.due_at,
+          feedbackPolicy: a.feedback_policy,
+          payload: redactAssignmentPayloadIfNeeded(
+            safeParseJson<Record<string, unknown>>(a.payload_json, {}),
+            a.feedback_policy,
+            a.due_at,
+            {
+              mode: a.mode,
+              hasCompletedAttempt: completedAsgIds.has(String(a.id)),
+            },
+          ),
+          createdAt: a.created_at,
+        })),
+        sharedAttempts: shared.map((s) => ({
+          shareId: s.share_id,
+          attemptId: s.attempt_id,
+          assignmentId: s.assignment_id,
+          sharedAt: s.shared_at,
+          shareSource: s.share_source,
+          title: s.title,
+          scorePct: s.score_pct,
+          correctCount: s.correct_count,
+          totalQuestions: s.total_questions,
+          completedAt: s.completed_at,
+          status: s.status,
+        })),
+      };
+    });
+
+    return json({ enrollments: enriched }, 200, corsHeaders);
+  }
+
+  // PATCH / DELETE /api/enrollments/:id
+  const enrollmentMatch = path.match(/^\/api\/enrollments\/([^/]+)$/);
+  if (enrollmentMatch && request.method === 'PATCH') {
+    const enrollmentId = decodeURIComponent(enrollmentMatch[1]);
+    const parsed = await parseJsonBodyOrError<{
+      courseDisplayName?: string | null;
+      studentIdentifier?: string | null;
+    }>(request, corsHeaders, 65_536);
+    if (!parsed.ok) return parsed.response;
+    const body = parsed.data ?? {};
+    const row = await env.DB.prepare(`SELECT learner_github_id FROM enrollments WHERE id = ?`)
+      .bind(enrollmentId)
+      .first<{ learner_github_id: number }>();
+    if (!row) return json({ error: 'not_found' }, 404, corsHeaders);
+    if (row.learner_github_id !== user.githubId) return json({ error: 'forbidden' }, 403, corsHeaders);
+
+    await env.DB.prepare(
+      `UPDATE enrollments SET course_display_name = ?, student_identifier = ? WHERE id = ?`,
+    )
+      .bind(
+        trimBounded(body.courseDisplayName, MAX_DISPLAY_NAME_LEN),
+        trimBounded(body.studentIdentifier, MAX_STUDENT_ID_LEN),
+        enrollmentId,
+      )
+      .run();
+    return json({ ok: true }, 200, corsHeaders);
+  }
+
+  if (enrollmentMatch && request.method === 'DELETE') {
+    const enrollmentId = decodeURIComponent(enrollmentMatch[1]);
+    const revokeShares = url.searchParams.get('revokeShares') === '1';
+    const row = await env.DB.prepare(
+      `SELECT learner_github_id, course_id FROM enrollments WHERE id = ?`,
+    )
+      .bind(enrollmentId)
+      .first<{ learner_github_id: number; course_id: string }>();
+    if (!row) return json({ error: 'not_found' }, 404, corsHeaders);
+    if (row.learner_github_id !== user.githubId) return json({ error: 'forbidden' }, 403, corsHeaders);
+
+    await env.DB.batch([
+      env.DB.prepare(`UPDATE enrollments SET status = 'unlinked' WHERE id = ?`).bind(enrollmentId),
+      ...(revokeShares
+        ? [
+            env.DB.prepare(
+              `DELETE FROM shared_attempts
+               WHERE course_id = ? AND learner_github_id = ? AND share_source = 'manual'`,
+            ).bind(row.course_id, user.githubId),
+          ]
+        : []),
+    ]);
+    return json({ ok: true }, 200, corsHeaders);
+  }
+
+  // POST /api/shares (batched to avoid N+1 D1 queries)
+  if (request.method === 'POST' && path === '/api/shares') {
+    const parsed = await parseJsonBodyOrError<{
+      attemptIds?: string[];
+      courseIds?: string[];
+    } | null>(request, corsHeaders, 65_536);
+    if (!parsed.ok) return parsed.response;
+    const body = parsed.data;
+    const attemptIds = Array.from(
+      new Set((Array.isArray(body?.attemptIds) ? body.attemptIds : []).filter((x): x is string => typeof x === 'string' && x.trim().length > 0)),
+    ).slice(0, MAX_SHARE_ATTEMPTS);
+    const courseIds = Array.from(
+      new Set((Array.isArray(body?.courseIds) ? body.courseIds : []).filter((x): x is string => typeof x === 'string' && x.trim().length > 0)),
+    ).slice(0, MAX_SHARE_COURSES);
+    if (attemptIds.length === 0 || courseIds.length === 0) {
+      return json({ error: 'missing_ids' }, 400, corsHeaders);
+    }
+
+    const attPlaceholders = attemptIds.map(() => '?').join(', ');
+    const crsPlaceholders = courseIds.map(() => '?').join(', ');
+    const [attRes, enrRes] = await Promise.all([
+      env.DB.prepare(
+        `SELECT id, assignment_id FROM learner_attempts
+         WHERE id IN (${attPlaceholders}) AND learner_github_id = ? AND status = 'completed'`,
+      )
+        .bind(...attemptIds, user.githubId)
+        .all<{ id: string; assignment_id: string | null }>(),
+      env.DB.prepare(
+        `SELECT course_id FROM enrollments
+         WHERE course_id IN (${crsPlaceholders}) AND learner_github_id = ? AND status = 'active'`,
+      )
+        .bind(...courseIds, user.githubId)
+        .all<{ course_id: string }>(),
+    ]);
+
+    const now = new Date().toISOString();
+    const statements: D1PreparedStatementLike[] = [];
+    for (const attempt of attRes.results) {
+      for (const enr of enrRes.results) {
+        statements.push(
+          env.DB.prepare(
+            `INSERT INTO shared_attempts (id, attempt_id, course_id, learner_github_id, assignment_id, shared_at, share_source)
+             VALUES (?, ?, ?, ?, ?, ?, 'manual')
+             ON CONFLICT(attempt_id, course_id) DO NOTHING`,
+          ).bind(randomId('shr'), attempt.id, enr.course_id, user.githubId, attempt.assignment_id, now),
+        );
+      }
+    }
+
+    let created = 0;
+    if (statements.length > 0) {
+      const batchResults = (await env.DB.batch(statements)) as Array<{ meta?: { changes?: number } }>;
+      for (const r of batchResults) {
+        created += r?.meta?.changes ?? 0;
+      }
+    }
+
+    return json({ ok: true, created }, 200, corsHeaders);
+  }
+
+  // DELETE /api/shares/:shareId
+  const shareMatch = path.match(/^\/api\/shares\/([^/]+)$/);
+  if (shareMatch && request.method === 'DELETE') {
+    const shareId = decodeURIComponent(shareMatch[1]);
+    const row = await env.DB.prepare(
+      `SELECT learner_github_id, share_source FROM shared_attempts WHERE id = ?`,
+    )
+      .bind(shareId)
+      .first<{ learner_github_id: number; share_source: string }>();
+    if (!row) return json({ error: 'not_found' }, 404, corsHeaders);
+    if (row.learner_github_id !== user.githubId) return json({ error: 'forbidden' }, 403, corsHeaders);
+    if (row.share_source === 'assignment') {
+      return json({ error: 'cannot_unshare_assigned_attempt' }, 409, corsHeaders);
+    }
+    await env.DB.prepare(`DELETE FROM shared_attempts WHERE id = ?`).bind(shareId).run();
+    return json({ ok: true }, 200, corsHeaders);
+  }
+
+  return null;
+}

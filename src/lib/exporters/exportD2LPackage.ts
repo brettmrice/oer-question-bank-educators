@@ -127,7 +127,7 @@ function buildD2LQuestionItemXml(
       </itemproc_extension>
       <presentation>
         <flow>
-          <material><mattext texttype="text/html">${escapeXml(q.questionText)}</mattext></material>
+          <material><mattext texttype="text/html">${escapeXml(formatMarkdownToHtml(q.questionText))}</mattext></material>
           <response_extension>
             <d2l_2p0:display_style>2</d2l_2p0:display_style>
             <d2l_2p0:enumeration>6</d2l_2p0:enumeration>
@@ -308,7 +308,7 @@ export function buildD2LPackageFiles(
     </section>`);
 
         const descMaterial = item.description
-          ? `\n      <presentation_material><flow_mat><material><mattext texttype="text/html">${escapeXml(item.description)}</mattext></material></flow_mat></presentation_material>`
+          ? `\n      <presentation_material><flow_mat><material><mattext texttype="text/html">${escapeXml(formatMarkdownToHtml(item.description))}</mattext></material></flow_mat></presentation_material>`
           : '';
         const shuffleXml = item.shuffle
           ? `\n      <selection_ordering><order order_type="Random" /></selection_ordering>`
@@ -350,7 +350,7 @@ export function buildD2LPackageFiles(
   <assessment d2l_2p0:id="1" title="${escapeXml(title)}" ident="res_quiz_${quizNum}">
     <rubric>
       <flow_mat>
-        <material><mattext d2l_2p0:isdisplayed="yes" texttype="text/html">${escapeXml(description)}</mattext></material>
+        <material><mattext d2l_2p0:isdisplayed="yes" texttype="text/html">${escapeXml(formatMarkdownToHtml(description))}</mattext></material>
       </flow_mat>
     </rubric>
     <assessmentcontrol hide_question_pointsswitch="no" hintswitch="yes" solutionswitch="yes" feedbackswitch="yes" />

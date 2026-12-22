@@ -10,21 +10,21 @@ import {
   TextRun,
   WidthType,
 } from 'docx';
-import { tokenizeFormattedText } from '@/lib/formattedText';
+import { flattenFormattedRuns } from '@/lib/formattedText';
 
 function buildFormattedTextRuns(text: string): TextRun[] {
-  const tokens = tokenizeFormattedText(text);
+  const tokens = flattenFormattedRuns(text);
   if (tokens.length === 0) return [new TextRun({ text: '' })];
   const runs: TextRun[] = [];
   for (const tok of tokens) {
-    const lines = tok.value.split(/\r?\n/);
+    const lines = tok.text.split(/\r?\n/);
     lines.forEach((line, idx) => {
       runs.push(
         new TextRun({
           text: line,
-          bold: tok.kind === 'bold' || tok.kind === 'bolditalic',
-          italics: tok.kind === 'italic' || tok.kind === 'bolditalic',
-          font: tok.kind === 'code' ? 'Consolas' : undefined,
+          bold: tok.bold,
+          italics: tok.italic,
+          font: tok.code ? 'Consolas' : undefined,
           break: idx > 0 ? 1 : undefined,
         }),
       );

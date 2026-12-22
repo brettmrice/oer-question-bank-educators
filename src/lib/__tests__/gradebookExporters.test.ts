@@ -104,5 +104,14 @@ describe('gradebookExporters', () => {
     ];
     const safeCsv = exportCanvasGradebookCsv(formulaRoster, assignments, attempts, 'latest');
     expect(safeCsv).toContain("'=CMD");
+
+    const spacePipeNewlineRoster: EducatorRosterLearner[] = [
+      { ...roster[0], courseDisplayName: ' =CMD()', studentIdentifier: '|calc' },
+      { ...roster[0], enrollmentId: 'e2', githubId: 201, courseDisplayName: 'Alice\n=SUM(1,2)' },
+    ];
+    const safeEdgeCsv = exportCanvasGradebookCsv(spacePipeNewlineRoster, assignments, attempts, 'latest');
+    expect(safeEdgeCsv).toContain("'=CMD()");
+    expect(safeEdgeCsv).toContain("'|calc");
+    expect(safeEdgeCsv).not.toContain('\n=SUM(1,2)');
   });
 });

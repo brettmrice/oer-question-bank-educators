@@ -4,7 +4,9 @@ import type { EducatorRosterLearner, EducatorSharedAttempt, RemoteAssignment } f
 export type GradeAggregation = 'best' | 'latest' | 'average';
 
 function csvEscape(value: string | number | null | undefined): string {
-  const str = sanitizeCsvFormula(value);
+  const normalized =
+    typeof value === 'string' ? value.replace(/[\r\n]+/g, ' ').trim() : value;
+  const str = sanitizeCsvFormula(normalized);
   if (/[",\n\r]/.test(str)) {
     return `"${str.replace(/"/g, '""')}"`;
   }

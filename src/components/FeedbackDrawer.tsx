@@ -28,6 +28,7 @@ import {
   type GitHubSession,
 } from '@/lib/githubAuth';
 import { Select } from '@/components/ui/Select';
+import { sanitizeGitHubUrl } from '@/lib/urlSafety';
 import { Badge, Button, Card, Drawer, Input } from './ui/primitives';
 
 export type FeedbackTab = 'submit' | 'tracker' | 'activity';
@@ -84,20 +85,27 @@ const TRACKER_LABEL_FILTERS = [
 ];
 
 function IssueRow({ issue }: { issue: GitHubIssueSummary }): React.ReactElement {
+  const safeIssueUrl = sanitizeGitHubUrl(issue.html_url);
   return (
     <div className="rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] p-3 space-y-1.5">
       <div className="flex items-start justify-between gap-2">
-        <a
-          href={issue.html_url}
-          target="_blank"
-          rel="noreferrer"
-          className="text-sm font-medium text-[var(--text-primary)] hover:text-indigo-700 inline-flex items-start gap-1"
-        >
-          <span>
+        {safeIssueUrl ? (
+          <a
+            href={safeIssueUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-sm font-medium text-[var(--text-primary)] hover:text-indigo-700 inline-flex items-start gap-1"
+          >
+            <span>
+              #{issue.number} {issue.title}
+            </span>
+            <ExternalLink className="h-3.5 w-3.5 mt-0.5 shrink-0 text-[var(--text-secondary)]" />
+          </a>
+        ) : (
+          <span className="text-sm font-medium text-[var(--text-primary)]">
             #{issue.number} {issue.title}
           </span>
-          <ExternalLink className="h-3.5 w-3.5 mt-0.5 shrink-0 text-[var(--text-secondary)]" />
-        </a>
+        )}
         <Badge
           variant="default"
           className={
@@ -509,7 +517,7 @@ export function FeedbackDrawer({
                   Submitted Issue #{createdIssue.number} successfully!
                 </span>
                 <a
-                  href={createdIssue.url}
+                  href={sanitizeGitHubUrl(createdIssue.url) ?? '#'}
                   target="_blank"
                   rel="noreferrer"
                   className="inline-flex items-center gap-1 font-semibold underline"

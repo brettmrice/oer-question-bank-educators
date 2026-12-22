@@ -263,4 +263,37 @@ describe('exporters', () => {
     expect(docXml).toContain('Chemistry');
     expect(docXml).not.toContain('Clinical Chemistry');
   });
+
+  it('double-escapes HTML markdown inside D2L package XML for stems and descriptions', async () => {
+    const mdQuestion: QuestionRecord = {
+      ...SAMPLE_QUESTIONS[0],
+      id: 'q_d2l_esc',
+      questionText: '**Albumin** is <3.5 g/dL & "critical"',
+    };
+    const structure: QuizStructure = {
+      items: [
+        {
+          type: 'section',
+          id: 'sec_esc',
+          title: 'Chemistry Section',
+          description: '*Hemolysis* & <2.0 g/dL',
+          items: [{ type: 'question', questionId: 'q_d2l_esc' }],
+        },
+      ],
+    };
+    const zipBlob = await buildD2LPackageZip(
+      'Escape Test',
+      '**Quiz** with <special> & "chars"',
+      [mdQuestion],
+      {},
+      structure,
+    );
+    const zip = await JSZip.loadAsync(await blobToArrayBuffer(zipBlob));
+    const questionDbXml = await zip.file('questiondb.xml')!.async('string');
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(questionDbXml.replace(/^\uFEFF/, ''), 'application/xml');
+    expect(doc.querySelector('parsererror')).toBeNull();
+    const mattexts = Array.from(doc.querySelectorAll('mattext')).map((el) => el.textContent ?? '');
+    expect(mattexts.some((t) => t.includes('<strong>Albumin</strong>') && t.includes('&lt;3.5 g/dL'))).toBe(true);
+  });
 });

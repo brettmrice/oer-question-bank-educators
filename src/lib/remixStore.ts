@@ -5,6 +5,7 @@ import {
   pruneStructureIfFlat,
   removeQuestionFromStructure,
 } from '@/lib/quizStructure';
+import { sanitizeGitHubUrl } from './urlSafety';
 import {
   db,
   getActiveWorkspaceScope,
@@ -83,7 +84,9 @@ export async function saveRemixedQuestion(
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,
     rationaleNote: input.rationaleNote?.trim() || existing?.rationaleNote,
-    submittedIssueUrl: input.submittedIssueUrl ?? existing?.submittedIssueUrl,
+    submittedIssueUrl:
+      sanitizeGitHubUrl(input.submittedIssueUrl) ??
+      sanitizeGitHubUrl(existing?.submittedIssueUrl),
     submittedIssueNumber: input.submittedIssueNumber ?? existing?.submittedIssueNumber,
     question,
     ...localSessionStamp,
@@ -121,7 +124,7 @@ export async function deleteRemixedQuestion(id: string): Promise<void> {
         }
       }
       if (!inIds && !inPoints && !structureChanged) continue;
-      const nextPoints = { ...(quiz.customPoints ?? {}) };
+      const nextPoints = { ...quiz.customPoints };
       delete nextPoints[id];
       const nextQuiz = {
         ...quiz,

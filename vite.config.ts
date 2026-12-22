@@ -3,6 +3,50 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vitest/config';
 
+function extractOrigin(rawUrl: string | undefined): string | null {
+  if (!rawUrl || !rawUrl.trim()) return null;
+  try {
+    return new URL(rawUrl.trim()).origin;
+  } catch {
+    return null;
+  }
+}
+
+function buildProductionCsp(): string {
+  const connectOrigins = new Set<string>([
+    "'self'",
+    'https://api.github.com',
+    'https://gist.githubusercontent.com',
+    'https://raw.githubusercontent.com',
+    'https://huggingface.co',
+    'https://*.huggingface.co',
+    'https://*.hf.co',
+    'https://*.mlsascp.prof',
+  ]);
+  for (const envUrl of [
+    process.env.VITE_DATA_BASE_URL,
+    process.env.VITE_OAUTH_RELAY_URL,
+    process.env.VITE_LEARNER_API_URL,
+  ]) {
+    const origin = extractOrigin(envUrl);
+    if (origin) connectOrigins.add(origin);
+  }
+
+  return [
+    "default-src 'self'",
+    "script-src 'self' 'wasm-unsafe-eval' https://giscus.app",
+    "worker-src 'self' blob:",
+    "style-src 'self' 'unsafe-inline' https://giscus.app",
+    "img-src 'self' data: blob: https://avatars.githubusercontent.com https://*.githubusercontent.com",
+    "font-src 'self' data:",
+    'frame-src https://giscus.app',
+    `connect-src ${Array.from(connectOrigins).join(' ')}`,
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+  ].join('; ');
+}
+
 export default defineConfig(({ mode }) => {
   const isLearner = mode === 'learner' || process.env.VITE_APP_MODE === 'learner';
   const pageTitle = isLearner ? 'OER QB | Learners' : 'OER QB | Educators';
@@ -12,9 +56,14 @@ export default defineConfig(({ mode }) => {
       react(),
       tailwindcss(),
       {
-        name: 'html-title-by-mode',
-        transformIndexHtml(html) {
-          return html.replace(/<title>.*?<\/title>/, `<title>${pageTitle}</title>`);
+        name: 'html-title-and-csp-by-mode',
+        transformIndexHtml(html, ctx) {
+          let nextHtml = html.replace(/<title>.*?<\/title>/, `<title>${pageTitle}</title>`);
+          if (!ctx.server) {
+            const cspMeta = `    <meta http-equiv="Content-Security-Policy" content="${buildProductionCsp()}" />\n`;
+            nextHtml = nextHtml.replace('</head>', `${cspMeta}  </head>`);
+          }
+          return nextHtml;
         },
       },
     ],

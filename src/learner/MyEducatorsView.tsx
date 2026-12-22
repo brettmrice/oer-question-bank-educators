@@ -1,13 +1,23 @@
 import React, { useState } from 'react';
-import { GraduationCap, Link2, Trash2, X } from 'lucide-react';
+import { ClipboardCheck, GraduationCap, Link2, Play, RotateCcw, Trash2, X } from 'lucide-react';
 import { Badge, Button, Card, Input } from '@/components/ui/primitives';
-import type { LearnerEnrollment } from '@/lib/learnerApi';
+import { formatQuizQuestionCount, type QuizStructure } from '@/lib/quizStructure';
+import type { LearnerAttemptRecord } from '@/lib/db';
+import type { LearnerEnrollment, RemoteAssignment } from '@/lib/learnerApi';
 
 export interface MyEducatorsViewProps {
   isSignedIn: boolean;
   enrollments: LearnerEnrollment[];
+  attempts?: LearnerAttemptRecord[];
   initialInviteCode?: string;
   onGitHubLogin: () => void;
+  onPreviewCourse?: (inviteCode: string) => Promise<{
+    id: string;
+    title: string;
+    term: string | null;
+    educatorLogin: string;
+    educatorDomain: string | null;
+  }>;
   onJoinCourse: (input: {
     inviteCode: string;
     courseDisplayName?: string;
@@ -19,22 +29,40 @@ export interface MyEducatorsViewProps {
   ) => Promise<void>;
   onUnlinkCourse: (enrollmentId: string, revokeShares: boolean) => Promise<void>;
   onUnshareAttempt: (shareId: string) => Promise<void>;
+  onStartAssignment?: (enrollment: LearnerEnrollment, assignment: RemoteAssignment) => void;
+  onResumeAttempt?: (attempt: LearnerAttemptRecord) => void;
+  onReviewAttempt?: (attempt: LearnerAttemptRecord) => void;
+  onDeleteAccount?: () => Promise<void>;
 }
 
 export function MyEducatorsView({
   isSignedIn,
   enrollments,
+  attempts = [],
   initialInviteCode = '',
   onGitHubLogin,
+  onPreviewCourse,
   onJoinCourse,
   onUpdateIdentity,
   onUnlinkCourse,
   onUnshareAttempt,
+  onStartAssignment,
+  onResumeAttempt,
+  onReviewAttempt,
+  onDeleteAccount,
 }: MyEducatorsViewProps): React.ReactElement {
   const [inviteCode, setInviteCode] = useState(initialInviteCode);
   const [displayName, setDisplayName] = useState('');
   const [studentId, setStudentId] = useState('');
   const [busy, setBusy] = useState(false);
+  const [previewBusy, setPreviewBusy] = useState(false);
+  const [coursePreview, setCoursePreview] = useState<{
+    id: string;
+    title: string;
+    term: string | null;
+    educatorLogin: string;
+    educatorDomain: string | null;
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
@@ -67,6 +95,7 @@ export function MyEducatorsView({
       setInviteCode('');
       setDisplayName('');
       setStudentId('');
+      setCoursePreview(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to join course.');
     } finally {
@@ -93,12 +122,40 @@ export function MyEducatorsView({
             Join a Course
           </div>
           <div className="grid gap-3 md:grid-cols-3">
-            <Input
-              value={inviteCode}
-              onChange={(e) => setInviteCode(e.target.value)}
-              placeholder="Invite code (e.g., HEM-401-X9K2)"
-              required
-            />
+            <div className="flex gap-2">
+              <Input
+                value={inviteCode}
+                onChange={(e) => {
+                  setInviteCode(e.target.value);
+                  if (coursePreview) setCoursePreview(null);
+                }}
+                placeholder="Invite code (e.g., HEM-401-X9K2)"
+                required
+              />
+              {onPreviewCourse && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={previewBusy || !inviteCode.trim()}
+                  onClick={async () => {
+                    setError(null);
+                    setPreviewBusy(true);
+                    try {
+                      const info = await onPreviewCourse(inviteCode.trim().toUpperCase());
+                      setCoursePreview(info);
+                    } catch (err) {
+                      setCoursePreview(null);
+                      setError(err instanceof Error ? err.message : 'Unable to verify invite code.');
+                    } finally {
+                      setPreviewBusy(false);
+                    }
+                  }}
+                >
+                  {previewBusy ? 'Checking...' : 'Verify'}
+                </Button>
+              )}
+            </div>
             <Input
               value={displayName}
               onChange={(e) => setDisplayName(e.target.value)}
@@ -110,6 +167,21 @@ export function MyEducatorsView({
               placeholder="Student ID for gradebook (optional)"
             />
           </div>
+          {coursePreview && (
+            <div className="rounded-lg border border-emerald-300/80 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-950 dark:border-emerald-800/80 dark:bg-emerald-950/40 dark:text-emerald-200">
+              <div className="font-semibold">
+                {coursePreview.title}
+                {coursePreview.term ? ` (${coursePreview.term})` : ''}
+              </div>
+              <div className="text-[11px] opacity-90">
+                Instructor: @{coursePreview.educatorLogin}
+                {coursePreview.educatorDomain ? ` • Verified domain: ${coursePreview.educatorDomain}` : ''}
+              </div>
+            </div>
+          )}
+          <p className="text-[11px] text-[var(--text-secondary)]">
+            Privacy note: Enter only the course alias or student identifier requested by your instructor. Never enter sensitive government IDs (e.g., SSNs).
+          </p>
           {error && <p className="text-xs text-rose-600 dark:text-rose-400">{error}</p>}
           {success && <p className="text-xs text-emerald-600 dark:text-emerald-400">{success}</p>}
           <Button type="submit" disabled={busy || !inviteCode.trim()}>
@@ -136,7 +208,8 @@ export function MyEducatorsView({
                     {enr.term && <Badge variant="outline">{enr.term}</Badge>}
                   </div>
                   <p className="text-xs text-[var(--text-secondary)]">
-                    Educator: @{enr.educatorLogin} • Your roster label:{' '}
+                    Educator: @{enr.educatorLogin}
+                    {enr.educatorDomain ? ` (${enr.educatorDomain})` : ''} • Your roster label:{' '}
                     <strong>{enr.courseDisplayName || 'GitHub handle'}</strong>
                     {enr.studentIdentifier ? ` (${enr.studentIdentifier})` : ''}
                   </p>
@@ -175,6 +248,119 @@ export function MyEducatorsView({
                 </div>
               </div>
 
+              {/* Assigned Quizzes */}
+              {enr.assignments.length > 0 && (
+                <div className="space-y-2 border-t border-[var(--border-color)] pt-3">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-secondary)]">
+                    <ClipboardCheck className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
+                    Assigned Quizzes ({enr.assignments.length})
+                  </div>
+                  <div className="space-y-2">
+                    {enr.assignments.map((asg) => {
+                      const asgAttempts = attempts.filter((a) => a.assignmentId === asg.id);
+                      const completedAttempts = asgAttempts.filter((a) => a.status === 'completed');
+                      const inProgressAttempt = asgAttempts.find((a) => a.status === 'in_progress');
+                      const latestCompleted = completedAttempts[0];
+                      const maxAttempts = asg.maxAttempts;
+                      const limitReached =
+                        typeof maxAttempts === 'number' &&
+                        maxAttempts > 0 &&
+                        completedAttempts.length >= maxAttempts;
+                      const dueMs = asg.dueAt ? Date.parse(asg.dueAt) : NaN;
+                      const isPastDue = Number.isFinite(dueMs) && Date.now() > dueMs;
+                      const qIds = Array.isArray(asg.payload?.questionIds)
+                        ? asg.payload.questionIds.filter((x): x is string => typeof x === 'string')
+                        : [];
+                      const questionCountLabel = asg.payload?.structure
+                        ? formatQuizQuestionCount({
+                            questionIds: qIds,
+                            structure: asg.payload.structure as QuizStructure,
+                          })
+                        : qIds.length > 0
+                          ? `${qIds.length} Qs`
+                          : '';
+
+                      return (
+                        <div
+                          key={asg.id}
+                          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--border-color)] bg-[var(--bg-primary)] px-3.5 py-2.5 text-xs"
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-semibold text-[var(--text-primary)]">
+                                {asg.title}
+                              </span>
+                              <Badge variant="outline" className="text-[10px]">
+                                {asg.mode === 'exam' ? 'Exam' : 'Tutor'}
+                              </Badge>
+                              {isPastDue && (
+                                <Badge variant="outline" className="border-rose-300 text-[10px] text-rose-700 dark:border-rose-800 dark:text-rose-300">
+                                  Past Due
+                                </Badge>
+                              )}
+                            </div>
+                            {asg.description && (
+                              <p className="text-[11px] text-[var(--text-secondary)]">{asg.description}</p>
+                            )}
+                            <div className="text-[11px] text-[var(--text-secondary)]">
+                              {questionCountLabel ? `${questionCountLabel} • ` : ''}
+                              {asg.timeLimitSeconds ? `${Math.round(asg.timeLimitSeconds / 60)} min • ` : ''}
+                              {asg.dueAt ? `Due ${new Date(asg.dueAt).toLocaleString()} • ` : ''}
+                              Attempts: {completedAttempts.length}
+                              {maxAttempts ? ` / ${maxAttempts}` : ''}
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            {inProgressAttempt && onResumeAttempt && (
+                              <Button
+                                size="sm"
+                                variant="primary"
+                                onClick={() => onResumeAttempt(inProgressAttempt)}
+                                className="h-7 gap-1 text-xs"
+                              >
+                                <Play className="h-3 w-3" /> Resume
+                              </Button>
+                            )}
+                            {!inProgressAttempt && !limitReached && !isPastDue && onStartAssignment && (
+                              <Button
+                                size="sm"
+                                variant="primary"
+                                onClick={() => onStartAssignment(enr, asg)}
+                                className="h-7 gap-1 text-xs"
+                              >
+                                {completedAttempts.length > 0 ? (
+                                  <>
+                                    <RotateCcw className="h-3 w-3" /> Retake
+                                  </>
+                                ) : (
+                                  <>
+                                    <Play className="h-3 w-3" /> Start Assignment
+                                  </>
+                                )}
+                              </Button>
+                            )}
+                            {latestCompleted && onReviewAttempt && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => onReviewAttempt(latestCompleted)}
+                                className="h-7 text-xs"
+                              >
+                                Review Submission
+                                {latestCompleted.scorePct !== null
+                                  ? ` (${Math.round(latestCompleted.scorePct)}%)`
+                                  : ''}
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               {enr.sharedAttempts.length > 0 && (
                 <div className="space-y-2 border-t border-[var(--border-color)] pt-3">
                   <div className="text-xs font-semibold text-[var(--text-secondary)]">
@@ -210,6 +396,31 @@ export function MyEducatorsView({
           ))
         )}
       </div>
+
+      {onDeleteAccount && (
+        <Card className="flex flex-wrap items-center justify-between gap-3 border-rose-200/80 p-4 dark:border-rose-900/60">
+          <div className="text-xs text-[var(--text-secondary)]">
+            <div className="font-semibold text-[var(--text-primary)]">Cloud Sync Data &amp; Privacy</div>
+            <div>Permanently erase your synced attempts, enrollments, and profile from the Learner API database.</div>
+          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            className="border-rose-300 text-rose-700 hover:bg-rose-50 dark:border-rose-800 dark:text-rose-300"
+            onClick={() => {
+              if (
+                window.confirm(
+                  'Permanently delete your cloud sync account, enrollments, and synced attempts? This cannot be undone.',
+                )
+              ) {
+                void onDeleteAccount();
+              }
+            }}
+          >
+            Delete Cloud Sync Account
+          </Button>
+        </Card>
+      )}
     </div>
   );
 }

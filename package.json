@@ -11,6 +11,7 @@
     "build:learner": "tsc -b && vite build --mode learner",
     "preview": "vite preview",
     "preview:learner": "vite preview --port 4174",
+    "lint": "oxlint src workers",
     "test": "vitest run",
     "test:watch": "vitest"
   },
@@ -39,10 +40,11 @@
     "@types/react-dom": "^19.0.4",
     "@vitejs/plugin-react": "^4.3.4",
     "fake-indexeddb": "^6.2.8",
-    "jsdom": "^26.0.0",
+    "jsdom": "^31.3.0",
+    "oxlint": "^1.99.0",
     "tailwindcss": "^4.0.9",
     "typescript": "~5.7.3",
     "vite": "^6.2.0",
-    "vitest": "^3.0.7"
+    "vitest": "^5.1.2"
   }
 }

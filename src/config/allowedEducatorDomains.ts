@@ -209,7 +209,7 @@ export const ALLOWED_EDUCATOR_DOMAINS: readonly string[] = [
   'luc.edu',
   'macc.edu',
   'madisoncollege.edu',
-  'mail.cfcc.edu',
+  'cfcc.edu',
   'maine.edu',
   'manhattantech.edu',
   'marist.edu',
@@ -471,22 +471,22 @@ export const ALLOWED_EDUCATOR_DOMAINS: readonly string[] = [
   'zanestate.edu',
 ] as const;
 
+const STUDENT_SUBDOMAIN_RE =
+  /(?:^|\.)(?:student|students|alumni|alum|ugrad|undergrad|learners|guest|stu|stumail|mymail|buckeyemail|scarletmail|knights)\./i;
+
 /**
- * Shared educator email verification rule used by both the Educator SPA and learner-api Worker.
- * Accepts verified *.edu addresses and any domain/email matched by the provided allowlist
- * (supporting exact emails, bare domains, @domain suffixes, and subdomains).
+ * Checks whether a verified email belongs to an institutional domain (*.edu or allowlist),
+ * including student subdomains (used for Learner course enrollment access).
  */
-export function isVerifiedEducatorEmail(
+export function isInstitutionalEmail(
   email: string,
   allowlist: readonly string[] = ALLOWED_EDUCATOR_DOMAINS,
-  options?: { autoAllowEdu?: boolean },
 ): boolean {
-  const autoAllowEdu = options?.autoAllowEdu ?? true;
   const normalized = email.trim().toLowerCase();
   const parts = normalized.split('@');
   if (parts.length !== 2 || !parts[0] || !parts[1]) return false;
   const domain = parts[1];
-  if (autoAllowEdu && (domain === 'edu' || domain.endsWith('.edu'))) return true;
+  if (domain === 'edu' || domain.endsWith('.edu')) return true;
   for (const rawRule of allowlist) {
     const rule = rawRule.trim().toLowerCase();
     if (!rule) continue;
@@ -498,6 +498,62 @@ export function isVerifiedEducatorEmail(
     } else if (rule.includes('@')) {
       if (normalized === rule) return true;
     } else if (domain === rule || domain.endsWith('.' + rule)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Shared educator email verification rule used by both the Educator SPA and learner-api Worker.
+ * Accepts verified *.edu addresses and any domain/email matched by the provided allowlist
+ * (supporting exact emails, bare domains, @domain suffixes, and subdomains),
+ * while rejecting generic student/alumni subdomains unless explicitly allowlisted.
+ */
+export function isVerifiedEducatorEmail(
+  email: string,
+  allowlist: readonly string[] = ALLOWED_EDUCATOR_DOMAINS,
+  options?: { autoAllowEdu?: boolean },
+): boolean {
+  const autoAllowEdu = options?.autoAllowEdu ?? true;
+  const normalized = email.trim().toLowerCase();
+  const parts = normalized.split('@');
+  if (parts.length !== 2 || !parts[0] || !parts[1]) return false;
+  const domain = parts[1];
+  const isStudentSubdomain = STUDENT_SUBDOMAIN_RE.test(domain);
+
+  // 1. Explicit exact-email matches always win.
+  for (const rawRule of allowlist) {
+    const rule = rawRule.trim().toLowerCase();
+    if (!rule || rule.startsWith('@') || !rule.includes('@')) continue;
+    if (normalized === rule) return true;
+  }
+
+  // 2. Explicit exact-domain matches win over the generic student-subdomain denylist.
+  for (const rawRule of allowlist) {
+    const rule = rawRule.trim().toLowerCase();
+    if (!rule) continue;
+    if (rule.startsWith('@')) {
+      const cleanDomain = rule.slice(1);
+      if (cleanDomain && domain === cleanDomain) return true;
+    } else if (!rule.includes('@') && domain === rule) {
+      return true;
+    }
+  }
+
+  // 3. Reject student/alumni/guest subdomains before generic .edu or parent-domain matching.
+  if (isStudentSubdomain) return false;
+
+  if (autoAllowEdu && (domain === 'edu' || domain.endsWith('.edu'))) return true;
+  for (const rawRule of allowlist) {
+    const rule = rawRule.trim().toLowerCase();
+    if (!rule) continue;
+    if (rule.startsWith('@')) {
+      const cleanDomain = rule.slice(1);
+      if (cleanDomain && domain.endsWith('.' + cleanDomain)) {
+        return true;
+      }
+    } else if (!rule.includes('@') && domain.endsWith('.' + rule)) {
       return true;
     }
   }

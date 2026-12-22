@@ -9,17 +9,7 @@
       name="description"
       content="Open Educational Resource question bank for laboratory science educators, aligned with certification content guidelines."
     />
-    <script>
-      (function () {
-        try {
-          var saved = localStorage.getItem('oer_theme');
-          var theme = saved === 'dark' || saved === 'light'
-            ? saved
-            : (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
-          document.documentElement.setAttribute('data-theme', theme);
-        } catch (e) {}
-      })();
-    </script>
+    <script type="module" src="/src/themeInit.ts"></script>
   </head>
   <body class="antialiased">
     <div id="root"></div>

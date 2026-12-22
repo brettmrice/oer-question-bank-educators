@@ -21,7 +21,7 @@ import { LocalOnlyGitHubButton } from '@/components/LocalOnlyGitHubButton';
 import { GitHubIcon } from '@/components/ui/GitHubIcon';
 import { Badge, Button, Separator } from '@/components/ui/primitives';
 import { SlidingPillIndicator, useSlidingIndicator } from '@/components/ui/SlidingIndicator';
-import { isEducatorContributor, type GitHubSession } from '@/lib/githubAuth';
+import { isInstitutionalLearnerSession, type GitHubSession } from '@/lib/githubAuth';
 import { cn } from '@/lib/utils';
 import type { ManifestData } from '@/types/question';
 
@@ -40,7 +40,7 @@ export interface LearnerNavbarProps {
   githubSession: GitHubSession | null;
   githubAuthBusy: boolean;
   onGitHubLogin: (options?: { sharedDevice?: boolean }) => void;
-  onGitHubLogout: () => void;
+  onGitHubLogout: (options?: { clearUserCache?: boolean }) => void;
   contributeBenchmarks: boolean;
   onToggleBenchmarks: (next: boolean) => void;
   syncStatusLabel?: string | null;
@@ -80,7 +80,7 @@ export function LearnerNavbar({
   const [internalLocalOnlyOpen, setInternalLocalOnlyOpen] = useState(false);
   const [sharedDevice, setSharedDevice] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
-  const canAccessEducators = isEducatorContributor(githubSession);
+  const canAccessEducators = isInstitutionalLearnerSession(githubSession);
   const visibleNavItems = canAccessEducators
     ? NAV_ITEMS
     : NAV_ITEMS.filter((item) => item.id !== 'educators');
@@ -312,18 +312,32 @@ export function LearnerNavbar({
 
                       <Separator />
 
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          setProfileOpen(false);
-                          onGitHubLogout();
-                        }}
-                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-rose-700 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
-                      >
-                        <LogOut className="h-3.5 w-3.5" />
-                        Sign Out
-                      </button>
+                      <div className="space-y-1">
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setProfileOpen(false);
+                            onGitHubLogout({ clearUserCache: true });
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-amber-800 hover:bg-amber-50 dark:text-amber-300 dark:hover:bg-amber-950/40 transition-colors cursor-pointer"
+                        >
+                          <LogOut className="h-3.5 w-3.5" />
+                          Clear Device Cache &amp; Disconnect
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setProfileOpen(false);
+                            onGitHubLogout();
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-rose-700 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
+                        >
+                          <LogOut className="h-3.5 w-3.5" />
+                          Sign Out
+                        </button>
+                      </div>
                     </div>
                   )}
                 </>

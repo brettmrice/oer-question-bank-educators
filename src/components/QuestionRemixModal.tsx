@@ -27,6 +27,7 @@ import {
   type GitHubSession,
 } from '@/lib/githubAuth';
 import { saveRemixedQuestion } from '@/lib/remixStore';
+import { sanitizeGitHubUrl } from '@/lib/urlSafety';
 import { formatAscpBreadcrumb, formatDisciplineName } from '@/lib/utils';
 import type { ManifestData, QuestionOption, QuestionRecord } from '@/types/question';
 import { Select } from '@/components/ui/Select';
@@ -430,7 +431,7 @@ export function QuestionRemixModal({
                 Your variant is saved in this browser for immediate quiz/export use and queued for community review.
               </p>
               <a
-                href={createdIssue.url}
+                href={sanitizeGitHubUrl(createdIssue.url) ?? '#'}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="mt-2 inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 underline"

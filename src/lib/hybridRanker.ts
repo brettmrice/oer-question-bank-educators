@@ -171,7 +171,7 @@ export function scoreInt8MultiShard(
     }
   }
 
-  const hits: DenseShardHit[] = new Array(heapSize);
+  const hits: DenseShardHit[] = Array.from({ length: heapSize });
   for (let i = 0; i < heapSize; i += 1) {
     const shard = loadedShards[heapShardIdx[i]];
     hits[i] = {

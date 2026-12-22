@@ -1,10 +1,38 @@
 import { getGitHubConfig } from '@/config/github';
 import type { QuestionOption, QuestionRecord } from '@/types/question';
 import { formatAscpBreadcrumb, formatDisciplineName } from '@/lib/utils';
-import { hasPoolBackedGroups } from '@/lib/quizStructure';
+import { cloneQuizStructure, hasPoolBackedGroups } from '@/lib/quizStructure';
+import { sanitizeExternalHttpsUrl } from '@/lib/urlSafety';
 import { db } from './db';
-import type { PrebuiltSharePayload } from './prebuiltShare';
+import { sanitizeCustomPoints, type PrebuiltSharePayload } from './prebuiltShare';
 import { exportWorkspaceBackupJson, importWorkspaceBackupJson } from './quizStore';
+
+const GIST_RAW_ALLOWED_HOSTS: readonly string[] = [
+  'gist.githubusercontent.com',
+  'raw.githubusercontent.com',
+];
+const MAX_GIST_RAW_BYTES = 2 * 1024 * 1024;
+const MAX_PREBUILT_GIST_BYTES = 524_288;
+
+async function fetchTrustedGistRawText(rawUrl: string, maxBytes: number): Promise<string> {
+  const safeUrl = sanitizeExternalHttpsUrl(rawUrl, GIST_RAW_ALLOWED_HOSTS);
+  if (!safeUrl) {
+    throw new Error('Untrusted Gist raw_url host.');
+  }
+  const rawRes = await fetch(safeUrl);
+  if (!rawRes.ok) {
+    throw new Error(`Unable to fetch full Gist file (${rawRes.status}).`);
+  }
+  const cl = rawRes.headers.get('Content-Length');
+  if (cl && Number.isFinite(Number(cl)) && Number(cl) > maxBytes) {
+    throw new Error('Gist file exceeds maximum allowed size.');
+  }
+  const text = await rawRes.text();
+  if (text.length > maxBytes) {
+    throw new Error('Gist file exceeds maximum allowed size.');
+  }
+  return text;
+}
 
 export const WORKSPACE_GIST_FILENAME = 'mls-oer-workspace-backup.json';
 export const PREBUILT_GIST_FILENAME = 'mls-oer-prebuilt-quiz.json';
@@ -203,11 +231,7 @@ export async function restoreWorkspaceFromPrivateGist(
 
   let content = file.content ?? '';
   if (file.truncated && file.raw_url) {
-    const rawRes = await fetch(file.raw_url);
-    if (!rawRes.ok) {
-      throw new Error(`Failed to fetch full Gist backup content (${rawRes.status}).`);
-    }
-    content = await rawRes.text();
+    content = await fetchTrustedGistRawText(file.raw_url, MAX_GIST_RAW_BYTES);
   }
 
   if (!content.trim()) {
@@ -295,11 +319,7 @@ export async function fetchPrebuiltFromGist(gistId: string): Promise<PrebuiltSha
 
   let content = targetFile.content ?? '';
   if (targetFile.truncated && targetFile.raw_url) {
-    const rawRes = await fetch(targetFile.raw_url);
-    if (!rawRes.ok) {
-      throw new Error(`Unable to fetch full Gist file (${rawRes.status}).`);
-    }
-    content = await rawRes.text();
+    content = await fetchTrustedGistRawText(targetFile.raw_url, MAX_PREBUILT_GIST_BYTES);
   }
 
   const parsed = JSON.parse(content) as Partial<PrebuiltSharePayload>;
@@ -307,16 +327,17 @@ export async function fetchPrebuiltFromGist(gistId: string): Promise<PrebuiltSha
   if (!parsed || !Array.isArray(parsed.questionIds) || (parsed.questionIds.length === 0 && !isPoolBacked)) {
     throw new Error('Gist JSON is missing a non-empty "questionIds" array.');
   }
+  const cleanCustomPoints = sanitizeCustomPoints(parsed.customPoints);
 
   return {
-    title: typeof parsed.title === 'string' && parsed.title.trim() ? parsed.title.trim() : 'Shared Gist Quiz',
-    description: typeof parsed.description === 'string' ? parsed.description : '',
-    author: typeof parsed.author === 'string' ? parsed.author : undefined,
-    institution: typeof parsed.institution === 'string' ? parsed.institution : undefined,
-    tags: Array.isArray(parsed.tags) ? parsed.tags.filter((t): t is string => typeof t === 'string') : [],
-    questionIds: parsed.questionIds.filter((id): id is string => typeof id === 'string'),
-    customPoints: parsed.customPoints,
-    ...(parsed.structure ? { structure: parsed.structure } : {}),
+    title: typeof parsed.title === 'string' && parsed.title.trim() ? parsed.title.trim().slice(0, 200) : 'Shared Gist Quiz',
+    description: typeof parsed.description === 'string' ? parsed.description.slice(0, 2000) : '',
+    author: typeof parsed.author === 'string' ? parsed.author.slice(0, 120) : undefined,
+    institution: typeof parsed.institution === 'string' ? parsed.institution.slice(0, 120) : undefined,
+    tags: Array.isArray(parsed.tags) ? parsed.tags.filter((t): t is string => typeof t === 'string').slice(0, 50) : [],
+    questionIds: parsed.questionIds.filter((id): id is string => typeof id === 'string').slice(0, 1000),
+    ...(cleanCustomPoints ? { customPoints: cleanCustomPoints } : {}),
+    ...(parsed.structure ? { structure: cloneQuizStructure(parsed.structure) } : {}),
     license: 'CC0-1.0',
   };
 }

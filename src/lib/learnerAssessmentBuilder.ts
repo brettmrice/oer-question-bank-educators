@@ -144,7 +144,7 @@ export function rebalanceCustomGroupWeightsOnChange(
     1,
   );
 
-  const result = new Array<number>(n);
+  const result = Array.from<number>({ length: n });
   result[changedIndex] = clamped;
   for (let j = 0; j < otherIndices.length; j += 1) {
     result[otherIndices[j]] = rebalancedOthers[j];
@@ -385,7 +385,7 @@ export function assembleCustomBuildQuestionIds(
     });
 
     const hasExplicitWeights = groups.some((g) => typeof g.weightPct === 'number');
-    const cursors = new Array<number>(groups.length).fill(0);
+    const cursors: number[] = Array.from({ length: groups.length }, () => 0);
     const pickedByGroup: string[][] = groups.map(() => []);
     const usedIds = new Set<string>();
     let totalPicked = 0;

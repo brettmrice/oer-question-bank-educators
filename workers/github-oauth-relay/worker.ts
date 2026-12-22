@@ -1,3 +1,15 @@
+export interface ExecutionContextLike {
+  waitUntil(promise: Promise<unknown>): void;
+}
+
+export interface WorkerExportedHandler<E> {
+  fetch(request: Request, env: E, ctx?: ExecutionContextLike): Promise<Response>;
+}
+
+export interface RateLimiterBinding {
+  limit(options: { key: string }): Promise<{ success: boolean }>;
+}
+
 export interface Env {
   GITHUB_CLIENT_ID: string;
   GITHUB_CLIENT_SECRET: string;
@@ -6,11 +18,65 @@ export interface Env {
   ALLOWED_ORIGINS?: string;
   SESSION_COOKIE_SECRET?: string;
   SESSION_COOKIE_DOMAIN?: string;
+  REQUIRE_REDIRECT_URI?: string;
+  RATE_LIMITER?: RateLimiterBinding;
+}
+
+class PayloadTooLargeError extends Error {
+  constructor(maxBytes: number) {
+    super(`Request body exceeded ${maxBytes} bytes`);
+    this.name = 'PayloadTooLargeError';
+  }
+}
+
+async function readJsonBounded<T = unknown>(request: Request, maxBytes: number): Promise<T> {
+  const clHeader = request.headers.get('Content-Length');
+  if (clHeader) {
+    const parsed = Number(clHeader);
+    if (Number.isFinite(parsed) && parsed > maxBytes) {
+      throw new PayloadTooLargeError(maxBytes);
+    }
+  }
+  let text: string;
+  if (request.body && typeof request.body.getReader === 'function') {
+    const reader = request.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        totalBytes += value.byteLength;
+        if (totalBytes > maxBytes) {
+          await reader.cancel().catch(() => {});
+          throw new PayloadTooLargeError(maxBytes);
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    const merged = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    text = new TextDecoder().decode(merged);
+  } else {
+    text = await request.text();
+    if (new TextEncoder().encode(text).byteLength > maxBytes) {
+      throw new PayloadTooLargeError(maxBytes);
+    }
+  }
+  return JSON.parse(text) as T;
 }
 
 interface ExchangeRequestBody {
   code?: unknown;
   redirect_uri?: unknown;
+  code_verifier?: unknown;
   app?: unknown;
   shared_device?: unknown;
 }
@@ -23,13 +89,23 @@ interface SsoCookiePayload {
 }
 
 const MAX_OAUTH_CODE_LENGTH = 256;
+const MAX_EXCHANGE_BODY_BYTES = 16_384;
+const MAX_LOGOUT_BODY_BYTES = 8_192;
 const UPSTREAM_TIMEOUT_MS = 8000;
+const REVOKE_TIMEOUT_MS = 5000;
 const SSO_COOKIE_NAME = 'mls_oer_sso';
-const SSO_COOKIE_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
+const SSO_COOKIE_V2_PREFIX = 'v2.';
+const SSO_COOKIE_MAX_AGE_SECONDS = 7 * 24 * 60 * 60;
+const PKCE_VERIFIER_RE = /^[A-Za-z0-9._~-]{43,128}$/;
+const ELEVATED_SCOPES = new Set(['gist', 'public_repo', 'repo']);
+const EXCHANGE_RATE_LIMIT = 30;
+const EXCHANGE_RATE_WINDOW_MS = 60_000;
+const EXCHANGE_RATE_MAX_KEYS = 2_000;
 
 let cachedOriginsRaw: string | undefined;
 let cachedAllowAny = false;
 let cachedOriginSet = new Set<string>();
+const exchangeRateMap = new Map<string, { count: number; resetAt: number }>();
 
 function getAllowedOriginSet(raw: string | undefined): { allowAny: boolean; set: Set<string> } {
   const normalized = raw ?? '';
@@ -88,6 +164,90 @@ function jsonResponse(
   });
 }
 
+async function checkExchangeRateLimit(request: Request, env: Env): Promise<boolean> {
+  const ip = request.headers.get('CF-Connecting-IP')?.trim();
+  if (!ip) return true;
+  if (env.RATE_LIMITER && typeof env.RATE_LIMITER.limit === 'function') {
+    const { success } = await env.RATE_LIMITER.limit({ key: `exchange:${ip}` });
+    return success;
+  }
+  const now = Date.now();
+  const entry = exchangeRateMap.get(ip);
+  if (!entry || entry.resetAt <= now) {
+    if (exchangeRateMap.size >= EXCHANGE_RATE_MAX_KEYS) {
+      for (const [k, v] of exchangeRateMap.entries()) {
+        if (v.resetAt <= now) {
+          exchangeRateMap.delete(k);
+        }
+      }
+      if (exchangeRateMap.size >= EXCHANGE_RATE_MAX_KEYS) {
+        const oldestKey = exchangeRateMap.keys().next().value;
+        if (oldestKey !== undefined) {
+          exchangeRateMap.delete(oldestKey);
+        }
+      }
+    }
+    exchangeRateMap.set(ip, { count: 1, resetAt: now + EXCHANGE_RATE_WINDOW_MS });
+    return true;
+  }
+  if (entry.count >= EXCHANGE_RATE_LIMIT) {
+    return false;
+  }
+  entry.count += 1;
+  return true;
+}
+
+async function revokeGitHubToken(
+  token: string,
+  clientId: string,
+  clientSecret: string,
+): Promise<boolean> {
+  try {
+    const res = await fetch(
+      `https://api.github.com/applications/${encodeURIComponent(clientId)}/token`,
+      {
+        method: 'DELETE',
+        headers: {
+          Authorization: `Basic ${btoa(`${clientId}:${clientSecret}`)}`,
+          Accept: 'application/vnd.github+json',
+          'Content-Type': 'application/json',
+          'User-Agent': 'mls-oer-github-oauth-relay',
+          'X-GitHub-Api-Version': '2022-11-28',
+        },
+        body: JSON.stringify({ access_token: token }),
+        signal: AbortSignal.timeout(REVOKE_TIMEOUT_MS),
+      },
+    );
+    return res.ok || res.status === 404;
+  } catch {
+    return false;
+  }
+}
+
+function parseSsoSecrets(raw: string | undefined): string[] {
+  if (!raw) return [];
+  return raw
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+}
+
+function hasElevatedScope(scope: string): boolean {
+  return scope
+    .split(/[,\s]+/)
+    .map((s) => s.trim().toLowerCase())
+    .some((s) => ELEVATED_SCOPES.has(s));
+}
+
+function isLearnerOrigin(originHeader: string): boolean {
+  const lower = originHeader.toLowerCase();
+  return (
+    lower.includes('learners.mlsascp.prof') ||
+    lower.includes(':5174') ||
+    lower.includes(':4174')
+  );
+}
+
 function bytesToBase64Url(bytes: Uint8Array): string {
   let binary = '';
   for (let i = 0; i < bytes.length; i += 1) {
@@ -111,14 +271,37 @@ function base64UrlToBytes(input: string): Uint8Array | null {
   }
 }
 
-async function deriveSsoKey(secret: string): Promise<CryptoKey> {
+async function deriveSsoKeyV2(secret: string): Promise<CryptoKey> {
+  const encoder = new TextEncoder();
+  const baseKey = await crypto.subtle.importKey(
+    'raw',
+    encoder.encode(secret),
+    'HKDF',
+    false,
+    ['deriveKey'],
+  );
+  return crypto.subtle.deriveKey(
+    {
+      name: 'HKDF',
+      hash: 'SHA-256',
+      salt: encoder.encode('mls-oer-sso-v2'),
+      info: encoder.encode('aes-gcm-cookie'),
+    },
+    baseKey,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt'],
+  );
+}
+
+async function deriveSsoKeyLegacyV1(secret: string): Promise<CryptoKey> {
   const encoded = new TextEncoder().encode(secret);
   const digest = await crypto.subtle.digest('SHA-256', encoded);
   return crypto.subtle.importKey('raw', digest, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
 }
 
 async function encryptSsoPayload(payload: SsoCookiePayload, secret: string): Promise<string> {
-  const key = await deriveSsoKey(secret);
+  const key = await deriveSsoKeyV2(secret);
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const plaintext = new TextEncoder().encode(JSON.stringify(payload));
   const ciphertext = new Uint8Array(
@@ -127,41 +310,47 @@ async function encryptSsoPayload(payload: SsoCookiePayload, secret: string): Pro
   const combined = new Uint8Array(iv.length + ciphertext.length);
   combined.set(iv, 0);
   combined.set(ciphertext, iv.length);
-  return bytesToBase64Url(combined);
+  return `${SSO_COOKIE_V2_PREFIX}${bytesToBase64Url(combined)}`;
 }
 
-async function decryptSsoPayload(token: string, secret: string): Promise<SsoCookiePayload | null> {
-  const combined = base64UrlToBytes(token);
+async function decryptSsoPayload(token: string, secrets: string[]): Promise<SsoCookiePayload | null> {
+  const isV2 = token.startsWith(SSO_COOKIE_V2_PREFIX);
+  const encoded = isV2 ? token.slice(SSO_COOKIE_V2_PREFIX.length) : token;
+  const combined = base64UrlToBytes(encoded);
   if (!combined || combined.length <= 12) {
     return null;
   }
-  try {
-    const key = await deriveSsoKey(secret);
-    const iv = combined.slice(0, 12);
-    const ciphertext = combined.slice(12);
-    const plaintext = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ciphertext);
-    const parsed = JSON.parse(new TextDecoder().decode(plaintext)) as Partial<SsoCookiePayload>;
-    if (
-      !parsed ||
-      typeof parsed.accessToken !== 'string' ||
-      parsed.accessToken.length === 0 ||
-      typeof parsed.issuedAt !== 'number' ||
-      !Number.isFinite(parsed.issuedAt)
-    ) {
-      return null;
+  const iv = combined.slice(0, 12);
+  const ciphertext = combined.slice(12);
+
+  for (const secret of secrets) {
+    try {
+      const key = isV2 ? await deriveSsoKeyV2(secret) : await deriveSsoKeyLegacyV1(secret);
+      const plaintext = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ciphertext);
+      const parsed = JSON.parse(new TextDecoder().decode(plaintext)) as Partial<SsoCookiePayload>;
+      if (
+        !parsed ||
+        typeof parsed.accessToken !== 'string' ||
+        parsed.accessToken.length === 0 ||
+        typeof parsed.issuedAt !== 'number' ||
+        !Number.isFinite(parsed.issuedAt)
+      ) {
+        continue;
+      }
+      if (Date.now() - parsed.issuedAt > SSO_COOKIE_MAX_AGE_SECONDS * 1000) {
+        return null;
+      }
+      return {
+        accessToken: parsed.accessToken,
+        scope: typeof parsed.scope === 'string' ? parsed.scope : '',
+        app: parsed.app === 'learner' ? 'learner' : 'educator',
+        issuedAt: parsed.issuedAt,
+      };
+    } catch {
+      // Try next secret for key rotation
     }
-    if (Date.now() - parsed.issuedAt > SSO_COOKIE_MAX_AGE_SECONDS * 1000) {
-      return null;
-    }
-    return {
-      accessToken: parsed.accessToken,
-      scope: typeof parsed.scope === 'string' ? parsed.scope : '',
-      app: parsed.app === 'learner' ? 'learner' : 'educator',
-      issuedAt: parsed.issuedAt,
-    };
-  } catch {
-    return null;
   }
+  return null;
 }
 
 function readCookie(request: Request, name: string): string | null {
@@ -228,6 +417,16 @@ function buildSsoCookieHeader(
   return parts.join('; ');
 }
 
+function filterUpstreamOAuthPayload(parsed: Record<string, unknown>): Record<string, unknown> {
+  const filtered: Record<string, unknown> = {};
+  for (const key of ['access_token', 'token_type', 'scope', 'error', 'error_description', 'error_uri']) {
+    if (typeof parsed[key] === 'string') {
+      filtered[key] = parsed[key];
+    }
+  }
+  return filtered;
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
@@ -261,18 +460,30 @@ export default {
     }
 
     if (request.method === 'GET' && url.pathname === '/oauth/session') {
-      const secret = env.SESSION_COOKIE_SECRET?.trim();
-      if (!secret) {
+      const secrets = parseSsoSecrets(env.SESSION_COOKIE_SECRET);
+      if (secrets.length === 0) {
         return jsonResponse({ access_token: null, sso_configured: false }, 200, corsHeaders);
       }
       const cookieVal = readCookie(request, SSO_COOKIE_NAME);
       if (!cookieVal) {
         return jsonResponse({ access_token: null, sso_configured: true }, 200, corsHeaders);
       }
-      const payload = await decryptSsoPayload(cookieVal, secret);
+      const payload = await decryptSsoPayload(cookieVal, secrets);
       if (!payload) {
         return jsonResponse({ access_token: null, sso_configured: true }, 200, corsHeaders);
       }
+
+      const originHeader = request.headers.get('Origin') ?? '';
+      const callerIsLearner =
+        url.searchParams.get('app') === 'learner' || isLearnerOrigin(originHeader);
+      if (callerIsLearner && hasElevatedScope(payload.scope)) {
+        return jsonResponse(
+          { access_token: null, sso_configured: true, scope_restricted: true },
+          200,
+          corsHeaders,
+        );
+      }
+
       return jsonResponse(
         {
           access_token: payload.accessToken,
@@ -286,8 +497,56 @@ export default {
     }
 
     if (request.method === 'POST' && url.pathname === '/oauth/logout') {
+      const targets = new Map<string, { token: string; app: 'educator' | 'learner' }>();
+
+      const secrets = parseSsoSecrets(env.SESSION_COOKIE_SECRET);
+      const cookieVal = readCookie(request, SSO_COOKIE_NAME);
+      if (cookieVal && secrets.length > 0) {
+        const cookiePayload = await decryptSsoPayload(cookieVal, secrets);
+        if (cookiePayload?.accessToken) {
+          targets.set(`${cookiePayload.app}:${cookiePayload.accessToken}`, {
+            token: cookiePayload.accessToken,
+            app: cookiePayload.app,
+          });
+        }
+      }
+
+      try {
+        const logoutBody = await readJsonBounded<{ access_token?: unknown; app?: unknown }>(
+          request,
+          MAX_LOGOUT_BODY_BYTES,
+        );
+        if (typeof logoutBody?.access_token === 'string' && logoutBody.access_token.trim()) {
+          const originHeader = request.headers.get('Origin')?.replace(/\/+$/, '') ?? '';
+          const app: 'educator' | 'learner' =
+            isLearnerOrigin(originHeader) || logoutBody.app === 'learner' ? 'learner' : 'educator';
+          const tok = logoutBody.access_token.trim();
+          targets.set(`${app}:${tok}`, { token: tok, app });
+        }
+      } catch (err) {
+        if (err instanceof PayloadTooLargeError) {
+          return jsonResponse({ error: 'payload_too_large' }, 413, corsHeaders);
+        }
+        // Empty or non-JSON logout body is valid (cookie-only clear).
+      }
+
+      let revoked = false;
+      for (const target of targets.values()) {
+        const useLearner =
+          target.app === 'learner' &&
+          Boolean(env.LEARNER_GITHUB_CLIENT_ID && env.LEARNER_GITHUB_CLIENT_SECRET);
+        const clientId = useLearner ? env.LEARNER_GITHUB_CLIENT_ID! : env.GITHUB_CLIENT_ID;
+        const clientSecret = useLearner
+          ? env.LEARNER_GITHUB_CLIENT_SECRET!
+          : env.GITHUB_CLIENT_SECRET;
+        if (clientId && clientSecret) {
+          const ok = await revokeGitHubToken(target.token, clientId, clientSecret);
+          if (ok) revoked = true;
+        }
+      }
+
       return jsonResponse(
-        { ok: true },
+        { ok: true, revoked },
         200,
         corsHeaders,
         {
@@ -300,27 +559,36 @@ export default {
       return jsonResponse({ error: 'not_found' }, 404, corsHeaders);
     }
 
+    if (!(await checkExchangeRateLimit(request, env))) {
+      return jsonResponse({ error: 'rate_limited' }, 429, corsHeaders);
+    }
+
     let body: ExchangeRequestBody;
     try {
-      body = (await request.json()) as ExchangeRequestBody;
-    } catch {
+      body = await readJsonBounded<ExchangeRequestBody>(request, MAX_EXCHANGE_BODY_BYTES);
+    } catch (err) {
+      if (err instanceof PayloadTooLargeError) {
+        return jsonResponse({ error: 'payload_too_large' }, 413, corsHeaders);
+      }
       return jsonResponse({ error: 'invalid_json' }, 400, corsHeaders);
     }
 
     const code = typeof body.code === 'string' ? body.code.trim() : '';
     const redirectUri = typeof body.redirect_uri === 'string' ? body.redirect_uri.trim() : undefined;
+    const codeVerifier = typeof body.code_verifier === 'string' ? body.code_verifier.trim() : undefined;
     const sharedDevice = body.shared_device === true;
-    const originHeader = request.headers.get('Origin')?.toLowerCase() ?? '';
-    const requestedLearner =
-      body.app === 'learner' ||
-      (body.app === undefined &&
-        (originHeader.includes('learners.mlsascp.prof') || originHeader.includes(':5174')));
+    const originHeader = request.headers.get('Origin')?.replace(/\/+$/, '') ?? '';
+    // Learner origins can never request Educator OAuth app credentials.
+    const requestedLearner = isLearnerOrigin(originHeader) || body.app === 'learner';
 
     if (!code) {
       return jsonResponse({ error: 'missing_code' }, 400, corsHeaders);
     }
     if (code.length > MAX_OAUTH_CODE_LENGTH) {
       return jsonResponse({ error: 'invalid_code' }, 400, corsHeaders);
+    }
+    if (codeVerifier !== undefined && codeVerifier.length > 0 && !PKCE_VERIFIER_RE.test(codeVerifier)) {
+      return jsonResponse({ error: 'invalid_code_verifier' }, 400, corsHeaders);
     }
 
     const useLearnerCreds =
@@ -331,6 +599,7 @@ export default {
       : env.GITHUB_CLIENT_SECRET;
 
     if (!clientId || !clientSecret) {
+      console.error(JSON.stringify({ event: 'relay_misconfigured', path: url.pathname, requestedLearner }));
       return jsonResponse({ error: 'relay_misconfigured' }, 500, corsHeaders);
     }
 
@@ -339,11 +608,25 @@ export default {
       client_secret: clientSecret,
       code,
     };
+    if (codeVerifier) {
+      githubPayload.code_verifier = codeVerifier;
+    }
+
+    if (env.REQUIRE_REDIRECT_URI === 'true' && !redirectUri) {
+      return jsonResponse({ error: 'missing_redirect_uri' }, 400, corsHeaders);
+    }
     if (redirectUri) {
+      if (redirectUri.includes('..') || redirectUri.includes('\\')) {
+        return jsonResponse({ error: 'invalid_redirect_uri' }, 400, corsHeaders);
+      }
       const { allowAny, set } = getAllowedOriginSet(env.ALLOWED_ORIGINS);
       try {
-        const redirectOrigin = new URL(redirectUri).origin;
+        const parsedRedirect = new URL(redirectUri);
+        const redirectOrigin = parsedRedirect.origin;
         if (!allowAny && !set.has(redirectOrigin)) {
+          return jsonResponse({ error: 'invalid_redirect_uri' }, 400, corsHeaders);
+        }
+        if (originHeader && redirectOrigin !== originHeader) {
           return jsonResponse({ error: 'invalid_redirect_uri' }, 400, corsHeaders);
         }
       } catch {
@@ -364,12 +647,27 @@ export default {
         body: JSON.stringify(githubPayload),
         signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
       });
-    } catch {
+    } catch (err) {
+      console.error(
+        JSON.stringify({
+          event: 'upstream_unreachable',
+          path: url.pathname,
+          message: err instanceof Error ? err.message : String(err),
+        }),
+      );
       return jsonResponse({ error: 'upstream_unreachable' }, 502, corsHeaders);
     }
 
     const contentType = upstream.headers.get('Content-Type') ?? '';
     if (!contentType.toLowerCase().includes('application/json')) {
+      console.error(
+        JSON.stringify({
+          event: 'upstream_invalid_response',
+          path: url.pathname,
+          status: upstream.status,
+          contentType,
+        }),
+      );
       return jsonResponse(
         { error: 'upstream_invalid_response', status: upstream.status },
         502,
@@ -377,50 +675,59 @@ export default {
       );
     }
 
-    const upstreamText = await upstream.text();
+    let parsedUpstream: Record<string, unknown>;
+    try {
+      parsedUpstream = (await upstream.json()) as Record<string, unknown>;
+    } catch {
+      console.error(
+        JSON.stringify({
+          event: 'upstream_invalid_json',
+          path: url.pathname,
+          status: upstream.status,
+        }),
+      );
+      return jsonResponse(
+        { error: 'upstream_invalid_response', status: upstream.status },
+        502,
+        corsHeaders,
+      );
+    }
+
+    const filteredBody = filterUpstreamOAuthPayload(parsedUpstream);
     const responseHeaders: Record<string, string> = {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
       ...corsHeaders,
     };
 
-    const ssoSecret = env.SESSION_COOKIE_SECRET?.trim();
-    if (upstream.ok && ssoSecret) {
-      try {
-        const parsed = JSON.parse(upstreamText) as {
-          access_token?: unknown;
-          scope?: unknown;
-        };
-        if (typeof parsed.access_token === 'string' && parsed.access_token.length > 0) {
-          if (sharedDevice) {
-            responseHeaders['Set-Cookie'] = buildSsoCookieHeader(request, url, env, '', 0);
-          } else {
-            const encrypted = await encryptSsoPayload(
-              {
-                accessToken: parsed.access_token,
-                scope: typeof parsed.scope === 'string' ? parsed.scope : '',
-                app: requestedLearner ? 'learner' : 'educator',
-                issuedAt: Date.now(),
-              },
-              ssoSecret,
-            );
-            responseHeaders['Set-Cookie'] = buildSsoCookieHeader(
-              request,
-              url,
-              env,
-              encrypted,
-              SSO_COOKIE_MAX_AGE_SECONDS,
-            );
-          }
-        }
-      } catch {
-        // Ignore non-parseable upstream JSON when setting optional SSO cookie
+    const ssoSecrets = parseSsoSecrets(env.SESSION_COOKIE_SECRET);
+    const primarySecret = ssoSecrets[0];
+    if (upstream.ok && primarySecret && typeof filteredBody.access_token === 'string' && filteredBody.access_token.length > 0) {
+      if (sharedDevice) {
+        responseHeaders['Set-Cookie'] = buildSsoCookieHeader(request, url, env, '', 0);
+      } else {
+        const encrypted = await encryptSsoPayload(
+          {
+            accessToken: filteredBody.access_token,
+            scope: typeof filteredBody.scope === 'string' ? filteredBody.scope : '',
+            app: requestedLearner ? 'learner' : 'educator',
+            issuedAt: Date.now(),
+          },
+          primarySecret,
+        );
+        responseHeaders['Set-Cookie'] = buildSsoCookieHeader(
+          request,
+          url,
+          env,
+          encrypted,
+          SSO_COOKIE_MAX_AGE_SECONDS,
+        );
       }
     }
 
-    return new Response(upstreamText, {
+    return new Response(JSON.stringify(filteredBody), {
       status: upstream.status,
       headers: responseHeaders,
     });
   },
-};
+} satisfies WorkerExportedHandler<Env>;

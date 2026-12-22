@@ -1,5 +1,10 @@
+import { createHash } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { downloadAndCacheShard, getAutoUnlockCachedShardIds } from '@/lib/shardCache';
+import {
+  decompressGzipBounded,
+  downloadAndCacheShard,
+  getAutoUnlockCachedShardIds,
+} from '@/lib/shardCache';
 import type { DownloadedShardRecord } from '@/lib/db';
 import type { ManifestData } from '@/types/question';
 
@@ -163,16 +168,24 @@ describe('downloadAndCacheShard', () => {
     void writer.write(new Uint8Array(rawVec.buffer)).then(() => writer.close());
     const compressedBuf = await new Response(cs.readable).arrayBuffer();
     const idsJsonBytes = new TextEncoder().encode('["q_1"]');
+    const sha256Hex = (data: ArrayBuffer | Uint8Array): string =>
+      createHash('sha256')
+        .update(data instanceof Uint8Array ? data : new Uint8Array(data))
+        .digest('hex');
+
+    const rawVecSha = sha256Hex(rawVec.buffer);
+    const gzSha = sha256Hex(compressedBuf);
+    const idsSha = sha256Hex(idsJsonBytes);
 
     const shardWithGzip = {
       ...manifest.shards[0],
-      vectors: { path: 'vectors/CH_01.vec.bin', bytes: rawVec.byteLength, sha256: 'vec-ch-v2' },
+      vectors: { path: 'vectors/CH_01.vec.bin', bytes: rawVec.byteLength, sha256: rawVecSha },
       vectorsGzip: {
         path: 'vectors/CH_01.vec.bin.gz',
         bytes: compressedBuf.byteLength,
-        sha256: 'vec-gz-v2',
+        sha256: gzSha,
       },
-      ids: { path: 'vectors/CH_01.ids.json', bytes: idsJsonBytes.byteLength, sha256: 'ids-ch-v2' },
+      ids: { path: 'vectors/CH_01.ids.json', bytes: idsJsonBytes.byteLength, sha256: idsSha },
     };
 
     const requestedUrls: string[] = [];
@@ -204,12 +217,54 @@ describe('downloadAndCacheShard', () => {
       expect(mockPutDownloadedShard).toHaveBeenCalledWith(
         expect.objectContaining({
           shardId: 'CH_01',
-          vecSha256: 'vec-ch-v2',
+          vecSha256: rawVecSha,
           totalBytes: rawVec.byteLength + idsJsonBytes.byteLength,
         }),
       );
     } finally {
       fetchSpy.mockRestore();
+    }
+  });
+
+  it('fails closed on invalid digest, tampered bytes, and oversized gzip output', async () => {
+    const rawVec = new Int8Array([1, 2, 3, 4]);
+    const idsJsonBytes = new TextEncoder().encode('["q_1"]');
+    const validIdsSha = createHash('sha256').update(idsJsonBytes).digest('hex');
+
+    // Invalid (non-64-hex) SHA-256 digest must reject
+    const invalidDigestShard = {
+      ...manifest.shards[0],
+      vectors: { path: 'vectors/CH_01.vec.bin', bytes: rawVec.byteLength, sha256: 'not-a-sha256' },
+      ids: { path: 'vectors/CH_01.ids.json', bytes: idsJsonBytes.byteLength, sha256: validIdsSha },
+    };
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async (input: RequestInfo | URL) => {
+        if (String(input).endsWith('.vec.bin')) return new Response(rawVec.buffer, { status: 200 });
+        return new Response(idsJsonBytes, { status: 200 });
+      });
+    try {
+      await expect(downloadAndCacheShard(invalidDigestShard, () => {})).rejects.toThrow(/SHA-256|integrity|digest/i);
+
+      // Tampered bytes with mismatched valid 64-hex digest must reject
+      const wrongSha = '0'.repeat(64);
+      const tamperedShard = {
+        ...invalidDigestShard,
+        vectors: { path: 'vectors/CH_01.vec.bin', bytes: rawVec.byteLength, sha256: wrongSha },
+      };
+      await expect(downloadAndCacheShard(tamperedShard, () => {})).rejects.toThrow(/integrity|mismatch/i);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+
+    // Gzip bomb guard: decompressed size exceeding maxBytes must throw
+    if (typeof CompressionStream === 'function' && typeof DecompressionStream === 'function') {
+      const payload = new Uint8Array(1024);
+      const cs = new CompressionStream('gzip');
+      const w = cs.writable.getWriter();
+      void w.write(payload).then(() => w.close());
+      const gz = await new Response(cs.readable).arrayBuffer();
+      await expect(decompressGzipBounded(gz, 64)).rejects.toThrow(/limit|exceeded/i);
     }
   });
 });
