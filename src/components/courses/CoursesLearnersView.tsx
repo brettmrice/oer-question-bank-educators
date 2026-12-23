@@ -15,6 +15,7 @@ import {
 } from '@/lib/exporters/gradebookExporters';
 import { getLearnerAppBaseUrl } from '@/config/appMode';
 import {
+  createCourseInvites,
   createEducatorCourse,
   deleteCourseAssignment,
   deleteEducatorCourse,
@@ -23,7 +24,9 @@ import {
   fetchEducatorCourses,
   fetchQuestionBenchmarks,
   isLearnerApiConfigured,
+  revokeCourseInvite,
   updateEducatorCourse,
+  type EducatorCourseInvite,
   type EducatorCourseSummary,
   type EducatorRosterLearner,
   type EducatorSharedAttempt,
@@ -49,7 +52,15 @@ export function CoursesLearnersView({
 }: CoursesLearnersViewProps): React.ReactElement {
   const [courses, setCourses] = useState<EducatorCourseSummary[]>([]);
   const [activeCourseId, setActiveCourseId] = useState<string | null>(null);
+  const [educatorDomain, setEducatorDomain] = useState<string | null>(null);
   const [roster, setRoster] = useState<EducatorRosterLearner[]>([]);
+  const [invites, setInvites] = useState<EducatorCourseInvite[]>([]);
+  const [inviteEmailInput, setInviteEmailInput] = useState('');
+  const [inviteBusy, setInviteBusy] = useState(false);
+  const [inviteFeedback, setInviteFeedback] = useState<{
+    message: string;
+    rejected?: Array<{ email: string; reason: string }>;
+  } | null>(null);
   const [assignments, setAssignments] = useState<RemoteAssignment[]>([]);
   const [sharedAttempts, setSharedAttempts] = useState<EducatorSharedAttempt[]>([]);
   const [newTitle, setNewTitle] = useState('');
@@ -84,8 +95,10 @@ export function CoursesLearnersView({
         fetchCourseSharedAttempts(githubToken, activeCourseId),
       ]);
       if (seq !== detailReqSeqRef.current) return;
+      setEducatorDomain(rosterRes.educatorDomain ?? null);
       setRoster(rosterRes.learners);
       setAssignments(rosterRes.assignments);
+      setInvites(rosterRes.invites ?? []);
       setSharedAttempts(attRes.attempts);
     } catch (err) {
       if (seq !== detailReqSeqRef.current) return;
@@ -105,6 +118,14 @@ export function CoursesLearnersView({
     () => courses.find((c) => c.id === activeCourseId) ?? null,
     [courses, activeCourseId],
   );
+
+  const sharedCountByLearner = useMemo(() => {
+    const counts = new Map<number, number>();
+    for (const att of sharedAttempts) {
+      counts.set(att.learnerGithubId, (counts.get(att.learnerGithubId) ?? 0) + 1);
+    }
+    return counts;
+  }, [sharedAttempts]);
 
   const itemAnalysis = useMemo(() => {
     const map = new Map<
@@ -354,7 +375,9 @@ export function CoursesLearnersView({
                           }
                           await deleteEducatorCourse(githubToken, activeCourse.id);
                           setActiveCourseId(null);
+                          setEducatorDomain(null);
                           setRoster([]);
+                          setInvites([]);
                           setAssignments([]);
                           setSharedAttempts([]);
                           await loadCourses();
@@ -364,6 +387,163 @@ export function CoursesLearnersView({
                         Delete Course
                       </Button>
                     </div>
+                  </Card>
+
+                  {/* Email-Linked Invites */}
+                  <Card className="space-y-4 p-5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+                          Email-Linked Invites ({invites.length})
+                        </h3>
+                        <p className="text-xs text-[var(--text-secondary)]">
+                          Generate single-use invite codes locked to specific student emails
+                          {educatorDomain ? ` matching @${educatorDomain}` : ''}. Students must verify the matching email on GitHub before joining.
+                        </p>
+                      </div>
+                    </div>
+
+                    <form
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        if (!githubToken || !activeCourse) return;
+                        const emails = inviteEmailInput
+                          .split(/[\r\n,;]+/)
+                          .map((s) => s.trim())
+                          .filter(Boolean);
+                        if (emails.length === 0) return;
+                        setInviteBusy(true);
+                        setInviteFeedback(null);
+                        setError(null);
+                        try {
+                          const res = await createCourseInvites(githubToken, activeCourse.id, emails);
+                          setInviteEmailInput('');
+                          const parts: string[] = [];
+                          if (res.createdCount > 0) parts.push(`Created ${res.createdCount} invite(s).`);
+                          if (res.existingCount > 0) parts.push(`${res.existingCount} already pending.`);
+                          if (res.rejected.length > 0) parts.push(`${res.rejected.length} rejected.`);
+                          setInviteFeedback({
+                            message: parts.join(' ') || 'Invites updated.',
+                            rejected: res.rejected.length > 0 ? res.rejected : undefined,
+                          });
+                          await loadCourseDetail();
+                        } catch (err) {
+                          setError(err instanceof Error ? err.message : 'Unable to create invites.');
+                        } finally {
+                          setInviteBusy(false);
+                        }
+                      }}
+                      className="space-y-2"
+                    >
+                      <textarea
+                        value={inviteEmailInput}
+                        onChange={(e) => setInviteEmailInput(e.target.value)}
+                        rows={2}
+                        placeholder={
+                          educatorDomain
+                            ? `Paste student email(s), one per line or comma-separated (e.g., alice@student.${educatorDomain})`
+                            : 'Paste student email(s), one per line or comma-separated'
+                        }
+                        className="w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-3 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-indigo-500 focus:outline-none"
+                      />
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          type="submit"
+                          size="sm"
+                          disabled={inviteBusy || !inviteEmailInput.trim()}
+                          className="gap-1"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                          {inviteBusy ? 'Creating...' : 'Create Invites'}
+                        </Button>
+                        {inviteFeedback && (
+                          <span className="text-xs text-[var(--text-secondary)]">
+                            {inviteFeedback.message}
+                          </span>
+                        )}
+                      </div>
+                      {inviteFeedback?.rejected && inviteFeedback.rejected.length > 0 && (
+                        <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-[11px] text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
+                          <div className="font-semibold">Rejected emails:</div>
+                          <ul className="mt-1 list-disc pl-4">
+                            {inviteFeedback.rejected.map((rej) => (
+                              <li key={`${rej.email}-${rej.reason}`}>
+                                <span className="font-mono">{rej.email}</span> ({rej.reason.replace(/_/g, ' ')})
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                    </form>
+
+                    {invites.length > 0 && (
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left text-xs">
+                          <thead>
+                            <tr className="border-b border-[var(--border-color)] text-[var(--text-secondary)]">
+                              <th className="py-2 pr-4">Student Email</th>
+                              <th className="py-2 pr-4">Invite Code</th>
+                              <th className="py-2 pr-4">Status</th>
+                              <th className="py-2">Actions</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {invites.map((inv) => (
+                              <tr key={inv.id} className="border-b border-[var(--border-color)]/60">
+                                <td className="py-2 pr-4 font-mono text-[var(--text-primary)]">
+                                  {inv.studentEmail}
+                                </td>
+                                <td className="py-2 pr-4">
+                                  <Badge variant="outline" className="font-mono font-semibold">
+                                    {inv.inviteCode}
+                                  </Badge>
+                                </td>
+                                <td className="py-2 pr-4">
+                                  <Badge variant={inv.status === 'accepted' ? 'accent' : 'outline'}>
+                                    {inv.status}
+                                  </Badge>
+                                </td>
+                                <td className="py-2">
+                                  <div className="flex flex-wrap items-center gap-1">
+                                    <Button
+                                      variant="ghost"
+                                      size="sm"
+                                      className="h-7 gap-1 text-xs"
+                                      onClick={() => {
+                                        const url = `${getLearnerAppBaseUrl()}/?join=${encodeURIComponent(inv.inviteCode)}`;
+                                        void navigator.clipboard?.writeText(url);
+                                        onNotice?.(`Copied invite link for ${inv.studentEmail}!`);
+                                      }}
+                                    >
+                                      <Copy className="h-3 w-3" /> Copy Link
+                                    </Button>
+                                    {inv.status === 'pending' && (
+                                      <Button
+                                        variant="ghost"
+                                        size="sm"
+                                        className="h-7 text-xs text-rose-600 hover:bg-rose-50 dark:text-rose-400"
+                                        onClick={async () => {
+                                          if (!githubToken || !activeCourse) return;
+                                          try {
+                                            await revokeCourseInvite(githubToken, activeCourse.id, inv.id);
+                                            await loadCourseDetail();
+                                            onNotice?.(`Revoked invite for ${inv.studentEmail}.`);
+                                          } catch (err) {
+                                            setError(err instanceof Error ? err.message : 'Unable to revoke invite.');
+                                          }
+                                        }}
+                                      >
+                                        Revoke
+                                      </Button>
+                                    )}
+                                  </div>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
                   </Card>
 
                   {/* Roster & Shared Attempts */}
@@ -376,27 +556,28 @@ export function CoursesLearnersView({
                         <thead>
                           <tr className="border-b border-[var(--border-color)] text-[var(--text-secondary)]">
                             <th className="py-2 pr-4">Learner</th>
+                            <th className="py-2 pr-4">Email</th>
                             <th className="py-2 pr-4">Student ID</th>
                             <th className="py-2 pr-4">GitHub</th>
                             <th className="py-2">Shared Attempts</th>
                           </tr>
                         </thead>
                         <tbody>
-                          {roster.map((l) => {
-                            const mine = sharedAttempts.filter((a) => a.learnerGithubId === l.githubId);
-                            return (
-                              <tr key={l.enrollmentId} className="border-b border-[var(--border-color)]/60">
-                                <td className="py-2 pr-4 font-medium text-[var(--text-primary)]">
-                                  {l.courseDisplayName}
-                                </td>
-                                <td className="py-2 pr-4 font-mono text-[var(--text-secondary)]">
-                                  {l.studentIdentifier || '—'}
-                                </td>
-                                <td className="py-2 pr-4 text-[var(--text-secondary)]">@{l.githubLogin}</td>
-                                <td className="py-2">{mine.length}</td>
-                              </tr>
-                            );
-                          })}
+                          {roster.map((l) => (
+                            <tr key={l.enrollmentId} className="border-b border-[var(--border-color)]/60">
+                              <td className="py-2 pr-4 font-medium text-[var(--text-primary)]">
+                                {l.courseDisplayName}
+                              </td>
+                              <td className="py-2 pr-4 font-mono text-[var(--text-secondary)]">
+                                {l.verifiedEmail || '—'}
+                              </td>
+                              <td className="py-2 pr-4 font-mono text-[var(--text-secondary)]">
+                                {l.studentIdentifier || '—'}
+                              </td>
+                              <td className="py-2 pr-4 text-[var(--text-secondary)]">@{l.githubLogin}</td>
+                              <td className="py-2">{sharedCountByLearner.get(l.githubId) ?? 0}</td>
+                            </tr>
+                          ))}
                         </tbody>
                       </table>
                     </div>

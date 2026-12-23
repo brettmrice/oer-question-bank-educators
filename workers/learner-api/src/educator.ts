@@ -1,6 +1,13 @@
-import type { AssignmentAnswerKeyMap, LearnerApiEnv, VerifiedGitHubUser } from './types';
+import { emailsShareEducatorDomain, normalizeEmailAddress } from './allowedEducatorDomains';
+import type {
+  AssignmentAnswerKeyMap,
+  D1PreparedStatementLike,
+  LearnerApiEnv,
+  VerifiedGitHubUser,
+} from './types';
 import {
   checkRateLimit,
+  extractEmailDomain,
   generateInviteCode,
   isUniqueInviteCollision,
   json,
@@ -17,6 +24,8 @@ const MAX_ASSIGNMENT_TITLE_LEN = 160;
 const MAX_ASSIGNMENT_DESC_LEN = 1_000;
 const MAX_ASSIGNMENT_PAYLOAD_BYTES = 262_144;
 const MAX_ANSWER_KEY_BYTES = 131_072;
+const MAX_INVITES_PER_REQUEST = 200;
+const MAX_INVITES_PER_COURSE = 500;
 const VALID_FEEDBACK_POLICIES = new Set(['immediate', 'after_due_date', 'score_only']);
 
 function isValidIsoDateString(val: unknown): val is string {
@@ -275,6 +284,7 @@ export async function handleEducatorRoute(
           `UPDATE learner_attempts SET assignment_id = NULL
            WHERE assignment_id IN (SELECT id FROM assignments WHERE course_id = ?)`,
         ).bind(courseId),
+        env.DB.prepare(`DELETE FROM course_invites WHERE course_id = ?`).bind(courseId),
         env.DB.prepare(`DELETE FROM assignments WHERE course_id = ?`).bind(courseId),
         env.DB.prepare(`DELETE FROM enrollments WHERE course_id = ?`).bind(courseId),
         env.DB.prepare(`DELETE FROM courses WHERE id = ?`).bind(courseId),
@@ -338,10 +348,10 @@ export async function handleEducatorRoute(
   if (rosterMatch && request.method === 'GET') {
     const courseId = decodeURIComponent(rosterMatch[1]);
     const course = await env.DB.prepare(
-      `SELECT educator_github_id, archived FROM courses WHERE id = ?`,
+      `SELECT educator_github_id, educator_email, archived FROM courses WHERE id = ?`,
     )
       .bind(courseId)
-      .first<{ educator_github_id: number; archived: number }>();
+      .first<{ educator_github_id: number; educator_email: string; archived: number }>();
     if (!course) return json({ error: 'not_found' }, 404, corsHeaders);
     if (course.educator_github_id !== user.githubId) {
       return json({ error: 'forbidden' }, 403, corsHeaders);
@@ -350,33 +360,46 @@ export async function handleEducatorRoute(
       return json({ error: 'course_archived' }, 409, corsHeaders);
     }
 
-    const { results: learners } = await env.DB.prepare(
-      `SELECT e.id AS enrollment_id, e.learner_github_id, e.course_display_name, e.student_identifier,
-              e.joined_at, l.github_login, l.display_name
-       FROM enrollments e
-       JOIN learners l ON l.github_id = e.learner_github_id
-       WHERE e.course_id = ? AND e.status = 'active'
-       ORDER BY COALESCE(e.course_display_name, l.github_login) ASC`,
-    )
-      .bind(courseId)
-      .all<Record<string, unknown>>();
-
-    const { results: assignments } = await env.DB.prepare(
-      `SELECT id, course_id, title, description, mode, time_limit_seconds, max_attempts,
-              due_at, feedback_policy, payload_json, created_at
-       FROM assignments WHERE course_id = ? ORDER BY created_at DESC`,
-    )
-      .bind(courseId)
-      .all<Record<string, unknown>>();
+    const [{ results: learners }, { results: assignments }, { results: invites }] =
+      await Promise.all([
+        env.DB.prepare(
+          `SELECT e.id AS enrollment_id, e.learner_github_id, e.course_display_name, e.student_identifier,
+                  e.verified_email, e.joined_at, l.github_login, l.display_name
+           FROM enrollments e
+           JOIN learners l ON l.github_id = e.learner_github_id
+           WHERE e.course_id = ? AND e.status = 'active'
+           ORDER BY COALESCE(e.course_display_name, l.github_login) ASC`,
+        )
+          .bind(courseId)
+          .all<Record<string, unknown>>(),
+        env.DB.prepare(
+          `SELECT id, course_id, title, description, mode, time_limit_seconds, max_attempts,
+                  due_at, feedback_policy, payload_json, created_at
+           FROM assignments WHERE course_id = ? ORDER BY created_at DESC`,
+        )
+          .bind(courseId)
+          .all<Record<string, unknown>>(),
+        env.DB.prepare(
+          `SELECT id, course_id, student_email, invite_code, status, created_at,
+                  accepted_by_github_id, accepted_at
+           FROM course_invites
+           WHERE course_id = ? AND status != 'revoked'
+           ORDER BY created_at DESC`,
+        )
+          .bind(courseId)
+          .all<Record<string, unknown>>(),
+      ]);
 
     return json(
       {
+        educatorDomain: extractEmailDomain(course.educator_email),
         learners: learners.map((l) => ({
           enrollmentId: l.enrollment_id,
           githubId: l.learner_github_id,
           githubLogin: l.github_login,
           courseDisplayName: l.course_display_name || l.github_login,
           studentIdentifier: l.student_identifier || '',
+          verifiedEmail: l.verified_email || '',
           joinedAt: l.joined_at,
         })),
         assignments: assignments.map((a) => ({
@@ -396,10 +419,272 @@ export async function handleEducatorRoute(
           ),
           createdAt: a.created_at,
         })),
+        invites: invites.map((inv) => ({
+          id: inv.id,
+          courseId: inv.course_id,
+          studentEmail: inv.student_email,
+          inviteCode: inv.invite_code,
+          status: inv.status,
+          createdAt: inv.created_at,
+          acceptedByGithubId: inv.accepted_by_github_id ?? null,
+          acceptedAt: inv.accepted_at ?? null,
+        })),
       },
       200,
       corsHeaders,
     );
+  }
+
+  // POST /api/educator/courses/:id/invites
+  const invitesCreateMatch = path.match(/^\/api\/educator\/courses\/([^/]+)\/invites$/);
+  if (invitesCreateMatch && request.method === 'POST') {
+    const courseId = decodeURIComponent(invitesCreateMatch[1]);
+    const course = await env.DB.prepare(
+      `SELECT id, educator_github_id, educator_email, title, archived FROM courses WHERE id = ?`,
+    )
+      .bind(courseId)
+      .first<{
+        id: string;
+        educator_github_id: number;
+        educator_email: string;
+        title: string;
+        archived: number;
+      }>();
+    if (!course) return json({ error: 'not_found' }, 404, corsHeaders);
+    if (course.educator_github_id !== user.githubId) {
+      return json({ error: 'forbidden' }, 403, corsHeaders);
+    }
+    if (course.archived === 1) {
+      return json({ error: 'course_archived' }, 409, corsHeaders);
+    }
+
+    const parsed = await parseJsonBodyOrError<{
+      email?: string;
+      emails?: string[];
+    } | null>(request, corsHeaders, 65_536);
+    if (!parsed.ok) return parsed.response;
+    const body = parsed.data;
+    const rawInputs: string[] = [];
+    if (Array.isArray(body?.emails)) {
+      for (const entry of body.emails) {
+        if (typeof entry === 'string') rawInputs.push(entry);
+      }
+    }
+    if (typeof body?.email === 'string') {
+      rawInputs.push(body.email);
+    }
+
+    const rawTokens = rawInputs
+      .flatMap((s) => s.split(/[\r\n,;]+/))
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (rawTokens.length === 0) {
+      return json({ error: 'missing_emails' }, 400, corsHeaders);
+    }
+    if (rawTokens.length > MAX_INVITES_PER_REQUEST) {
+      return json({ error: 'too_many_emails', max: MAX_INVITES_PER_REQUEST }, 400, corsHeaders);
+    }
+
+    const requiredDomain = extractEmailDomain(course.educator_email);
+    const seen = new Set<string>();
+    const validEmails: string[] = [];
+    const rejected: Array<{ email: string; reason: string }> = [];
+
+    for (const raw of rawTokens) {
+      const normalized = normalizeEmailAddress(raw);
+      if (!normalized) {
+        rejected.push({ email: raw.slice(0, 254), reason: 'invalid_email' });
+        continue;
+      }
+      if (seen.has(normalized)) continue;
+      seen.add(normalized);
+      if (!emailsShareEducatorDomain(normalized, course.educator_email)) {
+        rejected.push({ email: normalized, reason: 'domain_mismatch' });
+        continue;
+      }
+      validEmails.push(normalized);
+    }
+
+    if (validEmails.length === 0) {
+      return json(
+        {
+          error: 'invalid_student_emails',
+          requiredDomain,
+          rejected,
+        },
+        400,
+        corsHeaders,
+      );
+    }
+
+    const { results: existingRows } = await env.DB.prepare(
+      `SELECT id, course_id, student_email, invite_code, status, created_at,
+              accepted_by_github_id, accepted_at
+       FROM course_invites
+       WHERE course_id = ?`,
+    )
+      .bind(courseId)
+      .all<{
+        id: string;
+        course_id: string;
+        student_email: string;
+        invite_code: string;
+        status: string;
+        created_at: string;
+        accepted_by_github_id: number | null;
+        accepted_at: string | null;
+      }>();
+
+    const pendingByEmail = new Map<string, (typeof existingRows)[number]>();
+    const usedCodes = new Set<string>();
+    for (const row of existingRows) {
+      usedCodes.add(row.invite_code);
+      if (row.status === 'pending') {
+        pendingByEmail.set(row.student_email, row);
+      }
+    }
+
+    const toInsert: Array<{
+      id: string;
+      courseId: string;
+      studentEmail: string;
+      inviteCode: string;
+      status: 'pending';
+      createdAt: string;
+      acceptedByGithubId: null;
+      acceptedAt: null;
+    }> = [];
+    const resultInvites: Array<{
+      id: string;
+      courseId: string;
+      studentEmail: string;
+      inviteCode: string;
+      status: string;
+      createdAt: string;
+      acceptedByGithubId: number | null;
+      acceptedAt: string | null;
+    }> = [];
+    let existingCount = 0;
+    const now = new Date().toISOString();
+
+    for (const email of validEmails) {
+      const existing = pendingByEmail.get(email);
+      if (existing) {
+        existingCount += 1;
+        resultInvites.push({
+          id: existing.id,
+          courseId: existing.course_id,
+          studentEmail: existing.student_email,
+          inviteCode: existing.invite_code,
+          status: existing.status,
+          createdAt: existing.created_at,
+          acceptedByGithubId: existing.accepted_by_github_id ?? null,
+          acceptedAt: existing.accepted_at ?? null,
+        });
+        continue;
+      }
+
+      if (existingRows.length + toInsert.length >= MAX_INVITES_PER_COURSE) {
+        rejected.push({ email, reason: 'course_invite_limit_reached' });
+        continue;
+      }
+
+      let code = generateInviteCode(course.title);
+      while (usedCodes.has(code)) {
+        code = generateInviteCode(course.title);
+      }
+      usedCodes.add(code);
+      const record = {
+        id: randomId('inv'),
+        courseId,
+        studentEmail: email,
+        inviteCode: code,
+        status: 'pending' as const,
+        createdAt: now,
+        acceptedByGithubId: null,
+        acceptedAt: null,
+      };
+      toInsert.push(record);
+      resultInvites.push(record);
+    }
+
+    const chunkSize = 50;
+    for (let i = 0; i < toInsert.length; i += chunkSize) {
+      const chunk = toInsert.slice(i, i + chunkSize);
+      const stmts: D1PreparedStatementLike[] = chunk.map((inv) =>
+        env.DB.prepare(
+          `INSERT INTO course_invites (id, course_id, student_email, invite_code, status, created_at)
+           VALUES (?, ?, ?, ?, 'pending', ?)`,
+        ).bind(inv.id, inv.courseId, inv.studentEmail, inv.inviteCode, inv.createdAt),
+      );
+      try {
+        await env.DB.batch(stmts);
+      } catch (err) {
+        if (!isUniqueInviteCollision(err)) throw err;
+        for (const inv of chunk) {
+          for (let attempt = 0; attempt < 5; attempt += 1) {
+            try {
+              await env.DB.prepare(
+                `INSERT INTO course_invites (id, course_id, student_email, invite_code, status, created_at)
+                 VALUES (?, ?, ?, ?, 'pending', ?)`,
+              )
+                .bind(inv.id, inv.courseId, inv.studentEmail, inv.inviteCode, inv.createdAt)
+                .run();
+              break;
+            } catch (retryErr) {
+              if (attempt === 4 || !isUniqueInviteCollision(retryErr)) throw retryErr;
+              inv.inviteCode = generateInviteCode(course.title);
+            }
+          }
+        }
+      }
+    }
+
+    return json(
+      {
+        invites: resultInvites,
+        createdCount: toInsert.length,
+        existingCount,
+        rejected,
+      },
+      201,
+      corsHeaders,
+    );
+  }
+
+  // DELETE /api/educator/courses/:id/invites/:inviteId
+  const inviteDeleteMatch = path.match(/^\/api\/educator\/courses\/([^/]+)\/invites\/([^/]+)$/);
+  if (inviteDeleteMatch && request.method === 'DELETE') {
+    const courseId = decodeURIComponent(inviteDeleteMatch[1]);
+    const inviteId = decodeURIComponent(inviteDeleteMatch[2]);
+    const course = await env.DB.prepare(
+      `SELECT educator_github_id, archived FROM courses WHERE id = ?`,
+    )
+      .bind(courseId)
+      .first<{ educator_github_id: number; archived: number }>();
+    if (!course) return json({ error: 'not_found' }, 404, corsHeaders);
+    if (course.educator_github_id !== user.githubId) {
+      return json({ error: 'forbidden' }, 403, corsHeaders);
+    }
+    if (course.archived === 1) {
+      return json({ error: 'course_archived' }, 409, corsHeaders);
+    }
+
+    const inv = await env.DB.prepare(
+      `SELECT id, status FROM course_invites WHERE id = ? AND course_id = ?`,
+    )
+      .bind(inviteId, courseId)
+      .first<{ id: string; status: string }>();
+    if (!inv) return json({ error: 'not_found' }, 404, corsHeaders);
+    if (inv.status === 'accepted') {
+      return json({ error: 'cannot_revoke_accepted_invite' }, 409, corsHeaders);
+    }
+    await env.DB.prepare(
+      `UPDATE course_invites SET status = 'revoked' WHERE id = ? AND course_id = ? AND status = 'pending'`,
+    )
+      .bind(inviteId, courseId)
+      .run();
+    return json({ ok: true }, 200, corsHeaders);
   }
 
   // POST /api/educator/courses/:id/assignments

@@ -559,3 +559,83 @@ export function isVerifiedEducatorEmail(
   }
   return false;
 }
+
+const BASIC_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+const MULTI_PART_SECOND_LEVEL = new Set(['edu', 'ac', 'gov', 'org', 'com', 'net', 'mil', 'co']);
+const BLOCKED_ROOT_DOMAINS = new Set(['users.noreply.github.com']);
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+/**
+ * Normalizes and validates an email address string.
+ */
+export function normalizeEmailAddress(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim().toLowerCase();
+  if (!cleaned || cleaned.length > 254 || hasControlChar(cleaned)) return null;
+  if (!BASIC_EMAIL_RE.test(cleaned)) return null;
+  return cleaned;
+}
+
+/**
+ * Computes the institutional root domain while respecting multi-part public suffixes
+ * (e.g., *.edu.jo, *.ac.uk, *.k12.<state>.us, *.sbcounty.gov).
+ */
+export function getInstitutionalRootDomain(domain: string): string | null {
+  const cleaned = domain.trim().toLowerCase().replace(/^\.+|\.+$/g, '');
+  if (!cleaned || BLOCKED_ROOT_DOMAINS.has(cleaned)) return null;
+  const labels = cleaned.split('.');
+  if (labels.length < 2 || labels.some((l) => !l)) return null;
+
+  const tld = labels[labels.length - 1];
+  const sld = labels[labels.length - 2];
+
+  // *.k12.<2-letter-state>.us requires 4 labels
+  if (labels.length >= 3 && tld === 'us' && sld.length === 2 && labels[labels.length - 3] === 'k12') {
+    if (labels.length < 4) return null;
+    return labels.slice(-4).join('.');
+  }
+
+  // Known regional gov suffixes (e.g., armc.sbcounty.gov) require 3 labels
+  if (tld === 'gov' && sld === 'sbcounty') {
+    if (labels.length < 3) return null;
+    return labels.slice(-3).join('.');
+  }
+
+  // 2-letter ccTLD with common 2nd-level suffix (e.g., ju.edu.jo, ndu.edu.lb, ox.ac.uk)
+  if (tld.length === 2 && MULTI_PART_SECOND_LEVEL.has(sld)) {
+    if (labels.length < 3) return null;
+    return labels.slice(-3).join('.');
+  }
+
+  return labels.slice(-2).join('.');
+}
+
+/**
+ * Checks whether a student email matches an educator's verified email domain
+ * via exact domain match, child subdomain match, or shared institutional root domain.
+ */
+export function emailsShareEducatorDomain(studentEmail: string, educatorEmail: string): boolean {
+  const normStudent = normalizeEmailAddress(studentEmail);
+  const normEducator = normalizeEmailAddress(educatorEmail);
+  if (!normStudent || !normEducator) return false;
+
+  const studentDomain = normStudent.slice(normStudent.lastIndexOf('@') + 1);
+  const educatorDomain = normEducator.slice(normEducator.lastIndexOf('@') + 1);
+  if (BLOCKED_ROOT_DOMAINS.has(studentDomain) || BLOCKED_ROOT_DOMAINS.has(educatorDomain)) {
+    return false;
+  }
+
+  if (studentDomain === educatorDomain) return true;
+  if (studentDomain.endsWith('.' + educatorDomain)) return true;
+
+  const studentRoot = getInstitutionalRootDomain(studentDomain);
+  const educatorRoot = getInstitutionalRootDomain(educatorDomain);
+  return Boolean(studentRoot && educatorRoot && studentRoot === educatorRoot);
+}

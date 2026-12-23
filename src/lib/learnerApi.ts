@@ -10,6 +10,7 @@ export interface LearnerProfileResponse {
   isInstitutionalLearner?: boolean;
   isVerifiedEducator: boolean;
   educatorEmail: string | null;
+  verifiedEmails?: string[];
 }
 
 export interface RemoteAssignment {
@@ -54,6 +55,7 @@ export interface LearnerEnrollment {
   educatorDomain?: string | null;
   courseDisplayName: string | null;
   studentIdentifier: string | null;
+  verifiedEmail?: string | null;
   joinedAt: string;
   assignments: RemoteAssignment[];
   sharedAttempts: RemoteSharedAttemptSummary[];
@@ -66,6 +68,8 @@ export interface CoursePreview {
     term: string | null;
     educatorLogin: string;
     educatorDomain: string | null;
+    isEmailLinked?: boolean;
+    matchingEmails?: string[];
   };
 }
 
@@ -148,7 +152,19 @@ export interface EducatorRosterLearner {
   githubLogin: string;
   courseDisplayName: string;
   studentIdentifier: string;
+  verifiedEmail?: string;
   joinedAt: string;
+}
+
+export interface EducatorCourseInvite {
+  id: string;
+  courseId: string;
+  studentEmail: string;
+  inviteCode: string;
+  status: 'pending' | 'accepted' | 'revoked';
+  createdAt: string;
+  acceptedByGithubId: number | null;
+  acceptedAt: string | null;
 }
 
 export interface EducatorSharedAttempt {
@@ -376,8 +392,23 @@ export async function previewCourseByInviteCode(
 
 export async function joinCourseByInviteCode(
   token: string,
-  input: { inviteCode: string; courseDisplayName?: string; studentIdentifier?: string },
-): Promise<{ ok: boolean; course: { id: string; title: string; term: string | null; educatorLogin: string } }> {
+  input: {
+    inviteCode: string;
+    courseDisplayName?: string;
+    studentIdentifier?: string;
+    verifiedEmail?: string;
+  },
+): Promise<{
+  ok: boolean;
+  verifiedEmail?: string | null;
+  course: {
+    id: string;
+    title: string;
+    term: string | null;
+    educatorLogin: string;
+    educatorDomain?: string | null;
+  };
+}> {
   return apiFetch('/api/enrollments/join', { method: 'POST', token, body: input });
 }
 
@@ -527,8 +558,41 @@ export async function updateEducatorCourse(
 export async function fetchCourseRoster(
   token: string,
   courseId: string,
-): Promise<{ learners: EducatorRosterLearner[]; assignments: RemoteAssignment[] }> {
+): Promise<{
+  educatorDomain?: string | null;
+  learners: EducatorRosterLearner[];
+  assignments: RemoteAssignment[];
+  invites?: EducatorCourseInvite[];
+}> {
   return apiFetch(`/api/educator/courses/${encodeURIComponent(courseId)}/roster`, { token });
+}
+
+export async function createCourseInvites(
+  token: string,
+  courseId: string,
+  emails: string[],
+): Promise<{
+  invites: EducatorCourseInvite[];
+  createdCount: number;
+  existingCount: number;
+  rejected: Array<{ email: string; reason: string }>;
+}> {
+  return apiFetch(`/api/educator/courses/${encodeURIComponent(courseId)}/invites`, {
+    method: 'POST',
+    token,
+    body: { emails },
+  });
+}
+
+export async function revokeCourseInvite(
+  token: string,
+  courseId: string,
+  inviteId: string,
+): Promise<{ ok: boolean }> {
+  return apiFetch(
+    `/api/educator/courses/${encodeURIComponent(courseId)}/invites/${encodeURIComponent(inviteId)}`,
+    { method: 'DELETE', token },
+  );
 }
 
 export async function deleteEducatorCourse(

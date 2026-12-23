@@ -2,9 +2,14 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { ALLOWED_EDUCATOR_DOMAINS } from '@/config/allowedEducatorDomains';
+import {
+  ALLOWED_EDUCATOR_DOMAINS,
+  emailsShareEducatorDomain,
+  getInstitutionalRootDomain,
+} from '@/config/allowedEducatorDomains';
 import {
   clearAuthCacheForTests,
+  clearRateLimitsForTests,
   handleLearnerApiRequest,
   isVerifiedEducatorEmail,
   type D1DatabaseLike,
@@ -43,6 +48,14 @@ const MIGRATION_0004 = fs.readFileSync(
   path.resolve(process.cwd(), 'workers/learner-api/migrations/0004_security_and_benchmark_dedup.sql'),
   'utf8',
 );
+const MIGRATION_0005 = fs.readFileSync(
+  path.resolve(process.cwd(), 'workers/learner-api/migrations/0005_question_discrimination.sql'),
+  'utf8',
+);
+const MIGRATION_0006 = fs.readFileSync(
+  path.resolve(process.cwd(), 'workers/learner-api/migrations/0006_email_linked_invites.sql'),
+  'utf8',
+);
 
 function createSqliteD1(): D1DatabaseLike {
   const sqlite = new DatabaseSync(':memory:');
@@ -51,6 +64,8 @@ function createSqliteD1(): D1DatabaseLike {
   sqlite.exec(MIGRATION_0002);
   sqlite.exec(MIGRATION_0003);
   sqlite.exec(MIGRATION_0004);
+  sqlite.exec(MIGRATION_0005);
+  sqlite.exec(MIGRATION_0006);
 
   const makeStmt = (sql: string, values: unknown[] = []): D1PreparedStatementLike => ({
     bind(...nextValues: unknown[]) {
@@ -939,6 +954,8 @@ describe('learner-api worker (real SQLite + migrations)', () => {
       term: 'Spring 2027',
       educatorLogin: 'prof_smith',
       educatorDomain: 'augusta.edu',
+      isEmailLinked: false,
+      matchingEmails: ['jane@student.augusta.edu'],
     });
 
     // 5. Reject invalid feedbackPolicy & after_due_date without dueAt
@@ -1576,5 +1593,515 @@ describe('learner-api worker (real SQLite + migrations)', () => {
       .bind(300)
       .first<{ status: string; note: string | null }>();
     expect(row).toEqual({ status: 'revoked', note: null });
+  });
+
+  it('uses CloudFront-Viewer-Address and supports classroom login bursts from a shared NAT IP', async () => {
+    clearRateLimitsForTests();
+    clearAuthCacheForTests();
+    const cfEnv: LearnerApiEnv = {
+      ...env,
+      TRUST_CLOUDFRONT_VIEWER_IP: 'true',
+      API_IP_RATE_LIMIT: '10',
+    };
+
+    // 10 requests from learner A hit its 10-req/min api-ip bucket
+    for (let i = 0; i < 10; i += 1) {
+      const ok = await handleLearnerApiRequest(
+        new Request('https://api.example.com/api/me', {
+          headers: {
+            Origin: 'https://learners.mlsascp.prof',
+            Authorization: 'Bearer tok_student',
+            'CF-Connecting-IP': '198.51.100.1',
+            'CloudFront-Viewer-Address': '203.0.113.10:50000',
+          },
+        }),
+        cfEnv,
+        fetchFn,
+      );
+      expect(ok.status).toBe(200);
+    }
+    const limitedA = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/me', {
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          Authorization: 'Bearer tok_student',
+          'CF-Connecting-IP': '198.51.100.1',
+          'CloudFront-Viewer-Address': '203.0.113.10:50001',
+        },
+      }),
+      cfEnv,
+      fetchFn,
+    );
+    expect(limitedA.status).toBe(429);
+
+    // Separate learner behind the same CloudFront edge IP is unaffected
+    const learnerB = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/me', {
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          Authorization: 'Bearer tok_student',
+          'CF-Connecting-IP': '198.51.100.1',
+          'CloudFront-Viewer-Address': '203.0.113.11:50002',
+        },
+      }),
+      cfEnv,
+      fetchFn,
+    );
+    expect(learnerB.status).toBe(200);
+
+    // Classroom burst: 40 distinct learners from one campus NAT IP pass gh-auth-verify (default 150/min)
+    clearRateLimitsForTests();
+    clearAuthCacheForTests();
+    const classFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const auth = new Headers(init?.headers).get('Authorization') ?? '';
+      const id = Number(auth.replace('Bearer tok_class_', '')) || 9999;
+      if (url.endsWith('/user')) {
+        return new Response(
+          JSON.stringify({ id: 5000 + id, login: `learner_${id}`, name: `Learner ${id}` }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.endsWith('/user/emails')) {
+        return new Response(
+          JSON.stringify([{ email: `learner${id}@student.augusta.edu`, verified: true }]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return fetchFn(input, init);
+    };
+    for (let i = 0; i < 40; i += 1) {
+      const res = await handleLearnerApiRequest(
+        new Request('https://api.example.com/api/me', {
+          headers: {
+            Origin: 'https://learners.mlsascp.prof',
+            Authorization: `Bearer tok_class_${i}`,
+            'CF-Connecting-IP': '198.51.100.1',
+            'CloudFront-Viewer-Address': '192.0.2.50:40000',
+          },
+        }),
+        { ...env, TRUST_CLOUDFRONT_VIEWER_IP: 'true' },
+        classFetch,
+      );
+      expect(res.status).toBe(200);
+    }
+
+    // With CLOUDFRONT_ORIGIN_SECRET set, X-CF-Viewer-IP is trusted only when X-Origin-Verify matches
+    clearRateLimitsForTests();
+    clearAuthCacheForTests();
+    const secretApiEnv: LearnerApiEnv = {
+      ...env,
+      TRUST_CLOUDFRONT_VIEWER_IP: 'true',
+      CLOUDFRONT_ORIGIN_SECRET: 'api-origin-verify-secret',
+      API_IP_RATE_LIMIT: '10',
+    };
+    for (let i = 0; i < 10; i += 1) {
+      const ok = await handleLearnerApiRequest(
+        new Request('https://api.example.com/api/me', {
+          headers: {
+            Origin: 'https://learners.mlsascp.prof',
+            Authorization: 'Bearer tok_student',
+            'CF-Connecting-IP': '198.51.100.1',
+            'X-Origin-Verify': 'api-origin-verify-secret',
+            'X-CF-Viewer-IP': '203.0.113.20',
+          },
+        }),
+        secretApiEnv,
+        fetchFn,
+      );
+      expect(ok.status).toBe(200);
+    }
+    const spoofed = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/me', {
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          Authorization: 'Bearer tok_student',
+          'CF-Connecting-IP': '198.51.100.1',
+          'X-Origin-Verify': 'wrong-secret',
+          'X-CF-Viewer-IP': '203.0.113.99',
+        },
+      }),
+      secretApiEnv,
+      fetchFn,
+    );
+    expect(spoofed.status).toBe(200);
+    // Exhaust fallback CF-Connecting-IP bucket with wrong secret (9 more requests -> 10th total)
+    for (let i = 0; i < 9; i += 1) {
+      const r = await handleLearnerApiRequest(
+        new Request('https://api.example.com/api/me', {
+          headers: {
+            Origin: 'https://learners.mlsascp.prof',
+            Authorization: 'Bearer tok_student',
+            'CF-Connecting-IP': '198.51.100.1',
+            'X-Origin-Verify': 'wrong-secret',
+            'X-CF-Viewer-IP': `203.0.113.${100 + i}`,
+          },
+        }),
+        secretApiEnv,
+        fetchFn,
+      );
+      expect(r.status).toBe(200);
+    }
+    const blockedSpoof = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/me', {
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          Authorization: 'Bearer tok_student',
+          'CF-Connecting-IP': '198.51.100.1',
+          'X-Origin-Verify': 'wrong-secret',
+          'X-CF-Viewer-IP': '203.0.113.200',
+        },
+      }),
+      secretApiEnv,
+      fetchFn,
+    );
+    expect(blockedSpoof.status).toBe(429);
+  });
+
+  it('matches institutional root domains safely including multi-part TLDs and subdomains', () => {
+    expect(emailsShareEducatorDomain('alice@osu.edu', 'prof@osu.edu')).toBe(true);
+    expect(emailsShareEducatorDomain('alice@buckeyemail.osu.edu', 'prof@osu.edu')).toBe(true);
+    expect(emailsShareEducatorDomain('alice@slu.edu', 'prof@health.slu.edu')).toBe(true);
+    expect(emailsShareEducatorDomain('alice@other.edu', 'prof@augusta.edu')).toBe(false);
+
+    // Multi-part TLDs must not collapse unrelated universities together.
+    expect(getInstitutionalRootDomain('a.edu.jo')).toBe('a.edu.jo');
+    expect(emailsShareEducatorDomain('s@b.edu.jo', 'p@a.edu.jo')).toBe(false);
+    expect(emailsShareEducatorDomain('s@student.a.edu.jo', 'p@a.edu.jo')).toBe(true);
+    expect(emailsShareEducatorDomain('s@armc.sbcounty.gov', 'p@other.sbcounty.gov')).toBe(false);
+
+    // Blocked noreply & consumer addresses
+    expect(getInstitutionalRootDomain('users.noreply.github.com')).toBeNull();
+    expect(emailsShareEducatorDomain('s@augusta.edu', '123+prof@users.noreply.github.com')).toBe(false);
+  });
+
+  it('enforces educator domain on open invite codes and supports selecting among multiple matching verified emails', async () => {
+    const users: Record<string, { id: number; login: string; name: string; emails: string[] }> = {
+      tok_prof: { id: 10, login: 'prof_au', name: 'Prof AU', emails: ['prof@augusta.edu'] },
+      tok_other_edu: { id: 20, login: 'other_stu', name: 'Other Stu', emails: ['bob@gatech.edu'] },
+      tok_multi: {
+        id: 30,
+        login: 'multi_stu',
+        name: 'Multi Stu',
+        emails: ['personal@gmail.com', 'm1@augusta.edu', 'm2@student.augusta.edu'],
+      },
+    };
+    const customFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const token = ((init?.headers as Record<string, string> | undefined)?.Authorization ?? '').replace(
+        'Bearer ',
+        '',
+      );
+      const u = users[token];
+      if (!u) return new Response('{}', { status: 401 });
+      if (url.endsWith('/user/emails')) {
+        return new Response(JSON.stringify(u.emails.map((email) => ({ email, verified: true }))), {
+          status: 200,
+        });
+      }
+      return new Response(JSON.stringify({ id: u.id, login: u.login, name: u.name }), { status: 200 });
+    });
+
+    const createRes = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/educator/courses', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://educators.mlsascp.prof',
+          Authorization: 'Bearer tok_prof',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ title: 'Chem 401' }),
+      }),
+      env,
+      customFetch,
+    );
+    const { course } = (await createRes.json()) as { course: { id: string; inviteCode: string } };
+
+    // Different .edu domain rejected on preview & join (and auth cache evicted)
+    const badPreview = await handleLearnerApiRequest(
+      new Request(`https://api.example.com/api/enrollments/preview?code=${course.inviteCode}`, {
+        headers: { Origin: 'https://learners.mlsascp.prof', Authorization: 'Bearer tok_other_edu' },
+      }),
+      env,
+      customFetch,
+    );
+    expect(badPreview.status).toBe(403);
+    expect((await badPreview.json()).error).toBe('domain_email_mismatch');
+
+    const badJoin = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/enrollments/join', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          Authorization: 'Bearer tok_other_edu',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ inviteCode: course.inviteCode }),
+      }),
+      env,
+      customFetch,
+    );
+    expect(badJoin.status).toBe(403);
+    expect((await badJoin.json()).error).toBe('domain_email_mismatch');
+
+    // Immediate retry after user adds & verifies @augusta.edu succeeds because 403 evicted auth cache
+    users.tok_other_edu.emails.push('bob@augusta.edu');
+    const retryJoin = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/enrollments/join', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          Authorization: 'Bearer tok_other_edu',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ inviteCode: course.inviteCode }),
+      }),
+      env,
+      customFetch,
+    );
+    expect(retryJoin.status).toBe(200);
+    expect((await retryJoin.json()).verifiedEmail).toBe('bob@augusta.edu');
+
+    // User with 2 matching emails gets both on preview; spoofed email rejected; valid selection saved
+    const multiPreview = await handleLearnerApiRequest(
+      new Request(`https://api.example.com/api/enrollments/preview?code=${course.inviteCode}`, {
+        headers: { Origin: 'https://learners.mlsascp.prof', Authorization: 'Bearer tok_multi' },
+      }),
+      env,
+      customFetch,
+    );
+    expect(multiPreview.status).toBe(200);
+    const multiBody = (await multiPreview.json()) as {
+      course: { isEmailLinked: boolean; matchingEmails: string[] };
+    };
+    expect(multiBody.course.isEmailLinked).toBe(false);
+    expect(multiBody.course.matchingEmails).toEqual(['m1@augusta.edu', 'm2@student.augusta.edu']);
+
+    const spoofJoin = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/enrollments/join', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          Authorization: 'Bearer tok_multi',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          inviteCode: course.inviteCode,
+          verifiedEmail: 'personal@gmail.com',
+        }),
+      }),
+      env,
+      customFetch,
+    );
+    expect(spoofJoin.status).toBe(400);
+    expect((await spoofJoin.json()).error).toBe('invalid_verified_email');
+
+    const chosenJoin = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/enrollments/join', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          Authorization: 'Bearer tok_multi',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          inviteCode: course.inviteCode,
+          verifiedEmail: 'm2@student.augusta.edu',
+        }),
+      }),
+      env,
+      customFetch,
+    );
+    expect(chosenJoin.status).toBe(200);
+    expect((await chosenJoin.json()).verifiedEmail).toBe('m2@student.augusta.edu');
+  });
+
+  it('supports single & bulk email-linked invites with PII protection, single-use redemption, revocation, and FERPA cleanup', async () => {
+    const users: Record<string, { id: number; login: string; name: string; email: string }> = {
+      tok_prof: { id: 101, login: 'prof_au', name: 'Prof AU', email: 'prof@augusta.edu' },
+      tok_alice: { id: 201, login: 'alice_au', name: 'Alice', email: 'alice@student.augusta.edu' },
+      tok_bob: { id: 202, login: 'bob_au', name: 'Bob', email: 'bob@student.augusta.edu' },
+    };
+    const customFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const token = ((init?.headers as Record<string, string> | undefined)?.Authorization ?? '').replace(
+        'Bearer ',
+        '',
+      );
+      const u = users[token];
+      if (!u) return new Response('{}', { status: 401 });
+      if (url.endsWith('/user/emails')) {
+        return new Response(JSON.stringify([{ email: u.email, verified: true }]), { status: 200 });
+      }
+      return new Response(JSON.stringify({ id: u.id, login: u.login, name: u.name }), { status: 200 });
+    });
+
+    const createRes = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/educator/courses', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://educators.mlsascp.prof',
+          Authorization: 'Bearer tok_prof',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ title: 'Micro 402' }),
+      }),
+      env,
+      customFetch,
+    );
+    const { course } = (await createRes.json()) as { course: { id: string } };
+
+    // Bulk create with duplicate, valid, and mismatched domain
+    const invRes = await handleLearnerApiRequest(
+      new Request(`https://api.example.com/api/educator/courses/${course.id}/invites`, {
+        method: 'POST',
+        headers: {
+          Origin: 'https://educators.mlsascp.prof',
+          Authorization: 'Bearer tok_prof',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          emails: [
+            'alice@student.augusta.edu',
+            'ALICE@student.augusta.edu',
+            'bob@student.augusta.edu',
+            'eve@gmail.com',
+          ],
+        }),
+      }),
+      env,
+      customFetch,
+    );
+    expect(invRes.status).toBe(201);
+    const invData = (await invRes.json()) as {
+      createdCount: number;
+      existingCount: number;
+      rejected: Array<{ email: string; reason: string }>;
+      invites: Array<{ id: string; studentEmail: string; inviteCode: string }>;
+    };
+    expect(invData.createdCount).toBe(2);
+    expect(invData.existingCount).toBe(0);
+    expect(invData.rejected).toEqual([{ email: 'eve@gmail.com', reason: 'domain_mismatch' }]);
+
+    const aliceInvite = invData.invites.find((i) => i.studentEmail === 'alice@student.augusta.edu')!;
+    const bobInvite = invData.invites.find((i) => i.studentEmail === 'bob@student.augusta.edu')!;
+
+    // Bob tries to preview Alice's code: 403 and must NOT leak Alice's email
+    const bobPreview = await handleLearnerApiRequest(
+      new Request(`https://api.example.com/api/enrollments/preview?code=${aliceInvite.inviteCode}`, {
+        headers: { Origin: 'https://learners.mlsascp.prof', Authorization: 'Bearer tok_bob' },
+      }),
+      env,
+      customFetch,
+    );
+    expect(bobPreview.status).toBe(403);
+    const bobPreviewText = await bobPreview.text();
+    expect(bobPreviewText).toContain('invite_email_mismatch');
+    expect(bobPreviewText).not.toContain('alice@student.augusta.edu');
+
+    // Alice joins with her linked code
+    const aliceJoin = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/enrollments/join', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          Authorization: 'Bearer tok_alice',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          inviteCode: aliceInvite.inviteCode,
+          verifiedEmail: 'spoofed@augusta.edu',
+        }),
+      }),
+      env,
+      customFetch,
+    );
+    expect(aliceJoin.status).toBe(200);
+    expect((await aliceJoin.json()).verifiedEmail).toBe('alice@student.augusta.edu');
+
+    // Bob tries to join Alice's already-used code -> 409 invite_already_used
+    const bobReuse = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/enrollments/join', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          Authorization: 'Bearer tok_bob',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ inviteCode: aliceInvite.inviteCode }),
+      }),
+      env,
+      customFetch,
+    );
+    expect(bobReuse.status).toBe(409);
+    expect((await bobReuse.json()).error).toBe('invite_already_used');
+
+    // Educator roster includes verifiedEmail and invites
+    const rosterRes = await handleLearnerApiRequest(
+      new Request(`https://api.example.com/api/educator/courses/${course.id}/roster`, {
+        headers: { Origin: 'https://educators.mlsascp.prof', Authorization: 'Bearer tok_prof' },
+      }),
+      env,
+      customFetch,
+    );
+    expect(rosterRes.status).toBe(200);
+    const rosterData = (await rosterRes.json()) as {
+      educatorDomain: string;
+      learners: Array<{ verifiedEmail: string }>;
+      invites: Array<{ id: string; status: string }>;
+    };
+    expect(rosterData.educatorDomain).toBe('augusta.edu');
+    expect(rosterData.learners[0].verifiedEmail).toBe('alice@student.augusta.edu');
+    expect(rosterData.invites.find((i) => i.id === aliceInvite.id)?.status).toBe('accepted');
+
+    // Revoking Bob's pending invite blocks redemption
+    const revokeRes = await handleLearnerApiRequest(
+      new Request(
+        `https://api.example.com/api/educator/courses/${course.id}/invites/${bobInvite.id}`,
+        {
+          method: 'DELETE',
+          headers: { Origin: 'https://educators.mlsascp.prof', Authorization: 'Bearer tok_prof' },
+        },
+      ),
+      env,
+      customFetch,
+    );
+    expect(revokeRes.status).toBe(200);
+    const bobJoinRevoked = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/enrollments/join', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          Authorization: 'Bearer tok_bob',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ inviteCode: bobInvite.inviteCode }),
+      }),
+      env,
+      customFetch,
+    );
+    expect(bobJoinRevoked.status).toBe(404);
+
+    // FERPA: Alice deleting her account clears accepted_by_github_id without FK failure
+    const aliceDelete = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/me', {
+        method: 'DELETE',
+        headers: { Origin: 'https://learners.mlsascp.prof', Authorization: 'Bearer tok_alice' },
+      }),
+      env,
+      customFetch,
+    );
+    expect(aliceDelete.status).toBe(200);
+
+    // Educator deleting course removes course_invites without FK failure
+    const courseDelete = await handleLearnerApiRequest(
+      new Request(`https://api.example.com/api/educator/courses/${course.id}`, {
+        method: 'DELETE',
+        headers: { Origin: 'https://educators.mlsascp.prof', Authorization: 'Bearer tok_prof' },
+      }),
+      env,
+      customFetch,
+    );
+    expect(courseDelete.status).toBe(200);
   });
 });

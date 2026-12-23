@@ -60,6 +60,7 @@ export function exportD2LGradebookCsv(
     'Username',
     'Last Name',
     'First Name',
+    'Email',
     ...assignments.map((a) => `${a.title} Points Grade <Numeric MaxPoints:100>`),
     'End-of-Line Indicator',
   ];
@@ -78,6 +79,7 @@ export function exportD2LGradebookCsv(
       learner.githubLogin,
       lastName,
       firstName,
+      learner.verifiedEmail || '',
       ...cols,
       '#',
     ]
@@ -101,11 +103,13 @@ export function exportCanvasGradebookCsv(
     'SIS User ID',
     'SIS Login ID',
     'Section',
+    'Email',
     ...assignments.map((a) => `${a.title} (${a.id})`),
   ];
 
   const pointsPossibleRow = [
     'Points Possible',
+    '',
     '',
     '',
     '',
@@ -125,8 +129,9 @@ export function exportCanvasGradebookCsv(
       learner.courseDisplayName || learner.githubLogin,
       learner.studentIdentifier || '',
       learner.githubLogin,
-      learner.githubLogin,
+      learner.verifiedEmail || learner.githubLogin,
       '',
+      learner.verifiedEmail || '',
       ...cols,
     ]
       .map(escapeCsvCell)

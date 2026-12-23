@@ -1,5 +1,11 @@
+import { emailsShareEducatorDomain, normalizeEmailAddress } from './allowedEducatorDomains';
 import { evictUserFromAuthCache } from './auth';
-import type { D1PreparedStatementLike, LearnerApiEnv, VerifiedGitHubUser } from './types';
+import type {
+  D1DatabaseLike,
+  D1PreparedStatementLike,
+  LearnerApiEnv,
+  VerifiedGitHubUser,
+} from './types';
 import {
   D1_IN_CHUNK_SIZE,
   DUE_DATE_GRACE_MS,
@@ -17,6 +23,72 @@ const MAX_DISPLAY_NAME_LEN = 120;
 const MAX_STUDENT_ID_LEN = 64;
 const MAX_SHARE_ATTEMPTS = 50;
 const MAX_SHARE_COURSES = 20;
+
+interface InviteCourseRow {
+  id: string;
+  title: string;
+  term: string | null;
+  educator_login: string;
+  educator_email: string | null;
+  archived: number;
+}
+
+interface LinkedInviteRow {
+  id: string;
+  course_id: string;
+  student_email: string;
+  status: string;
+  accepted_by_github_id: number | null;
+  title: string;
+  term: string | null;
+  educator_login: string;
+  educator_email: string | null;
+  archived: number;
+}
+
+type InviteTarget =
+  | { kind: 'open'; course: InviteCourseRow }
+  | { kind: 'linked'; invite: LinkedInviteRow; course: InviteCourseRow };
+
+async function resolveInviteTarget(db: D1DatabaseLike, code: string): Promise<InviteTarget | null> {
+  const [openCourse, linkedInvite] = await Promise.all([
+    db
+      .prepare(
+        `SELECT id, title, term, educator_login, educator_email, archived FROM courses WHERE invite_code = ?`,
+      )
+      .bind(code)
+      .first<InviteCourseRow>(),
+    db
+      .prepare(
+        `SELECT ci.id, ci.course_id, ci.student_email, ci.status, ci.accepted_by_github_id,
+                c.title, c.term, c.educator_login, c.educator_email, c.archived
+         FROM course_invites ci
+         JOIN courses c ON c.id = ci.course_id
+         WHERE ci.invite_code = ?`,
+      )
+      .bind(code)
+      .first<LinkedInviteRow>(),
+  ]);
+
+  if (linkedInvite) {
+    return {
+      kind: 'linked',
+      invite: linkedInvite,
+      course: {
+        id: linkedInvite.course_id,
+        title: linkedInvite.title,
+        term: linkedInvite.term,
+        educator_login: linkedInvite.educator_login,
+        educator_email: linkedInvite.educator_email,
+        archived: linkedInvite.archived,
+      },
+    };
+  }
+  if (openCourse) {
+    return { kind: 'open', course: openCourse };
+  }
+  return null;
+}
 
 function sanitizeDailyGoal(raw: unknown): { ok: true; value: string } | { ok: false } {
   if (raw === null) return { ok: true, value: JSON.stringify({ questionsPerDay: 20 }) };
@@ -67,6 +139,7 @@ export async function handleEnrollmentsAndProfileRoute(
         isInstitutionalLearner: user.isInstitutionalLearner,
         isVerifiedEducator: user.isVerifiedEducator,
         educatorEmail: user.educatorEmail,
+        verifiedEmails: user.verifiedEmails,
       },
       200,
       corsHeaders,
@@ -84,6 +157,10 @@ export async function handleEnrollmentsAndProfileRoute(
       env.DB.prepare(
         `UPDATE learner_attempts SET assignment_id = NULL
          WHERE assignment_id IN (SELECT id FROM assignments WHERE course_id IN (${ownedSubquery}))`,
+      ).bind(user.githubId),
+      env.DB.prepare(`DELETE FROM course_invites WHERE course_id IN (${ownedSubquery})`).bind(user.githubId),
+      env.DB.prepare(
+        `UPDATE course_invites SET accepted_by_github_id = NULL WHERE accepted_by_github_id = ?`,
       ).bind(user.githubId),
       env.DB.prepare(`DELETE FROM assignments WHERE course_id IN (${ownedSubquery})`).bind(user.githubId),
       env.DB.prepare(`DELETE FROM enrollments WHERE course_id IN (${ownedSubquery})`).bind(user.githubId),
@@ -186,10 +263,12 @@ export async function handleEnrollmentsAndProfileRoute(
       !user.isInstitutionalLearner &&
       !user.isVerifiedEducator
     ) {
+      evictUserFromAuthCache(user.githubId);
       return json(
         {
           error: 'institutional_email_required',
-          message: 'Course enrollment requires a verified institutional email on your GitHub account.',
+          message:
+            'Course enrollment requires a verified institutional email on your GitHub account. Add and verify your email at https://github.com/settings/emails, then try again.',
         },
         403,
         corsHeaders,
@@ -197,21 +276,69 @@ export async function handleEnrollmentsAndProfileRoute(
     }
     const code = (url.searchParams.get('code') ?? '').trim().toUpperCase().slice(0, 32);
     if (!code) return json({ error: 'missing_invite_code' }, 400, corsHeaders);
-    const course = await env.DB.prepare(
-      `SELECT id, title, term, educator_login, educator_email, archived FROM courses WHERE invite_code = ?`,
-    )
-      .bind(code)
-      .first<{
-        id: string;
-        title: string;
-        term: string | null;
-        educator_login: string;
-        educator_email: string | null;
-        archived: number;
-      }>();
-    if (!course || course.archived === 1) {
+    const target = await resolveInviteTarget(env.DB, code);
+    if (
+      !target ||
+      target.course.archived === 1 ||
+      (target.kind === 'linked' && target.invite.status === 'revoked')
+    ) {
       return json({ error: 'course_not_found' }, 404, corsHeaders);
     }
+    const course = target.course;
+    const educatorDomain = extractEmailDomain(course.educator_email);
+
+    if (target.kind === 'linked') {
+      if (
+        target.invite.status === 'accepted' &&
+        target.invite.accepted_by_github_id !== user.githubId
+      ) {
+        return json({ error: 'invite_already_used' }, 409, corsHeaders);
+      }
+      if (!user.verifiedEmails.includes(target.invite.student_email)) {
+        evictUserFromAuthCache(user.githubId);
+        return json(
+          {
+            error: 'invite_email_mismatch',
+            requiredDomain: educatorDomain,
+            message: `This invite code is linked to a specific ${educatorDomain ? `@${educatorDomain} ` : ''}email address not verified on your GitHub account. Add and verify it at https://github.com/settings/emails, then try again.`,
+          },
+          403,
+          corsHeaders,
+        );
+      }
+      return json(
+        {
+          course: {
+            id: course.id,
+            title: course.title,
+            term: course.term,
+            educatorLogin: course.educator_login,
+            educatorDomain,
+            isEmailLinked: true,
+            matchingEmails: [target.invite.student_email],
+          },
+        },
+        200,
+        corsHeaders,
+      );
+    }
+
+    const matchingEmails = course.educator_email
+      ? user.verifiedEmails.filter((e) => emailsShareEducatorDomain(e, course.educator_email!))
+      : user.verifiedEmails;
+    if (course.educator_email && matchingEmails.length === 0) {
+      evictUserFromAuthCache(user.githubId);
+      return json(
+        {
+          error: 'domain_email_mismatch',
+          requiredDomain: educatorDomain,
+          message: `Joining this course requires a verified @${educatorDomain} email on your GitHub account. Add and verify it at https://github.com/settings/emails, then try again.`,
+        },
+        403,
+        corsHeaders,
+      );
+    }
+
     return json(
       {
         course: {
@@ -219,7 +346,9 @@ export async function handleEnrollmentsAndProfileRoute(
           title: course.title,
           term: course.term,
           educatorLogin: course.educator_login,
-          educatorDomain: extractEmailDomain(course.educator_email),
+          educatorDomain,
+          isEmailLinked: false,
+          matchingEmails,
         },
       },
       200,
@@ -237,10 +366,12 @@ export async function handleEnrollmentsAndProfileRoute(
       !user.isInstitutionalLearner &&
       !user.isVerifiedEducator
     ) {
+      evictUserFromAuthCache(user.githubId);
       return json(
         {
           error: 'institutional_email_required',
-          message: 'Course enrollment requires a verified institutional email on your GitHub account.',
+          message:
+            'Course enrollment requires a verified institutional email on your GitHub account. Add and verify your email at https://github.com/settings/emails, then try again.',
         },
         403,
         corsHeaders,
@@ -250,37 +381,94 @@ export async function handleEnrollmentsAndProfileRoute(
       inviteCode?: string;
       courseDisplayName?: string;
       studentIdentifier?: string;
+      verifiedEmail?: string;
     } | null>(request, corsHeaders, 65_536);
     if (!parsed.ok) return parsed.response;
     const body = parsed.data;
     const code = (body?.inviteCode ?? '').trim().toUpperCase().slice(0, 32);
     if (!code) return json({ error: 'missing_invite_code' }, 400, corsHeaders);
 
-    const course = await env.DB.prepare(
-      `SELECT id, title, term, educator_login, educator_email, archived FROM courses WHERE invite_code = ?`,
-    )
-      .bind(code)
-      .first<{
-        id: string;
-        title: string;
-        term: string | null;
-        educator_login: string;
-        educator_email: string | null;
-        archived: number;
-      }>();
-    if (!course || course.archived === 1) {
+    const target = await resolveInviteTarget(env.DB, code);
+    if (
+      !target ||
+      target.course.archived === 1 ||
+      (target.kind === 'linked' && target.invite.status === 'revoked')
+    ) {
       return json({ error: 'course_not_found' }, 404, corsHeaders);
     }
-
+    const course = target.course;
+    const educatorDomain = extractEmailDomain(course.educator_email);
     const now = new Date().toISOString();
+    let associatedEmail: string | null = null;
+
+    if (target.kind === 'linked') {
+      if (
+        target.invite.status === 'accepted' &&
+        target.invite.accepted_by_github_id !== user.githubId
+      ) {
+        return json({ error: 'invite_already_used' }, 409, corsHeaders);
+      }
+      if (!user.verifiedEmails.includes(target.invite.student_email)) {
+        evictUserFromAuthCache(user.githubId);
+        return json(
+          {
+            error: 'invite_email_mismatch',
+            requiredDomain: educatorDomain,
+            message: `This invite code is linked to a specific ${educatorDomain ? `@${educatorDomain} ` : ''}email address not verified on your GitHub account. Add and verify it at https://github.com/settings/emails, then try again.`,
+          },
+          403,
+          corsHeaders,
+        );
+      }
+      if (target.invite.status === 'pending') {
+        const claimRes = await env.DB.prepare(
+          `UPDATE course_invites
+           SET status = 'accepted', accepted_by_github_id = ?, accepted_at = ?
+           WHERE id = ? AND status = 'pending'`,
+        )
+          .bind(user.githubId, now, target.invite.id)
+          .run();
+        if ((claimRes.meta?.changes ?? 0) !== 1) {
+          return json({ error: 'invite_already_used' }, 409, corsHeaders);
+        }
+      }
+      associatedEmail = target.invite.student_email;
+    } else {
+      const matchingEmails = course.educator_email
+        ? user.verifiedEmails.filter((e) => emailsShareEducatorDomain(e, course.educator_email!))
+        : user.verifiedEmails;
+      if (course.educator_email && matchingEmails.length === 0) {
+        evictUserFromAuthCache(user.githubId);
+        return json(
+          {
+            error: 'domain_email_mismatch',
+            requiredDomain: educatorDomain,
+            message: `Joining this course requires a verified @${educatorDomain} email on your GitHub account. Add and verify it at https://github.com/settings/emails, then try again.`,
+          },
+          403,
+          corsHeaders,
+        );
+      }
+      if (body?.verifiedEmail !== undefined && body.verifiedEmail !== null && String(body.verifiedEmail).trim() !== '') {
+        const requested = normalizeEmailAddress(body.verifiedEmail);
+        if (!requested || !matchingEmails.includes(requested)) {
+          return json({ error: 'invalid_verified_email' }, 400, corsHeaders);
+        }
+        associatedEmail = requested;
+      } else {
+        associatedEmail = matchingEmails[0] ?? null;
+      }
+    }
+
     const id = randomId('enr');
     await env.DB.prepare(
-      `INSERT INTO enrollments (id, course_id, learner_github_id, course_display_name, student_identifier, status, joined_at)
-       VALUES (?, ?, ?, ?, ?, 'active', ?)
+      `INSERT INTO enrollments (id, course_id, learner_github_id, course_display_name, student_identifier, verified_email, status, joined_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'active', ?)
        ON CONFLICT(course_id, learner_github_id) DO UPDATE SET
          status = 'active',
          course_display_name = COALESCE(excluded.course_display_name, enrollments.course_display_name),
-         student_identifier = COALESCE(excluded.student_identifier, enrollments.student_identifier)`,
+         student_identifier = COALESCE(excluded.student_identifier, enrollments.student_identifier),
+         verified_email = COALESCE(excluded.verified_email, enrollments.verified_email)`,
     )
       .bind(
         id,
@@ -288,6 +476,7 @@ export async function handleEnrollmentsAndProfileRoute(
         user.githubId,
         trimBounded(body?.courseDisplayName, MAX_DISPLAY_NAME_LEN),
         trimBounded(body?.studentIdentifier, MAX_STUDENT_ID_LEN),
+        associatedEmail,
         now,
       )
       .run();
@@ -295,12 +484,13 @@ export async function handleEnrollmentsAndProfileRoute(
     return json(
       {
         ok: true,
+        verifiedEmail: associatedEmail,
         course: {
           id: course.id,
           title: course.title,
           term: course.term,
           educatorLogin: course.educator_login,
-          educatorDomain: extractEmailDomain(course.educator_email),
+          educatorDomain,
         },
       },
       200,
@@ -313,8 +503,8 @@ export async function handleEnrollmentsAndProfileRoute(
     const [{ results: enrollments }, { results: attemptStateRows }] = await Promise.all([
       env.DB.prepare(
         `SELECT e.id AS enrollment_id, e.course_id, e.course_display_name, e.student_identifier,
-                e.status, e.joined_at, c.title AS course_title, c.term, c.educator_login,
-                c.educator_email, c.invite_code
+                e.verified_email, e.status, e.joined_at, c.title AS course_title, c.term,
+                c.educator_login, c.educator_email, c.invite_code
          FROM enrollments e
          JOIN courses c ON c.id = e.course_id
          WHERE e.learner_github_id = ? AND e.status = 'active' AND c.archived = 0
@@ -398,6 +588,7 @@ export async function handleEnrollmentsAndProfileRoute(
         educatorDomain: extractEmailDomain(enr.educator_email),
         courseDisplayName: enr.course_display_name,
         studentIdentifier: enr.student_identifier,
+        verifiedEmail: enr.verified_email ?? null,
         joinedAt: enr.joined_at,
         assignments: assignments.map((a) => ({
           id: a.id,

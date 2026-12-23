@@ -1,7 +1,7 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { MyEducatorsView } from '@/learner/MyEducatorsView';
-import type { LearnerEnrollment, RemoteAssignment } from '@/lib/learnerApi';
+import { LearnerApiError, type LearnerEnrollment, type RemoteAssignment } from '@/lib/learnerApi';
 
 const sampleAssignment: RemoteAssignment = {
   id: 'asg_1',
@@ -51,5 +51,83 @@ describe('MyEducatorsView', () => {
     expect(screen.getByText(/Attempts: 0 \/ 2/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Start Assignment/i }));
     expect(onStartAssignment).toHaveBeenCalledWith(sampleEnrollment, sampleAssignment);
+  });
+
+  it('lets learners select among multiple matching verified emails and shows GitHub settings link on mismatch', async () => {
+    const onJoinCourse = vi.fn(async () => {});
+    const onPreviewCourse = vi.fn(async () => ({
+      id: 'course_2',
+      title: 'Chemistry 301',
+      term: 'Spring 2027',
+      educatorLogin: 'prof_chem',
+      educatorDomain: 'augusta.edu',
+      isEmailLinked: false,
+      matchingEmails: ['a@augusta.edu', 'b@student.augusta.edu'],
+    }));
+
+    const { rerender } = render(
+      <MyEducatorsView
+        isSignedIn
+        enrollments={[{ ...sampleEnrollment, verifiedEmail: 'jane@student.augusta.edu' }]}
+        attempts={[]}
+        onGitHubLogin={vi.fn()}
+        onPreviewCourse={onPreviewCourse}
+        onJoinCourse={onJoinCourse}
+        onUpdateIdentity={vi.fn(async () => {})}
+        onUnlinkCourse={vi.fn(async () => {})}
+        onUnshareAttempt={vi.fn(async () => {})}
+      />,
+    );
+
+    expect(screen.getByText('jane@student.augusta.edu')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByPlaceholderText(/Invite code/i), {
+      target: { value: 'CHM-1234' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^Verify$/i }));
+
+    const select = await screen.findByRole('combobox');
+    fireEvent.change(select, { target: { value: 'b@student.augusta.edu' } });
+    fireEvent.click(screen.getByRole('button', { name: /Join Course/i }));
+
+    await waitFor(() => {
+      expect(onJoinCourse).toHaveBeenCalledWith(
+        expect.objectContaining({
+          inviteCode: 'CHM-1234',
+          verifiedEmail: 'b@student.augusta.edu',
+        }),
+      );
+    });
+
+    const onPreviewMismatch = vi.fn(async () => {
+      throw new LearnerApiError(
+        'Joining this course requires a verified @augusta.edu email.',
+        403,
+        'domain_email_mismatch',
+      );
+    });
+    rerender(
+      <MyEducatorsView
+        isSignedIn
+        enrollments={[]}
+        attempts={[]}
+        onGitHubLogin={vi.fn()}
+        onPreviewCourse={onPreviewMismatch}
+        onJoinCourse={onJoinCourse}
+        onUpdateIdentity={vi.fn(async () => {})}
+        onUnlinkCourse={vi.fn(async () => {})}
+        onUnshareAttempt={vi.fn(async () => {})}
+      />,
+    );
+
+    fireEvent.change(screen.getByPlaceholderText(/Invite code/i), {
+      target: { value: 'CHM-9999' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^Verify$/i }));
+
+    const settingsLink = await screen.findByRole('link', {
+      name: /GitHub Settings/i,
+    });
+    expect(settingsLink).toHaveAttribute('href', 'https://github.com/settings/emails');
   });
 });

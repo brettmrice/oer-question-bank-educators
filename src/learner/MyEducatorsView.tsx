@@ -3,7 +3,13 @@ import { ClipboardCheck, GraduationCap, Link2, Play, RotateCcw, Trash2, X } from
 import { Badge, Button, Card, Input } from '@/components/ui/primitives';
 import { formatQuizQuestionCount, type QuizStructure } from '@/lib/quizStructure';
 import type { LearnerAttemptRecord } from '@/lib/db';
-import type { LearnerEnrollment, RemoteAssignment } from '@/lib/learnerApi';
+import { LearnerApiError, type LearnerEnrollment, type RemoteAssignment } from '@/lib/learnerApi';
+
+const EMAIL_VERIFICATION_ERROR_CODES = new Set([
+  'institutional_email_required',
+  'domain_email_mismatch',
+  'invite_email_mismatch',
+]);
 
 export interface MyEducatorsViewProps {
   isSignedIn: boolean;
@@ -17,11 +23,14 @@ export interface MyEducatorsViewProps {
     term: string | null;
     educatorLogin: string;
     educatorDomain: string | null;
+    isEmailLinked?: boolean;
+    matchingEmails?: string[];
   }>;
   onJoinCourse: (input: {
     inviteCode: string;
     courseDisplayName?: string;
     studentIdentifier?: string;
+    verifiedEmail?: string;
   }) => Promise<void>;
   onUpdateIdentity: (
     enrollmentId: string,
@@ -62,8 +71,12 @@ export function MyEducatorsView({
     term: string | null;
     educatorLogin: string;
     educatorDomain: string | null;
+    isEmailLinked?: boolean;
+    matchingEmails?: string[];
   } | null>(null);
+  const [selectedVerifiedEmail, setSelectedVerifiedEmail] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [errorCode, setErrorCode] = useState<string | null>(null);
   const [revokeOnUnlink, setRevokeOnUnlink] = useState(false);
   const [confirmUnlinkId, setConfirmUnlinkId] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
@@ -84,6 +97,7 @@ export function MyEducatorsView({
   const handleJoin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setErrorCode(null);
     setSuccess(null);
     if (!inviteCode.trim()) return;
     setBusy(true);
@@ -92,13 +106,16 @@ export function MyEducatorsView({
         inviteCode: inviteCode.trim().toUpperCase(),
         courseDisplayName: displayName.trim() || undefined,
         studentIdentifier: studentId.trim() || undefined,
+        verifiedEmail: selectedVerifiedEmail.trim() || undefined,
       });
       setSuccess('Linked to course successfully.');
       setInviteCode('');
       setDisplayName('');
       setStudentId('');
+      setSelectedVerifiedEmail('');
       setCoursePreview(null);
     } catch (err) {
+      setErrorCode(err instanceof LearnerApiError ? err.code : null);
       setError(err instanceof Error ? err.message : 'Unable to join course.');
     } finally {
       setBusy(false);
@@ -129,7 +146,10 @@ export function MyEducatorsView({
                 value={inviteCode}
                 onChange={(e) => {
                   setInviteCode(e.target.value);
-                  if (coursePreview) setCoursePreview(null);
+                  if (coursePreview) {
+                    setCoursePreview(null);
+                    setSelectedVerifiedEmail('');
+                  }
                 }}
                 placeholder="Invite code (e.g., HEM-401-X9K2)"
                 required
@@ -142,12 +162,16 @@ export function MyEducatorsView({
                   disabled={previewBusy || !inviteCode.trim()}
                   onClick={async () => {
                     setError(null);
+                    setErrorCode(null);
                     setPreviewBusy(true);
                     try {
                       const info = await onPreviewCourse(inviteCode.trim().toUpperCase());
                       setCoursePreview(info);
+                      setSelectedVerifiedEmail(info.matchingEmails?.[0] ?? '');
                     } catch (err) {
                       setCoursePreview(null);
+                      setSelectedVerifiedEmail('');
+                      setErrorCode(err instanceof LearnerApiError ? err.code : null);
                       setError(err instanceof Error ? err.message : 'Unable to verify invite code.');
                     } finally {
                       setPreviewBusy(false);
@@ -170,21 +194,63 @@ export function MyEducatorsView({
             />
           </div>
           {coursePreview && (
-            <div className="rounded-lg border border-emerald-300/80 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-950 dark:border-emerald-800/80 dark:bg-emerald-950/40 dark:text-emerald-200">
-              <div className="font-semibold">
-                {coursePreview.title}
-                {coursePreview.term ? ` (${coursePreview.term})` : ''}
+            <div className="space-y-2 rounded-lg border border-emerald-300/80 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-950 dark:border-emerald-800/80 dark:bg-emerald-950/40 dark:text-emerald-200">
+              <div>
+                <div className="font-semibold">
+                  {coursePreview.title}
+                  {coursePreview.term ? ` (${coursePreview.term})` : ''}
+                </div>
+                <div className="text-[11px] opacity-90">
+                  Instructor: @{coursePreview.educatorLogin}
+                  {coursePreview.educatorDomain ? ` • Verified domain: ${coursePreview.educatorDomain}` : ''}
+                </div>
               </div>
-              <div className="text-[11px] opacity-90">
-                Instructor: @{coursePreview.educatorLogin}
-                {coursePreview.educatorDomain ? ` • Verified domain: ${coursePreview.educatorDomain}` : ''}
-              </div>
+              {coursePreview.matchingEmails && coursePreview.matchingEmails.length === 1 && (
+                <div className="text-[11px]">
+                  Verified email to associate: <strong className="font-mono">{coursePreview.matchingEmails[0]}</strong>
+                  {coursePreview.isEmailLinked ? ' (linked invite)' : ''}
+                </div>
+              )}
+              {coursePreview.matchingEmails &&
+                coursePreview.matchingEmails.length >= 2 &&
+                !coursePreview.isEmailLinked && (
+                  <label className="block space-y-1 text-[11px]">
+                    <span className="font-medium">Choose verified email to associate:</span>
+                    <select
+                      value={selectedVerifiedEmail || coursePreview.matchingEmails[0]}
+                      onChange={(e) => setSelectedVerifiedEmail(e.target.value)}
+                      className="block w-full max-w-sm rounded-md border border-emerald-400/70 bg-white px-2 py-1 text-xs text-slate-900 dark:border-emerald-700 dark:bg-slate-900 dark:text-slate-100"
+                    >
+                      {coursePreview.matchingEmails.map((em) => (
+                        <option key={em} value={em}>
+                          {em}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
             </div>
           )}
           <p className="text-[11px] text-[var(--text-secondary)]">
             Privacy note: Enter only the course alias or student identifier requested by your instructor. Never enter sensitive government IDs (e.g., SSNs).
           </p>
-          {error && <p className="text-xs text-rose-600 dark:text-rose-400">{error}</p>}
+          {error && (
+            <div className="space-y-1 text-xs text-rose-600 dark:text-rose-400">
+              <p>{error}</p>
+              {errorCode && EMAIL_VERIFICATION_ERROR_CODES.has(errorCode) && (
+                <p>
+                  <a
+                    href="https://github.com/settings/emails"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="underline font-medium hover:opacity-80"
+                  >
+                    Add and verify your institutional email in GitHub Settings →
+                  </a>
+                </p>
+              )}
+            </div>
+          )}
           {success && <p className="text-xs text-emerald-600 dark:text-emerald-400">{success}</p>}
           <Button type="submit" disabled={busy || !inviteCode.trim()}>
             {busy ? 'Linking...' : 'Join Course'}
@@ -214,6 +280,11 @@ export function MyEducatorsView({
                     {enr.educatorDomain ? ` (${enr.educatorDomain})` : ''} • Your roster label:{' '}
                     <strong>{enr.courseDisplayName || 'GitHub handle'}</strong>
                     {enr.studentIdentifier ? ` (${enr.studentIdentifier})` : ''}
+                    {enr.verifiedEmail ? (
+                      <>
+                        {' '}• Verified email: <strong className="font-mono">{enr.verifiedEmail}</strong>
+                      </>
+                    ) : null}
                   </p>
                 </div>
                 <div className="flex items-center gap-2">

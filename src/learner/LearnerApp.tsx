@@ -250,8 +250,11 @@ export function LearnerApp(): React.ReactElement {
   });
 
   const canAccessEducators = useMemo(
-    () => isInstitutionalLearnerSession(githubSession) || remoteInstitutionalAllowed,
-    [githubSession, remoteInstitutionalAllowed],
+    () =>
+      isInstitutionalLearnerSession(githubSession) ||
+      remoteInstitutionalAllowed ||
+      Boolean(initialInviteCode),
+    [githubSession, remoteInstitutionalAllowed, initialInviteCode],
   );
 
   useEffect(() => {
@@ -278,7 +281,9 @@ export function LearnerApp(): React.ReactElement {
           fetchEnrollments(session.accessToken),
           syncAttemptsFromRemote(session.accessToken),
         ]);
-        setRemoteInstitutionalAllowed(Boolean(profile.isInstitutionalLearner));
+        setRemoteInstitutionalAllowed(
+          Boolean(profile.isInstitutionalLearner || profile.isVerifiedEducator),
+        );
         setContributeBenchmarks(profile.contributeBenchmarks);
         setDailyGoalQuestions(profile.dailyGoal?.questionsPerDay ?? 20);
         setEnrollments(enrRes.enrollments);
