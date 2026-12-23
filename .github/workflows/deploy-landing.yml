@@ -1,0 +1,123 @@
+name: Deploy Landing Page to GitHub Pages
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "landing/**"
+      - ".github/workflows/deploy-landing.yml"
+      - "public/favicon.svg"
+      - "public/favicon-400x400.png"
+      - "public/_headers"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "landing/**"
+      - ".github/workflows/deploy-landing.yml"
+      - "public/favicon.svg"
+      - "public/favicon-400x400.png"
+      - "public/_headers"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "pages-landing"
+  cancel-in-progress: true
+
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Stage static landing bundle
+        env:
+          LANDING_CNAME: ${{ vars.LANDING_CNAME || 'mlsascp.prof' }}
+        run: |
+          if ! [[ "$LANDING_CNAME" =~ ^[A-Za-z0-9.-]+$ ]]; then
+            echo "::error::Invalid LANDING_CNAME value: $LANDING_CNAME"
+            exit 1
+          fi
+          rm -rf dist-landing
+          mkdir -p dist-landing
+          cp -r landing/. dist-landing/
+          cp public/favicon.svg dist-landing/favicon.svg
+          cp public/favicon-400x400.png dist-landing/favicon-400x400.png
+          cp public/_headers dist-landing/_headers
+          LASTMOD="$(date -u +%Y-%m-%d)"
+          sed -i "s|<loc>https://mlsascp.prof/</loc>|<loc>https://mlsascp.prof/</loc>\n    <lastmod>${LASTMOD}</lastmod>|" dist-landing/sitemap.xml
+          printf '%s\n' "$LANDING_CNAME" > dist-landing/CNAME
+          touch dist-landing/.nojekyll
+
+      - name: Verify staged landing bundle
+        run: |
+          for file in index.html styles.css theme.js robots.txt sitemap.xml llms.txt favicon.svg favicon-400x400.png _headers CNAME .nojekyll; do
+            if [ ! -e "dist-landing/$file" ]; then
+              echo "::error::Missing required landing asset: dist-landing/$file"
+              exit 1
+            fi
+          done
+          if ! grep -q 'https://learners.mlsascp.prof' dist-landing/index.html; then
+            echo "::error::dist-landing/index.html is missing link to https://learners.mlsascp.prof"
+            exit 1
+          fi
+          if ! grep -q 'https://educators.mlsascp.prof' dist-landing/index.html; then
+            echo "::error::dist-landing/index.html is missing link to https://educators.mlsascp.prof"
+            exit 1
+          fi
+
+      - name: Upload landing dist artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: landing-dist
+          path: dist-landing
+          retention-days: 1
+
+  deploy:
+    if: github.event_name != 'pull_request'
+    needs: build-and-verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Download landing dist artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: landing-dist
+          path: dist-landing
+
+      - name: Publish dist-landing/ to landing deploy repo
+        env:
+          LANDING_DEPLOY_REPO: ${{ vars.LANDING_DEPLOY_REPO || '' }}
+          LANDING_DEPLOY_TOKEN: ${{ secrets.LANDING_DEPLOY_TOKEN || '' }}
+          CURRENT_REPO: ${{ github.repository }}
+        run: |
+          if [ -z "$LANDING_DEPLOY_REPO" ] || [ -z "$LANDING_DEPLOY_TOKEN" ]; then
+            echo "::notice::Skipping publish: set LANDING_DEPLOY_REPO variable and LANDING_DEPLOY_TOKEN secret to enable automatic deployment to mlsascp.prof."
+            exit 0
+          fi
+          if ! [[ "$LANDING_DEPLOY_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+            echo "::error::Invalid LANDING_DEPLOY_REPO format: $LANDING_DEPLOY_REPO"
+            exit 1
+          fi
+          if [ "$LANDING_DEPLOY_REPO" = "$CURRENT_REPO" ]; then
+            echo "::error::Refusing to force-push landing dist/ onto the source repository ($CURRENT_REPO)."
+            exit 1
+          fi
+          cd dist-landing
+          git init
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b gh-pages
+          git add -A
+          git commit -m "Deploy mlsascp.prof landing page from ${{ github.sha }}"
+          AUTH_B64="$(printf 'x-access-token:%s' "$LANDING_DEPLOY_TOKEN" | base64 | tr -d '\n')"
+          echo "::add-mask::${AUTH_B64}"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH_B64}" push --force "https://github.com/${LANDING_DEPLOY_REPO}.git" gh-pages

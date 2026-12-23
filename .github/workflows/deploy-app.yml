@@ -10,7 +10,9 @@ on:
       - ".github/workflows/publish-data.yml"
       - ".github/workflows/validate-prebuilt.yml"
       - ".github/workflows/deploy-learners.yml"
+      - ".github/workflows/deploy-landing.yml"
       - ".github/workflows/test-pipeline.yml"
+      - "landing/**"
       - "docs/**"
       - "README.md"
   pull_request:
@@ -22,7 +24,9 @@ on:
       - ".github/workflows/publish-data.yml"
       - ".github/workflows/validate-prebuilt.yml"
       - ".github/workflows/deploy-learners.yml"
+      - ".github/workflows/deploy-landing.yml"
       - ".github/workflows/test-pipeline.yml"
+      - "landing/**"
       - "docs/**"
       - "README.md"
   workflow_dispatch:

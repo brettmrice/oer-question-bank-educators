@@ -78,6 +78,7 @@ flowchart LR
 | `workers/github-oauth-relay/` | Optional stateless Cloudflare Worker (`$0/month` free tier) for exchanging GitHub OAuth authorization codes (Educator & Learner apps) |
 | `workers/learner-api/` | Optional Cloudflare Worker + D1 (SQLite) backend for cross-device learner sync, courses, assignments, roster/gradebooks, and anonymous benchmarks |
 | `.github/workflows/` | GitHub Actions for Educator & Learner SPA deployments, manual data shard publishing, and pre-built quiz Issue validation |
+| `landing/` | Standalone zero-dependency static portal landing page for `mlsascp.prof` routing visitors to the Learner and Educator apps |
 | `public/` | Static favicon assets |
 
 ## Local Development
@@ -213,7 +214,8 @@ Static hosts that honor `_headers` receive these headers from [public/_headers](
 | Workflow | Trigger | Behavior |
 | --- | --- | --- |
 | [`.github/workflows/deploy-app.yml`](../.github/workflows/deploy-app.yml) | Push to `main`, `pull_request` (build/test only), or manual `workflow_dispatch` | Installs Node 22 deps (`npm ci`), runs `npm run test`, builds Educator `dist/` with repository `VITE_*` variables, and deploys to GitHub Pages |
-| [`.github/workflows/deploy-learners.yml`](../.github/workflows/deploy-learners.yml) | Push to `main` (ignoring Educator-only workflows & docs) or manual `workflow_dispatch` | Installs Node 22 deps (`npm ci`), runs `npm run test`, builds Learner `dist/` (`--mode learner`), and deploys to the Learner Pages target |
+| [`.github/workflows/deploy-learners.yml`](../.github/workflows/deploy-learners.yml) | Push to `main` (ignoring Educator-only workflows, `landing/`, & docs) or manual `workflow_dispatch` | Installs Node 22 deps (`npm ci`), runs `npm run test`, builds Learner `dist/` (`--mode learner`), and deploys to the Learner Pages target |
+| [`.github/workflows/deploy-landing.yml`](../.github/workflows/deploy-landing.yml) | Push or `pull_request` to `main` touching `landing/**`, shared `public/` favicon/`_headers`, or the workflow; or manual `workflow_dispatch` | Stages `dist-landing/` with `landing/*` plus `favicon.svg`, `favicon-400x400.png`, `_headers`, `CNAME` (`LANDING_CNAME`, default `mlsascp.prof`), and `.nojekyll`, verifies links, and publishes to `LANDING_DEPLOY_REPO` (`gh-pages`) when `LANDING_DEPLOY_REPO` and `LANDING_DEPLOY_TOKEN` are set |
 | [`.github/workflows/publish-data.yml`](../.github/workflows/publish-data.yml) | Manual `workflow_dispatch` (optional `topics` filter and `source_dir` input) | Installs Python 3.12 ETL dependencies with `uv` (`-e "./pipeline[dev]"`), runs `pytest pipeline/tests/test_etl.py`, builds 48-topic / 51-shard Parquet & vector shards if `source_dir` is present, validates via `local.py --skip-etl --check`, writes `.nojekyll` and `CNAME`, and publishes to an orphan `gh-pages` branch when `DATA_REPO_SLUG` is configured |
 | [`.github/workflows/validate-prebuilt.yml`](../.github/workflows/validate-prebuilt.yml) | GitHub Issues labeled `prebuilt-quiz` (`opened`, `edited`, `labeled`) | Fetches compact `question_index.json` (falling back to Parquet shards if unavailable) and runs `pipeline/validate_prebuilt.py` to validate community pre-built quiz submissions |
 

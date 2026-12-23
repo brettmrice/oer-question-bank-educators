@@ -1,0 +1,17 @@
+# Laboratory Science Open Educational Resources
+
+> Free, open-access Medical Laboratory Science (MLS) Open Educational Resource (OER) question bank and study platform dedicated to the public domain under CC0 1.0 Universal, with no paywalls or required accounts.
+
+## Portals
+
+- [Learner App](https://learners.mlsascp.prof): Self-paced practice quizzes, adaptive exam simulations, detailed rationales, topic mastery statistics, private browser-first storage, and optional course invite codes & cloud sync.
+- [Educator App](https://educators.mlsascp.prof): Browse, filter, and semantically search across 12 disciplines, build blueprint-balanced quizzes, remix questions locally, export to D2L Brightspace, QTI, Aiken, Word (`.docx`), and print, and manage linked courses with gradebook CSVs and de-identified peer benchmarks.
+
+## Core Disciplines
+
+Hematology, Clinical Chemistry, Microbiology, Immunohematology, Urinalysis & Body Fluids, Immunology, Laboratory Operations, and additional clinical laboratory science areas across 12 disciplines.
+
+## Source & License
+
+- [GitHub Repository](https://github.com/brettmrice/mls-oer-question-bank)
+- [CC0 1.0 Universal License](https://github.com/brettmrice/mls-oer-question-bank/blob/main/LICENSE)
