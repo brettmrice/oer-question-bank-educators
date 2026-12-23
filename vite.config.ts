@@ -3,6 +3,7 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { loadEnv } from 'vite';
 import { defineConfig } from 'vitest/config';
+import { buildSeoAssets } from './src/lib/seoMetadata.ts';
 
 function extractOrigin(rawUrl: string | undefined): string | null {
   if (!rawUrl || !rawUrl.trim()) return null;
@@ -51,7 +52,7 @@ function buildProductionCsp(isLearner: boolean, env: Record<string, string>): st
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
   const isLearner = mode === 'learner' || env.VITE_APP_MODE === 'learner';
-  const pageTitle = isLearner ? 'OER QB | Learners' : 'OER QB | Educators';
+  const seo = buildSeoAssets(isLearner ? 'learner' : 'educator');
 
   return {
     plugins: [
@@ -62,13 +63,32 @@ export default defineConfig(({ mode }) => {
         transformIndexHtml: {
           order: 'post',
           handler(html, ctx) {
-            let nextHtml = html.replace(/<title>.*?<\/title>/, `<title>${pageTitle}</title>`);
+            let nextHtml = html.replace(/<title>.*?<\/title>/, `<title>${seo.title}</title>`);
+            nextHtml = nextHtml.replace(/<meta\s+name="description"[\s\S]*?\/>/, seo.headMetaHtml);
+            nextHtml = nextHtml.replace('<div id="root"></div>', `<div id="root"></div>\n    ${seo.noscriptHtml}`);
             if (!ctx.server) {
               const cspMeta = `\n    <meta http-equiv="Content-Security-Policy" content="${buildProductionCsp(isLearner, env)}" />`;
               nextHtml = nextHtml.replace('<meta charset="UTF-8" />', `<meta charset="UTF-8" />${cspMeta}`);
             }
             return nextHtml;
           },
+        },
+        generateBundle() {
+          this.emitFile({
+            type: 'asset',
+            fileName: 'robots.txt',
+            source: seo.robotsTxt,
+          });
+          this.emitFile({
+            type: 'asset',
+            fileName: 'sitemap.xml',
+            source: seo.sitemapXml,
+          });
+          this.emitFile({
+            type: 'asset',
+            fileName: 'llms.txt',
+            source: seo.llmsTxt,
+          });
         },
       },
     ],
