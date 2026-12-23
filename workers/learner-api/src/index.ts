@@ -50,6 +50,24 @@ export async function handleLearnerApiRequest(
     );
   }
 
+  // Server-to-server telemetry export (e.g., GitHub Actions) does not send an Origin header.
+  if (request.method === 'GET' && path === '/api/telemetry/export') {
+    if (request.headers.get('Origin') && !corsHeaders) {
+      return new Response(JSON.stringify({ error: 'origin_not_allowed' }), {
+        status: 403,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    const exportRes = await handlePublicTelemetryRoute(
+      request,
+      url,
+      path,
+      env,
+      corsHeaders ?? {},
+    );
+    if (exportRes) return exportRes;
+  }
+
   if (!corsHeaders) {
     return new Response(JSON.stringify({ error: 'origin_not_allowed' }), {
       status: 403,

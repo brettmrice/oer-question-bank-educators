@@ -213,6 +213,37 @@ describe('worker telemetry endpoints', () => {
     expect(text).toContain('"event_name":"exam_submit"');
   });
 
+  it('allows server-to-server /api/telemetry/export without Origin and rejects disallowed Origin', async () => {
+    const { db } = createMockTelemetryDb();
+    const env: LearnerApiEnv = {
+      DB: createMainDbStub(),
+      TELEMETRY_DB: db,
+      TELEMETRY_EXPORT_TOKEN: 'secret-token-123',
+      ALLOWED_ORIGINS: 'https://educators.mlsascp.prof',
+    };
+
+    const noOrigin = await handleLearnerApiRequest(
+      new Request('https://api.example/api/telemetry/export?format=ndjson', {
+        method: 'GET',
+        headers: { Authorization: 'Bearer secret-token-123' },
+      }),
+      env,
+    );
+    expect(noOrigin.status).toBe(200);
+
+    const badOrigin = await handleLearnerApiRequest(
+      new Request('https://api.example/api/telemetry/export?format=ndjson', {
+        method: 'GET',
+        headers: {
+          Origin: 'https://evil.example',
+          Authorization: 'Bearer secret-token-123',
+        },
+      }),
+      env,
+    );
+    expect(badOrigin.status).toBe(403);
+  });
+
   it('invites and revokes dataset repo collaborator access for authenticated users', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
