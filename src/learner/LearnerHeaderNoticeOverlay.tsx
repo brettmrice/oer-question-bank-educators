@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertCircle, CheckCircle2, HardDrive, Info, X } from 'lucide-react';
-import { Button } from '@/components/ui/primitives';
+import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 export type LearnerNoticeTone = 'success' | 'error' | 'info';
@@ -14,10 +13,6 @@ export interface LearnerNotice {
 export interface LearnerHeaderNoticeOverlayProps {
   notice: LearnerNotice | null;
   onDismissNotice: (id: number) => void;
-  guestImportCount: number;
-  showGuestImport: boolean;
-  onDismissGuestImport: () => void;
-  onImportGuestAttempts: () => Promise<void>;
 }
 
 const EXIT_ANIMATION_MS = 180;
@@ -61,14 +56,9 @@ const TONE_STYLES: Record<
 export function LearnerHeaderNoticeOverlay({
   notice,
   onDismissNotice,
-  guestImportCount,
-  showGuestImport,
-  onDismissGuestImport,
-  onImportGuestAttempts,
 }: LearnerHeaderNoticeOverlayProps): React.ReactElement | null {
   const [renderedNotice, setRenderedNotice] = useState<LearnerNotice | null>(notice);
   const [isExiting, setIsExiting] = useState(false);
-  const [importing, setImporting] = useState(false);
 
   const dismissTimerRef = useRef<number | null>(null);
   const exitTimerRef = useRef<number | null>(null);
@@ -189,57 +179,13 @@ export function LearnerHeaderNoticeOverlay({
     }
   };
 
-  const handleImport = async () => {
-    setImporting(true);
-    try {
-      await onImportGuestAttempts();
-    } finally {
-      setImporting(false);
-    }
-  };
-
-  const shouldShowGuestImport = showGuestImport && guestImportCount > 0;
-
-  if (!shouldShowGuestImport && !renderedNotice) {
+  if (!renderedNotice) {
     return null;
   }
 
   return (
     <div className="fixed top-2.5 left-1/2 z-[60] -translate-x-1/2 pointer-events-none flex w-[min(calc(100vw-1.5rem),36rem)] flex-col items-center gap-2">
-      {shouldShowGuestImport && (
-        <div
-          role="status"
-          aria-live="polite"
-          data-testid="guest-import-floating-prompt"
-          className="pointer-events-auto animate-header-notice-in flex w-full flex-wrap items-center justify-between gap-2.5 rounded-xl border border-amber-300/90 bg-amber-50/95 px-3.5 py-2 text-xs text-amber-950 shadow-lg backdrop-blur-md dark:border-amber-700/80 dark:bg-amber-950/95 dark:text-amber-100"
-        >
-          <div className="flex min-w-0 flex-1 items-center gap-2">
-            <HardDrive
-              className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400"
-              aria-hidden={true}
-            />
-            <span className="min-w-0 leading-snug">
-              Found <strong>{guestImportCount}</strong> local guest attempt(s). Import into your
-              signed-in history?
-            </span>
-          </div>
-          <div className="flex shrink-0 items-center gap-1.5">
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={importing}
-              onClick={onDismissGuestImport}
-            >
-              Dismiss
-            </Button>
-            <Button size="sm" disabled={importing} onClick={() => void handleImport()}>
-              {importing ? 'Importing…' : 'Import Attempts'}
-            </Button>
-          </div>
-        </div>
-      )}
-
-      {renderedNotice && (() => {
+      {(() => {
         const style = TONE_STYLES[renderedNotice.tone];
         const ToneIcon = style.Icon;
         const isError = renderedNotice.tone === 'error';

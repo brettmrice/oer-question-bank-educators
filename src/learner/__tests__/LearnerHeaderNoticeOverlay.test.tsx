@@ -14,16 +14,9 @@ describe('LearnerHeaderNoticeOverlay', () => {
     vi.useRealTimers();
   });
 
-  it('renders nothing when there is no notice and no guest import prompt', () => {
+  it('renders nothing when there is no notice', () => {
     const { container } = render(
-      <LearnerHeaderNoticeOverlay
-        notice={null}
-        onDismissNotice={vi.fn()}
-        guestImportCount={0}
-        showGuestImport={false}
-        onDismissGuestImport={vi.fn()}
-        onImportGuestAttempts={vi.fn().mockResolvedValue(undefined)}
-      />,
+      <LearnerHeaderNoticeOverlay notice={null} onDismissNotice={vi.fn()} />,
     );
 
     expect(container).toBeEmptyDOMElement();
@@ -37,26 +30,12 @@ describe('LearnerHeaderNoticeOverlay', () => {
     ];
 
     const { rerender } = render(
-      <LearnerHeaderNoticeOverlay
-        notice={tones[0].notice}
-        onDismissNotice={vi.fn()}
-        guestImportCount={0}
-        showGuestImport={false}
-        onDismissGuestImport={vi.fn()}
-        onImportGuestAttempts={vi.fn().mockResolvedValue(undefined)}
-      />,
+      <LearnerHeaderNoticeOverlay notice={tones[0].notice} onDismissNotice={vi.fn()} />,
     );
 
     for (const item of tones) {
       rerender(
-        <LearnerHeaderNoticeOverlay
-          notice={item.notice}
-          onDismissNotice={vi.fn()}
-          guestImportCount={0}
-          showGuestImport={false}
-          onDismissGuestImport={vi.fn()}
-          onImportGuestAttempts={vi.fn().mockResolvedValue(undefined)}
-        />,
+        <LearnerHeaderNoticeOverlay notice={item.notice} onDismissNotice={vi.fn()} />,
       );
 
       const pill = screen.getByTestId('learner-header-notice');
@@ -76,10 +55,6 @@ describe('LearnerHeaderNoticeOverlay', () => {
       <LearnerHeaderNoticeOverlay
         notice={{ id: 10, message: 'Saved to history.', tone: 'success' }}
         onDismissNotice={onDismissNotice}
-        guestImportCount={0}
-        showGuestImport={false}
-        onDismissGuestImport={vi.fn()}
-        onImportGuestAttempts={vi.fn().mockResolvedValue(undefined)}
       />,
     );
 
@@ -107,10 +82,6 @@ describe('LearnerHeaderNoticeOverlay', () => {
       <LearnerHeaderNoticeOverlay
         notice={{ id: 11, message: 'Load failed.', tone: 'error' }}
         onDismissNotice={onDismissNotice}
-        guestImportCount={0}
-        showGuestImport={false}
-        onDismissGuestImport={vi.fn()}
-        onImportGuestAttempts={vi.fn().mockResolvedValue(undefined)}
       />,
     );
 
@@ -139,10 +110,6 @@ describe('LearnerHeaderNoticeOverlay', () => {
       <LearnerHeaderNoticeOverlay
         notice={{ id: 20, message: 'Hover me', tone: 'info' }}
         onDismissNotice={onDismissNotice}
-        guestImportCount={0}
-        showGuestImport={false}
-        onDismissGuestImport={vi.fn()}
-        onImportGuestAttempts={vi.fn().mockResolvedValue(undefined)}
       />,
     );
 
@@ -182,10 +149,6 @@ describe('LearnerHeaderNoticeOverlay', () => {
       <LearnerHeaderNoticeOverlay
         notice={{ id: 30, message: 'Dismissable', tone: 'info' }}
         onDismissNotice={onDismissNotice}
-        guestImportCount={0}
-        showGuestImport={false}
-        onDismissGuestImport={vi.fn()}
-        onImportGuestAttempts={vi.fn().mockResolvedValue(undefined)}
       />,
     );
 
@@ -208,10 +171,6 @@ describe('LearnerHeaderNoticeOverlay', () => {
       <LearnerHeaderNoticeOverlay
         notice={{ id: 40, message: 'First notice', tone: 'info' }}
         onDismissNotice={onDismissNotice}
-        guestImportCount={0}
-        showGuestImport={false}
-        onDismissGuestImport={vi.fn()}
-        onImportGuestAttempts={vi.fn().mockResolvedValue(undefined)}
       />,
     );
 
@@ -223,10 +182,6 @@ describe('LearnerHeaderNoticeOverlay', () => {
       <LearnerHeaderNoticeOverlay
         notice={{ id: 41, message: 'Second notice', tone: 'success' }}
         onDismissNotice={onDismissNotice}
-        guestImportCount={0}
-        showGuestImport={false}
-        onDismissGuestImport={vi.fn()}
-        onImportGuestAttempts={vi.fn().mockResolvedValue(undefined)}
       />,
     );
 
@@ -243,39 +198,5 @@ describe('LearnerHeaderNoticeOverlay', () => {
     });
     expect(onDismissNotice).toHaveBeenCalledTimes(1);
     expect(onDismissNotice).toHaveBeenCalledWith(41);
-  });
-
-  it('renders guest import prompt in the top slot and stacks transient notice below it', async () => {
-    const onDismissGuestImport = vi.fn();
-    const onImportGuestAttempts = vi.fn().mockResolvedValue(undefined);
-
-    render(
-      <LearnerHeaderNoticeOverlay
-        notice={{ id: 50, message: 'Synced.', tone: 'success' }}
-        onDismissNotice={vi.fn()}
-        guestImportCount={3}
-        showGuestImport={true}
-        onDismissGuestImport={onDismissGuestImport}
-        onImportGuestAttempts={onImportGuestAttempts}
-      />,
-    );
-
-    const guestPrompt = screen.getByTestId('guest-import-floating-prompt');
-    const noticePill = screen.getByTestId('learner-header-notice');
-    expect(guestPrompt).toHaveTextContent('Found 3 local guest attempt(s).');
-    expect(noticePill).toHaveTextContent('Synced.');
-
-    // Guest prompt precedes transient notice in the shared vertical flex stack
-    expect(
-      guestPrompt.compareDocumentPosition(noticePill) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-
-    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
-    expect(onDismissGuestImport).toHaveBeenCalledTimes(1);
-
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Import Attempts' }));
-    });
-    expect(onImportGuestAttempts).toHaveBeenCalledTimes(1);
   });
 });

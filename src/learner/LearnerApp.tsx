@@ -21,6 +21,7 @@ import {
 import { type CustomBuildLaunchPayload } from '@/learner/CustomBuildPanel';
 import { AttemptHistoryView } from '@/learner/AttemptHistoryView';
 import { LearnerExamRunner } from '@/learner/LearnerExamRunner';
+import { LearnerGuestImportBanner } from '@/learner/LearnerGuestImportBanner';
 import {
   LearnerHeaderNoticeOverlay,
   type LearnerNotice,
@@ -1093,6 +1094,18 @@ export function LearnerApp(): React.ReactElement {
     );
   }
 
+  const showLoginBanner = Boolean(
+    !githubSession && !preparingSession && !activeRunner && !activeAdaptive,
+  );
+  const showGuestImportBanner = Boolean(
+    githubSession &&
+      guestImportCount > 0 &&
+      !preparingSession &&
+      !activeRunner &&
+      !activeAdaptive,
+  );
+  const hasBottomBanner = showLoginBanner || showGuestImportBanner;
+
   return (
     <div className="min-h-screen bg-[var(--bg-primary)] text-[var(--text-primary)] transition-colors">
       <LearnerNavbar
@@ -1154,22 +1167,6 @@ export function LearnerApp(): React.ReactElement {
       <LearnerHeaderNoticeOverlay
         notice={notice}
         onDismissNotice={(id) => setNotice((curr) => (curr?.id === id ? null : curr))}
-        guestImportCount={guestImportCount}
-        showGuestImport={Boolean(
-          githubSession &&
-            guestImportCount > 0 &&
-            !preparingSession &&
-            !activeRunner &&
-            !activeAdaptive,
-        )}
-        onDismissGuestImport={() => setGuestImportCount(0)}
-        onImportGuestAttempts={async () => {
-          if (!githubSession) return;
-          const res = await importLocalLearnerAttemptsToAccount(githubSession.accessToken);
-          setGuestImportCount(0);
-          await refreshLocalState();
-          showNotice(`Imported ${res.imported} local attempt(s).`, 'success');
-        }}
       />
 
       <main
@@ -1178,12 +1175,12 @@ export function LearnerApp(): React.ReactElement {
           preparingSession || activeRunner || activeAdaptive
             ? ''
             : activeTab === 'assessments' || activeTab === 'history'
-              ? githubSession
-                ? 'pt-1 pb-20'
-                : 'pt-1 pb-32'
-              : githubSession
-                ? 'py-6 pb-24'
-                : 'py-6 pb-36',
+              ? hasBottomBanner
+                ? 'pt-1 pb-32'
+                : 'pt-1 pb-20'
+              : hasBottomBanner
+                ? 'py-6 pb-36'
+                : 'py-6 pb-24',
         )}
       >
         {preparingSession ? (
@@ -1549,7 +1546,7 @@ export function LearnerApp(): React.ReactElement {
         )}
       </main>
 
-      {!githubSession && !preparingSession && !activeRunner && !activeAdaptive && (
+      {showLoginBanner && (
         <div
           data-testid="learner-login-banner"
           className="fixed bottom-[4.625rem] left-1/2 z-30 w-fit max-w-[calc(100vw-2rem)] -translate-x-1/2 print:hidden"
@@ -1562,6 +1559,19 @@ export function LearnerApp(): React.ReactElement {
             />
           </div>
         </div>
+      )}
+      {showGuestImportBanner && (
+        <LearnerGuestImportBanner
+          guestImportCount={guestImportCount}
+          onDismiss={() => setGuestImportCount(0)}
+          onImport={async () => {
+            if (!githubSession) return;
+            const res = await importLocalLearnerAttemptsToAccount(githubSession.accessToken);
+            setGuestImportCount(0);
+            await refreshLocalState();
+            showNotice(`Imported ${res.imported} local attempt(s).`, 'success');
+          }}
+        />
       )}
       <TelemetryConsentBanner
         githubSession={githubSession}
