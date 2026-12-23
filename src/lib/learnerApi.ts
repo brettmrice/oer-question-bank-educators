@@ -99,6 +99,22 @@ export interface QuestionBenchmark {
   correctPct?: number;
   avgTimeMs?: number;
   optionPcts?: Record<string, number>;
+  discrimination?: number | null;
+  discN?: number;
+}
+
+export interface QuestionBenchmarkCatalogEntry {
+  attemptCount: number;
+  correctPct: number;
+  avgTimeMs: number;
+  discrimination: number | null;
+  discN: number;
+}
+
+export interface QuestionBenchmarkCatalogResponse {
+  minSample: number;
+  minDiscSample: number;
+  questions: Record<string, QuestionBenchmarkCatalogEntry>;
 }
 
 export interface BucketBenchmark {
@@ -422,6 +438,66 @@ export async function fetchBenchmarkSummary(): Promise<GlobalBenchmarkSummary> {
     return { minSample: 10, disciplines: {}, prebuilts: {}, adaptives: {} };
   }
   return apiFetch('/api/benchmarks/summary');
+}
+
+const CATALOG_CACHE_TTL_MS = 5 * 60 * 1000;
+let catalogCache: { data: QuestionBenchmarkCatalogResponse; fetchedAt: number } | null = null;
+let catalogInFlight: Promise<QuestionBenchmarkCatalogResponse> | null = null;
+
+export function clearQuestionBenchmarkCatalogCache(): void {
+  catalogCache = null;
+  catalogInFlight = null;
+}
+
+export async function fetchQuestionBenchmarkCatalog(): Promise<QuestionBenchmarkCatalogResponse> {
+  if (!isLearnerApiConfigured()) {
+    return { minSample: 10, minDiscSample: 20, questions: {} };
+  }
+  if (catalogCache && Date.now() - catalogCache.fetchedAt < CATALOG_CACHE_TTL_MS) {
+    return catalogCache.data;
+  }
+  if (catalogInFlight) {
+    return catalogInFlight;
+  }
+  catalogInFlight = apiFetch<QuestionBenchmarkCatalogResponse>('/api/benchmarks/questions/catalog')
+    .then((data) => {
+      catalogCache = { data, fetchedAt: Date.now() };
+      return data;
+    })
+    .finally(() => {
+      catalogInFlight = null;
+    });
+  return catalogInFlight;
+}
+
+export async function contributeGuestBenchmarks(
+  participantId: string,
+  attempt: LearnerAttemptRecord,
+): Promise<{ ok: boolean; recorded: number }> {
+  if (!isLearnerApiConfigured()) {
+    return { ok: false, recorded: 0 };
+  }
+  return apiFetch('/api/benchmarks/contribute', {
+    method: 'POST',
+    body: {
+      participantId,
+      kind: attempt.kind,
+      sourceType: attempt.sourceType,
+      sourceId: attempt.sourceId ?? null,
+      totalQuestions: attempt.totalQuestions,
+      correctCount: attempt.correctCount,
+      scorePct: attempt.scorePct,
+      adaptiveScore: attempt.adaptiveScore ?? null,
+      items: attempt.items.map((item) => ({
+        questionId: item.questionId,
+        disciplineCode: item.disciplineCode,
+        topicCode: item.topicCode,
+        selectedOption: item.selectedOption,
+        isCorrect: item.isCorrect,
+        timeSpentMs: item.timeSpentMs,
+      })),
+    },
+  });
 }
 
 // --- Educator API helpers ---

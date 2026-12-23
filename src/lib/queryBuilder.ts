@@ -218,11 +218,36 @@ export function buildWhereClause(
     }
   }
 
+  const bc = filters.benchmarkConstraint;
+  if (bc && bc.includeIds !== undefined) {
+    if (bc.includeIds.length === 0) {
+      clauses.push('1 = 0');
+    } else {
+      const inc = buildInClause('id', bc.includeIds);
+      if (inc) clauses.push(inc);
+    }
+  }
+
   return clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
 }
 
-export function buildOrderByClause(sortBy: SortOption): string {
+export function buildOrderByClause(
+  sortBy: SortOption,
+  benchmarkOrderIds?: string[],
+): string {
   switch (sortBy) {
+    case 'empirical_hardest':
+    case 'empirical_easiest':
+    case 'discrimination_asc': {
+      if (benchmarkOrderIds && benchmarkOrderIds.length > 0) {
+        const cases = benchmarkOrderIds
+          .slice(0, 2000)
+          .map((id, idx) => `WHEN '${escapeSqlString(id)}' THEN ${idx}`)
+          .join(' ');
+        return `ORDER BY CASE id ${cases} ELSE 999999 END ASC, difficulty ASC, topic_code ASC, display_id ASC`;
+      }
+      return 'ORDER BY difficulty ASC, topic_code ASC, display_id ASC';
+    }
     case 'difficulty_desc':
       return 'ORDER BY difficulty DESC, topic_code ASC, display_id ASC';
     case 'bloom_asc':
@@ -257,7 +282,7 @@ export function buildQuestionQuery(
 ): { countSql: string; rowsSql: string } {
   const source = formatParquetSource(parquetPaths);
   const where = buildWhereClause(filters);
-  const orderBy = buildOrderByClause(filters.sortBy);
+  const orderBy = buildOrderByClause(filters.sortBy, filters.benchmarkConstraint?.sortOrderIds);
   const pageSize = Math.max(1, Math.min(200, Math.floor(filters.pageSize)));
   const page = Math.max(1, Math.floor(filters.page));
   const offset = (page - 1) * pageSize;

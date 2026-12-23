@@ -62,10 +62,10 @@ export const STUDY_DISCLOSURE_COPY = {
   shortSummary:
     'Join our optional usage research study by sharing anonymous interaction metadata from your session. Zero personal information or typed text is ever collected.',
   purpose:
-    'Aggregated interaction patterns (navigation paths, search mode & latency, item dwell time, answer changes, and UX friction events) help educators and developers refine the question bank, search, and practice tools.',
+    'Aggregated interaction patterns (navigation paths, search mode & latency, item dwell time, answer changes, and UX friction events) and de-identified question accuracy/option selection counts help educators and developers refine the question bank, search, and practice tools.',
   collected: [
     'Workflow & navigation events (views, tabs, filter codes, export formats, exam lifecycle)',
-    'Item-level study timing (question dwell time, option changes, flag toggles, rationale views)',
+    'Item-level study timing & global benchmarks (de-identified accuracy, option selections, response timing, flag toggles, rationale views)',
     'Search diagnostics (keyword vs. semantic mode, query length, word count, latency, result count)',
     'UX friction & performance (error categories, shard/model load timing, viewport class, theme)',
     'Coarse pointer & scroll signals (25/50/75/100% scroll milestones, tagged hover dwell >=500ms, rage clicks)',

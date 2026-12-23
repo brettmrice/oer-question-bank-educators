@@ -21,13 +21,20 @@ import {
   fetchCourseRoster,
   fetchCourseSharedAttempts,
   fetchEducatorCourses,
+  fetchQuestionBenchmarks,
   isLearnerApiConfigured,
   updateEducatorCourse,
   type EducatorCourseSummary,
   type EducatorRosterLearner,
   type EducatorSharedAttempt,
+  type QuestionBenchmark,
   type RemoteAssignment,
 } from '@/lib/learnerApi';
+import {
+  formatAvgSeconds,
+  getDiscriminationBand,
+  getDiscriminationLabel,
+} from '@/lib/psychometrics';
 
 export interface CoursesLearnersViewProps {
   githubToken: string | null;
@@ -49,6 +56,8 @@ export function CoursesLearnersView({
   const [newTerm, setNewTerm] = useState('');
   const [aggregation, setAggregation] = useState<GradeAggregation>('best');
   const [error, setError] = useState<string | null>(null);
+  const [itemBenchmarks, setItemBenchmarks] = useState<Record<string, QuestionBenchmark>>({});
+  const [expandedItemIds, setExpandedItemIds] = useState<Set<string>>(() => new Set());
 
   const loadCourses = useCallback(async () => {
     if (!githubToken || !isLearnerApiConfigured()) return;
@@ -98,27 +107,62 @@ export function CoursesLearnersView({
   );
 
   const itemAnalysis = useMemo(() => {
-    const map = new Map<string, { total: number; correct: number }>();
+    const map = new Map<
+      string,
+      { total: number; correct: number; options: Record<string, number> }
+    >();
     for (const att of sharedAttempts) {
-      const items = (att.payload?.items as Array<{ questionId?: string; isCorrect?: boolean | null }> | undefined) ?? [];
+      const items =
+        (att.payload?.items as
+          | Array<{ questionId?: string; isCorrect?: boolean | null; selectedOption?: string | null }>
+          | undefined) ?? [];
       for (const item of items) {
         if (!item?.questionId || item.isCorrect === null || item.isCorrect === undefined) continue;
-        const curr = map.get(item.questionId) ?? { total: 0, correct: 0 };
+        const curr = map.get(item.questionId) ?? { total: 0, correct: 0, options: {} };
         curr.total += 1;
         if (item.isCorrect) curr.correct += 1;
+        if (item.selectedOption && typeof item.selectedOption === 'string') {
+          const opt = item.selectedOption.trim().toUpperCase();
+          if (opt) curr.options[opt] = (curr.options[opt] ?? 0) + 1;
+        }
         map.set(item.questionId, curr);
       }
     }
     return Array.from(map.entries())
-      .map(([questionId, stats]) => ({
-        questionId,
-        total: stats.total,
-        correct: stats.correct,
-        pct: Math.round((stats.correct / Math.max(1, stats.total)) * 100),
-      }))
+      .map(([questionId, stats]) => {
+        const optionPcts: Record<string, number> = {};
+        for (const [opt, count] of Object.entries(stats.options)) {
+          optionPcts[opt] = Number(((count / Math.max(1, stats.total)) * 100).toFixed(1));
+        }
+        return {
+          questionId,
+          total: stats.total,
+          correct: stats.correct,
+          pct: Math.round((stats.correct / Math.max(1, stats.total)) * 100),
+          optionPcts,
+        };
+      })
       .sort((a, b) => a.pct - b.pct)
       .slice(0, 15);
   }, [sharedAttempts]);
+
+  useEffect(() => {
+    if (itemAnalysis.length === 0 || !isLearnerApiConfigured()) {
+      setItemBenchmarks({});
+      return;
+    }
+    let cancelled = false;
+    void fetchQuestionBenchmarks(itemAnalysis.map((r) => r.questionId))
+      .then((res) => {
+        if (!cancelled) setItemBenchmarks(res.questions);
+      })
+      .catch(() => {
+        if (!cancelled) setItemBenchmarks({});
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [itemAnalysis]);
 
   const handleDownloadCsv = (format: 'd2l' | 'canvas') => {
     if (!activeCourse) return;
@@ -365,17 +409,111 @@ export function CoursesLearnersView({
                         Class Item Analysis (Lowest Accuracy First)
                       </h3>
                       <div className="space-y-2">
-                        {itemAnalysis.map((row) => (
-                          <div key={row.questionId} className="flex items-center justify-between text-xs">
-                            <span className="font-mono text-[var(--text-primary)]">{row.questionId}</span>
-                            <div className="flex items-center gap-3">
-                              <span className="text-[var(--text-secondary)]">
-                                {row.correct}/{row.total} correct
-                              </span>
-                              <Badge variant={row.pct < 60 ? 'outline' : 'accent'}>{row.pct}%</Badge>
+                        {itemAnalysis.map((row) => {
+                          const bench = itemBenchmarks[row.questionId];
+                          const hasGlobal = Boolean(
+                            bench && !bench.insufficientSample && typeof bench.correctPct === 'number',
+                          );
+                          const delta =
+                            hasGlobal && typeof bench?.correctPct === 'number'
+                              ? Number((row.pct - bench.correctPct).toFixed(1))
+                              : null;
+                          const discBand =
+                            hasGlobal && typeof bench?.discrimination === 'number'
+                              ? getDiscriminationBand(bench.discrimination)
+                              : null;
+                          const allOptLabels = Array.from(
+                            new Set([
+                              ...Object.keys(row.optionPcts),
+                              ...(hasGlobal && bench?.optionPcts ? Object.keys(bench.optionPcts) : []),
+                            ]),
+                          ).sort();
+                          const isExpanded = expandedItemIds.has(row.questionId);
+                          return (
+                            <div
+                              key={row.questionId}
+                              className="rounded-lg border border-[var(--border-color)]/70 p-2.5 text-xs space-y-2"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex items-center gap-2">
+                                  <span className="font-mono font-medium text-[var(--text-primary)]">
+                                    {row.questionId}
+                                  </span>
+                                  {allOptLabels.length > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setExpandedItemIds((prev) => {
+                                          const next = new Set(prev);
+                                          if (next.has(row.questionId)) next.delete(row.questionId);
+                                          else next.add(row.questionId);
+                                          return next;
+                                        })
+                                      }
+                                      className="rounded border border-[var(--border-color)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-primary)] cursor-pointer"
+                                    >
+                                      {isExpanded ? 'Hide distractors' : 'Distractors'}
+                                    </button>
+                                  )}
+                                </div>
+                                <div className="flex flex-wrap items-center gap-2 tabular-nums">
+                                  <span className="text-[var(--text-secondary)]">
+                                    {row.correct}/{row.total} class
+                                  </span>
+                                  <Badge variant={row.pct < 60 ? 'outline' : 'accent'}>
+                                    Class {row.pct}%
+                                  </Badge>
+                                  {hasGlobal && bench && delta !== null && (
+                                    <>
+                                      <Badge variant="outline">
+                                        Global {bench.correctPct}% (n={bench.attemptCount})
+                                      </Badge>
+                                      <span
+                                        className={`font-mono text-[11px] font-semibold ${
+                                          delta >= 0
+                                            ? 'text-emerald-600 dark:text-emerald-400'
+                                            : 'text-rose-600 dark:text-rose-400'
+                                        }`}
+                                      >
+                                        {delta >= 0 ? `+${delta}%` : `${delta}%`}
+                                      </span>
+                                      <span className="text-[11px] text-[var(--text-secondary)]">
+                                        {formatAvgSeconds(bench.avgTimeMs)}
+                                      </span>
+                                      {discBand && typeof bench.discrimination === 'number' && (
+                                        <Badge variant="outline" className="text-[10px]">
+                                          r_pb {bench.discrimination >= 0 ? `+${bench.discrimination.toFixed(2)}` : bench.discrimination.toFixed(2)} ({getDiscriminationLabel(discBand)})
+                                        </Badge>
+                                      )}
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+                              {isExpanded && allOptLabels.length > 0 && (
+                                <div className="grid gap-1 border-t border-[var(--border-color)]/60 pt-2 text-[11px]">
+                                  <div className="grid grid-cols-3 font-semibold text-[var(--text-secondary)]">
+                                    <span>Option</span>
+                                    <span className="text-right">Class %</span>
+                                    <span className="text-right">Global %</span>
+                                  </div>
+                                  {allOptLabels.map((opt) => (
+                                    <div key={opt} className="grid grid-cols-3 font-mono tabular-nums">
+                                      <span className="font-bold text-[var(--text-primary)]">{opt}</span>
+                                      <span className="text-right text-[var(--text-primary)]">
+                                        {row.optionPcts[opt] ?? 0}%
+                                      </span>
+                                      <span className="text-right text-[var(--text-secondary)]">
+                                        {hasGlobal && bench?.optionPcts
+                                          ? `${bench.optionPcts[opt] ?? 0}%`
+                                          : '—'}
+                                      </span>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
                             </div>
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     </Card>
                   )}

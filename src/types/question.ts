@@ -190,9 +190,17 @@ export type SortOption =
   | 'bloom_asc'
   | 'bloom_desc'
   | 'topic_asc'
-  | 'topic_desc';
+  | 'topic_desc'
+  | 'empirical_hardest'
+  | 'empirical_easiest'
+  | 'discrimination_asc';
 
 export type MarkFilterTag = 'good' | 'bad' | 'notes' | 'unmarked';
+
+export interface BenchmarkQueryConstraint {
+  includeIds?: string[];
+  sortOrderIds?: string[];
+}
 
 export interface MarkQueryConstraint {
   includeIds?: string[];
@@ -215,6 +223,9 @@ export interface FilterState {
   questionTypes: string[];
   marks: MarkFilterTag[];
   markConstraint?: MarkQueryConstraint;
+  empiricalDifficulty?: Array<'easy' | 'moderate' | 'hard'>;
+  discriminationFlags?: Array<'review' | 'fair' | 'good'>;
+  benchmarkConstraint?: BenchmarkQueryConstraint;
   keyword: string;
   sortBy: SortOption;
   page: number;
@@ -246,6 +257,8 @@ export const DEFAULT_FILTERS: FilterState = {
   subsetTags: [],
   questionTypes: [],
   marks: [],
+  empiricalDifficulty: [],
+  discriminationFlags: [],
   keyword: '',
   sortBy: 'difficulty_asc',
   page: 1,

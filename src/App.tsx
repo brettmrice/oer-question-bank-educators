@@ -140,6 +140,17 @@ import {
   type LocalGuestSnapshot,
   type LocalImportSelection,
 } from '@/lib/localImport';
+import {
+  fetchQuestionBenchmarkCatalog,
+  fetchQuestionBenchmarks,
+  isLearnerApiConfigured,
+  type QuestionBenchmark,
+  type QuestionBenchmarkCatalogResponse,
+} from '@/lib/learnerApi';
+import {
+  getEmpiricalDifficultyTier,
+  matchesDiscriminationFilter,
+} from '@/lib/psychometrics';
 import { VocabularyIndex } from '@/lib/fuzzySearch';
 import type { HybridRankedItem } from '@/lib/hybridRanker';
 import { fetchManifest, fetchPrebuiltCatalog, fetchVocabulary } from '@/lib/manifest';
@@ -1033,11 +1044,129 @@ export function App(): React.ReactElement {
     }
   }, []);
 
+  const [benchmarkCatalog, setBenchmarkCatalog] = useState<QuestionBenchmarkCatalogResponse | null>(
+    null,
+  );
+  const [questionBenchmarks, setQuestionBenchmarks] = useState<Record<string, QuestionBenchmark>>(
+    {},
+  );
+  const fetchedBenchmarkIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (!isLearnerApiConfigured()) return;
+    let cancelled = false;
+    void fetchQuestionBenchmarkCatalog()
+      .then((res) => {
+        if (!cancelled) setBenchmarkCatalog(res);
+      })
+      .catch(() => {
+        if (!cancelled) setBenchmarkCatalog(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const benchmarkCounts = useMemo(() => {
+    if (!benchmarkCatalog) return null;
+    const entries = Object.values(benchmarkCatalog.questions);
+    if (entries.length === 0) return null;
+    let easy = 0;
+    let moderate = 0;
+    let hard = 0;
+    let review = 0;
+    let fair = 0;
+    let good = 0;
+    for (const entry of entries) {
+      const tier = getEmpiricalDifficultyTier(entry.correctPct);
+      if (tier === 'easy') easy += 1;
+      else if (tier === 'moderate') moderate += 1;
+      else hard += 1;
+      if (typeof entry.discrimination === 'number') {
+        if (entry.discrimination < 0.15) review += 1;
+        else if (entry.discrimination < 0.25) fair += 1;
+        else good += 1;
+      }
+    }
+    return { total: entries.length, easy, moderate, hard, review, fair, good };
+  }, [benchmarkCatalog]);
+
+  const buildBenchmarkConstraintForFilters = useCallback(
+    (modeFilters: FilterState) => {
+      const empDiff = modeFilters.empiricalDifficulty ?? [];
+      const discFlags = modeFilters.discriminationFlags ?? [];
+      const needsFilter = empDiff.length > 0 || discFlags.length > 0;
+      const needsSort =
+        modeFilters.sortBy === 'empirical_hardest' ||
+        modeFilters.sortBy === 'empirical_easiest' ||
+        modeFilters.sortBy === 'discrimination_asc';
+      if (!needsFilter && !needsSort) return undefined;
+      if (!benchmarkCatalog) {
+        return needsFilter ? { includeIds: [] } : undefined;
+      }
+      const pairs = Object.entries(benchmarkCatalog.questions);
+      const includeIds = needsFilter
+        ? pairs
+            .filter(([, entry]) => {
+              if (
+                empDiff.length > 0 &&
+                !empDiff.includes(getEmpiricalDifficultyTier(entry.correctPct))
+              ) {
+                return false;
+              }
+              if (discFlags.length > 0) {
+                if (typeof entry.discrimination !== 'number') return false;
+                if (!discFlags.some((tag) => matchesDiscriminationFilter(entry.discrimination!, tag))) {
+                  return false;
+                }
+              }
+              return true;
+            })
+            .map(([id]) => id)
+        : undefined;
+
+      let sortOrderIds: string[] | undefined;
+      if (needsSort) {
+        sortOrderIds = [...pairs]
+          .filter(([, entry]) =>
+            modeFilters.sortBy === 'discrimination_asc'
+              ? typeof entry.discrimination === 'number'
+              : true,
+          )
+          .sort(([, a], [, b]) => {
+            if (modeFilters.sortBy === 'empirical_hardest') return a.correctPct - b.correctPct;
+            if (modeFilters.sortBy === 'empirical_easiest') return b.correctPct - a.correctPct;
+            return (a.discrimination ?? 99) - (b.discrimination ?? 99);
+          })
+          .map(([id]) => id);
+      }
+
+      return { includeIds, sortOrderIds };
+    },
+    [benchmarkCatalog],
+  );
+
+  const exploreFiltersWithBenchmarks = useMemo(
+    () => ({
+      ...filtersByMode.explore,
+      benchmarkConstraint: buildBenchmarkConstraintForFilters(filtersByMode.explore),
+    }),
+    [filtersByMode.explore, buildBenchmarkConstraintForFilters],
+  );
+
+  const searchFiltersWithBenchmarks = useMemo(
+    () => ({
+      ...filtersByMode.search,
+      benchmarkConstraint: buildBenchmarkConstraintForFilters(filtersByMode.search),
+    }),
+    [filtersByMode.search, buildBenchmarkConstraintForFilters],
+  );
+
   const exploreQueryData = useModeQueryData({
     mode: 'explore',
     manifest,
     activeView,
-    filters: filtersByMode.explore,
+    filters: exploreFiltersWithBenchmarks,
     setModeFilters: setExploreFilters,
     savedMarksById,
     relevantMarkedIds,
@@ -1049,7 +1178,7 @@ export function App(): React.ReactElement {
     mode: 'search',
     manifest,
     activeView,
-    filters: filtersByMode.search,
+    filters: searchFiltersWithBenchmarks,
     setModeFilters: setSearchFilters,
     savedMarksById,
     relevantMarkedIds,
@@ -2537,6 +2666,29 @@ export function App(): React.ReactElement {
     }));
   }, [isSemanticActive, semanticResults, semanticVisibleCount, questions]);
 
+  useEffect(() => {
+    if (!isLearnerApiConfigured() || displayedItems.length === 0) return;
+    const missingIds = displayedItems
+      .map((item) => item.question.id)
+      .filter((id) => !fetchedBenchmarkIdsRef.current.has(id));
+    if (missingIds.length === 0) return;
+    const batch = Array.from(new Set(missingIds)).slice(0, 250);
+    for (const id of batch) fetchedBenchmarkIdsRef.current.add(id);
+    let cancelled = false;
+    void fetchQuestionBenchmarks(batch)
+      .then((res) => {
+        if (!cancelled) {
+          setQuestionBenchmarks((prev) => ({ ...prev, ...res.questions }));
+        }
+      })
+      .catch(() => {
+        for (const id of batch) fetchedBenchmarkIdsRef.current.delete(id);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [displayedItems]);
+
   const prevShowBankPaneRef = useRef<boolean>(showBankPane);
   useLayoutEffect(() => {
     const wasShowing = prevShowBankPaneRef.current;
@@ -3110,6 +3262,7 @@ export function App(): React.ReactElement {
                             manifest={manifest}
                             filters={filters}
                             sidebarMode={sidebarMode}
+                            benchmarkCounts={benchmarkCounts}
                             onChangeSidebarMode={setSidebarMode}
                             exploreFilters={filtersByMode.explore}
                             searchFilters={filtersByMode.search}
@@ -3294,6 +3447,7 @@ export function App(): React.ReactElement {
                         manifest={manifest}
                         filters={filters}
                         sidebarMode={sidebarMode}
+                        benchmarkCounts={benchmarkCounts}
                         onChangeSidebarMode={setSidebarMode}
                         exploreFilters={filtersByMode.explore}
                         searchFilters={filtersByMode.search}
@@ -3487,6 +3641,15 @@ export function App(): React.ReactElement {
                                     globalReveal={globalReveal}
                                     onToggleGlobalReveal={handleToggleGlobalReveal}
                                     semanticMatch={semanticMatch}
+                                    benchmark={
+                                      questionBenchmarks[question.id] ??
+                                      (benchmarkCatalog?.questions[question.id]
+                                        ? {
+                                            insufficientSample: false,
+                                            ...benchmarkCatalog.questions[question.id],
+                                          }
+                                        : undefined)
+                                    }
                                     quizzes={quizzes}
                                     activeQuizId={activeQuiz?.id ?? null}
                                     mark={savedMarksById.get(question.id) ?? null}
@@ -3557,6 +3720,9 @@ export function App(): React.ReactElement {
                                 { value: 'bloom_desc', label: 'Sort: Bloom (AN → RE)' },
                                 { value: 'topic_asc', label: 'Sort: Topic (A → Z)' },
                                 { value: 'topic_desc', label: 'Sort: Topic (Z → A)' },
+                                { value: 'empirical_hardest', label: 'Sort: Global Accuracy (Lowest First)' },
+                                { value: 'empirical_easiest', label: 'Sort: Global Accuracy (Highest First)' },
+                                { value: 'discrimination_asc', label: 'Sort: Discrimination r_pb (Lowest First)' },
                               ]}
                               className="shrink-0"
                               triggerClassName="whitespace-nowrap"

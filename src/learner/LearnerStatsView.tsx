@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Clock,
   Download,
@@ -10,7 +10,13 @@ import {
 import { LocalOnlyGitHubButton } from '@/components/LocalOnlyGitHubButton';
 import { Badge, Button, Card } from '@/components/ui/primitives';
 import type { LearnerAttemptRecord } from '@/lib/db';
-import type { GlobalBenchmarkSummary } from '@/lib/learnerApi';
+import {
+  fetchQuestionBenchmarks,
+  isLearnerApiConfigured,
+  type GlobalBenchmarkSummary,
+  type QuestionBenchmark,
+} from '@/lib/learnerApi';
+import { getLearnerHotspotTag } from '@/lib/psychometrics';
 import {
   computeLearnerStats,
   exportLearnerTranscriptCsv,
@@ -46,11 +52,30 @@ export function LearnerStatsView({
   const [visibility, setVisibility] = useState<StatsVisibilityFilter>('all');
   const [kind, setKind] = useState<StatsKindFilter>('all');
   const [dateRangeDays, setDateRangeDays] = useState<number | null>(null);
+  const [hotspotBenchmarks, setHotspotBenchmarks] = useState<Record<string, QuestionBenchmark>>({});
 
   const stats = useMemo(
     () => computeLearnerStats(attempts, { visibility, kind, dateRangeDays }, manifest, benchmarks),
     [attempts, visibility, kind, dateRangeDays, manifest, benchmarks],
   );
+
+  useEffect(() => {
+    if (stats.missedQuestions.length === 0 || !isLearnerApiConfigured()) {
+      setHotspotBenchmarks({});
+      return;
+    }
+    let cancelled = false;
+    void fetchQuestionBenchmarks(stats.missedQuestions.map((q) => q.questionId))
+      .then((res) => {
+        if (!cancelled) setHotspotBenchmarks(res.questions);
+      })
+      .catch(() => {
+        if (!cancelled) setHotspotBenchmarks({});
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [stats.missedQuestions]);
 
   const handleDownloadCsv = () => {
     const csv = exportLearnerTranscriptCsv(attempts);
@@ -374,6 +399,61 @@ export function LearnerStatsView({
                   </Button>
                 </div>
               ))}
+            </div>
+          )}
+
+          {stats.missedQuestions.length > 0 && (
+            <div className="space-y-2 border-t border-[var(--border-color)] pt-3">
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
+                Most-Missed Questions
+              </div>
+              <div className="space-y-1.5">
+                {stats.missedQuestions.map((q) => {
+                  const bench = hotspotBenchmarks[q.questionId];
+                  const hasGlobal = Boolean(
+                    bench && !bench.insufficientSample && typeof bench.correctPct === 'number',
+                  );
+                  const tag =
+                    hasGlobal && typeof bench?.correctPct === 'number'
+                      ? getLearnerHotspotTag(bench.correctPct)
+                      : null;
+                  return (
+                    <div
+                      key={q.questionId}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-color)]/80 bg-[var(--bg-primary)] px-3 py-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono font-semibold text-[var(--text-primary)]">
+                            {q.questionId}
+                          </span>
+                          <span className="text-[11px] text-[var(--text-secondary)]">
+                            {q.topicName}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-[var(--text-secondary)] tabular-nums">
+                          Missed {q.timesMissed} of {q.timesSeen} ({q.accuracyPct}%)
+                        </div>
+                      </div>
+                      {hasGlobal && tag && bench && (
+                        <Badge
+                          variant="outline"
+                          className={cn(
+                            'text-[10px] tabular-nums',
+                            tag.tone === 'high_yield'
+                              ? 'border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300'
+                              : tag.tone === 'hard'
+                                ? 'border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-300'
+                                : 'text-[var(--text-secondary)]',
+                          )}
+                        >
+                          {tag.label} — {bench.correctPct}% global
+                        </Badge>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           )}
         </Card>

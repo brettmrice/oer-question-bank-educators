@@ -11,6 +11,7 @@ import {
 } from './db';
 import {
   bulkImportRemoteAttempts,
+  contributeGuestBenchmarks,
   deleteRemoteAttempt,
   enqueueSyncMutation,
   fetchRemoteAttempts,
@@ -20,6 +21,7 @@ import {
   serializeAttemptForApi,
   upsertRemoteAttempt,
 } from './learnerApi';
+import { readTelemetryPrefs } from './telemetryStore';
 
 const SR_INTERVAL_DAYS = [1, 3, 7, 14, 30];
 
@@ -146,6 +148,17 @@ export async function saveLearnerAttempt(
         }
         throw err;
       }
+    }
+  } else if (
+    isCompleted &&
+    (!prevRow || prevRow.status !== 'completed') &&
+    options.syncRemote !== false &&
+    !options.githubToken &&
+    isLearnerApiConfigured()
+  ) {
+    const telemetryPrefs = readTelemetryPrefs();
+    if (telemetryPrefs.cloudConsent === 'opted_in' && telemetryPrefs.participantId) {
+      void contributeGuestBenchmarks(telemetryPrefs.participantId, record).catch(() => undefined);
     }
   }
 

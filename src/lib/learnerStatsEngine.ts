@@ -51,6 +51,16 @@ export interface MissedHotspot {
   accuracyPct: number;
 }
 
+export interface MissedQuestionHotspot {
+  questionId: string;
+  disciplineCode: string;
+  topicCode: string;
+  topicName: string;
+  timesSeen: number;
+  timesMissed: number;
+  accuracyPct: number;
+}
+
 export interface LearnerStatsResult {
   attemptCount: number;
   totalQuestionsAnswered: number;
@@ -70,6 +80,7 @@ export interface LearnerStatsResult {
   byDifficulty: CategoryStatRow[];
   trend: TrendPoint[];
   hotspots: MissedHotspot[];
+  missedQuestions: MissedQuestionHotspot[];
 }
 
 export function filterAttemptsForStats(
@@ -153,6 +164,10 @@ export function computeLearnerStats(
   const uniqueCorrectLatest = new Map<string, boolean>();
   const discMap = new Map<string, { answered: number; correct: number; timeMs: number }>();
   const topicMap = new Map<string, { disciplineCode: string; answered: number; correct: number }>();
+  const questionMissMap = new Map<
+    string,
+    { disciplineCode: string; topicCode: string; seen: number; missed: number }
+  >();
   const bloomMap = new Map<string, { answered: number; correct: number }>();
   const diffMap = new Map<string, { answered: number; correct: number }>();
 
@@ -191,6 +206,16 @@ export function computeLearnerStats(
       tEntry.answered += 1;
       if (isRight) tEntry.correct += 1;
       topicMap.set(tCode, tEntry);
+
+      const qEntry = questionMissMap.get(item.questionId) ?? {
+        disciplineCode: dCode,
+        topicCode: tCode,
+        seen: 0,
+        missed: 0,
+      };
+      qEntry.seen += 1;
+      if (!isRight) qEntry.missed += 1;
+      questionMissMap.set(item.questionId, qEntry);
 
       const bloomKey = (item.bloomLevel || 'Unspecified').trim();
       const bEntry = bloomMap.get(bloomKey) ?? { answered: 0, correct: 0 };
@@ -297,6 +322,23 @@ export function computeLearnerStats(
     })
     .slice(0, 6);
 
+  const missedQuestions: MissedQuestionHotspot[] = Array.from(questionMissMap.entries())
+    .map(([questionId, e]) => ({
+      questionId,
+      disciplineCode: e.disciplineCode,
+      topicCode: e.topicCode,
+      topicName: shardTopicNames.get(e.topicCode) ?? e.topicCode,
+      timesSeen: e.seen,
+      timesMissed: e.missed,
+      accuracyPct: Number((((e.seen - e.missed) / Math.max(1, e.seen)) * 100).toFixed(1)),
+    }))
+    .filter((q) => q.timesMissed > 0)
+    .sort((a, b) => {
+      if (b.timesMissed !== a.timesMissed) return b.timesMissed - a.timesMissed;
+      return a.accuracyPct - b.accuracyPct;
+    })
+    .slice(0, 8);
+
   const incorrectCount = totalAnswered - totalCorrect;
 
   return {
@@ -318,6 +360,7 @@ export function computeLearnerStats(
     byDifficulty,
     trend,
     hotspots,
+    missedQuestions,
   };
 }
 

@@ -16,6 +16,7 @@ import type { LearnerAttemptItemRecord, LearnerAttemptRecord } from '@/lib/db';
 import type { QuestionBenchmark } from '@/lib/learnerApi';
 import { canRevealAttemptFeedback } from '@/lib/learnerAttemptStore';
 import { shuffleItems } from '@/lib/learnerBuilderEngine';
+import { formatAvgSeconds } from '@/lib/psychometrics';
 import { cn, formatDisciplineName } from '@/lib/utils';
 import type { QuestionRecord } from '@/types/question';
 
@@ -595,6 +596,20 @@ export function LearnerExamRunner({
                   <div className="text-sm font-medium text-[var(--text-primary)]">
                     <FormattedText text={q.questionText} />
                   </div>
+                  {bench && !bench.insufficientSample && typeof bench.correctPct === 'number' && (
+                    <div className="flex flex-wrap items-center gap-2 rounded-lg border border-[var(--border-color)] bg-[var(--bg-primary)] px-3 py-1.5 text-[11px] text-[var(--text-secondary)] tabular-nums">
+                      <span className="font-semibold text-[var(--text-primary)]">
+                        Global: {bench.correctPct}% correct
+                      </span>
+                      <span>(n={bench.attemptCount})</span>
+                      {typeof bench.avgTimeMs === 'number' && bench.avgTimeMs > 0 && (
+                        <span>• Peer avg: {formatAvgSeconds(bench.avgTimeMs)}</span>
+                      )}
+                      {(timeSpentMs[key] ?? 0) > 0 && (
+                        <span>• Your time: {formatAvgSeconds(timeSpentMs[key])}</span>
+                      )}
+                    </div>
+                  )}
                   <div className="space-y-2">
                     {q.options.map((opt) => {
                       const isCorrectOpt = opt.weight === 100;
@@ -784,6 +799,21 @@ export function LearnerExamRunner({
               ? 'Your educator set this assignment to score-only feedback. Question-level answers are hidden.'
               : `Detailed answer keys will unlock after the due date (${dueAt ? new Date(dueAt).toLocaleString() : 'TBD'}).`}
           </Card>
+        )}
+
+        {optionPeerPcts && bench && !bench.insufficientSample && typeof bench.correctPct === 'number' && (
+          <div className="flex flex-wrap items-center gap-2 rounded-lg border border-[var(--border-color)] bg-[var(--bg-primary)] px-3 py-2 text-xs text-[var(--text-secondary)] tabular-nums">
+            <span className="font-semibold text-[var(--text-primary)]">
+              Global: {bench.correctPct}% correct
+            </span>
+            <span>(n={bench.attemptCount})</span>
+            {typeof bench.avgTimeMs === 'number' && bench.avgTimeMs > 0 && (
+              <span>• Peer avg: {formatAvgSeconds(bench.avgTimeMs)}</span>
+            )}
+            {(timeSpentMs[activeKey] ?? 0) > 0 && (
+              <span>• Your time: {formatAvgSeconds(timeSpentMs[activeKey])}</span>
+            )}
+          </div>
         )}
 
         <AssessmentQuestionCard

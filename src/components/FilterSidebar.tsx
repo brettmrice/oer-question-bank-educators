@@ -35,6 +35,16 @@ export interface MarkCounts {
   notes: number;
 }
 
+export interface BenchmarkFilterCounts {
+  total: number;
+  easy: number;
+  moderate: number;
+  hard: number;
+  review: number;
+  fair: number;
+  good: number;
+}
+
 export interface SemanticBankCounts {
   byDiscipline: Map<string, number>;
   byTopicCode: Map<string, number>;
@@ -51,6 +61,7 @@ export interface SidebarPanelData {
   bloomCounts?: Record<string, number> | null;
   difficultyCount?: number;
   markCounts?: MarkCounts;
+  benchmarkCounts?: BenchmarkFilterCounts | null;
   loadedCount?: number;
   facetsLoading: boolean;
 }
@@ -71,6 +82,7 @@ export interface FilterSidebarProps {
   bloomCounts?: Record<string, number> | null;
   difficultyCount?: number;
   markCounts?: MarkCounts;
+  benchmarkCounts?: BenchmarkFilterCounts | null;
   loadedCount?: number;
   facetsLoading: boolean;
   onEnsureTopicFacets: (topicCodes: string[]) => void;
@@ -195,6 +207,7 @@ type SidebarSectionId =
   | 'difficulty'
   | 'questionType'
   | 'marks'
+  | 'benchmark'
   | 'keyword'
   | 'semantic'
   | 'searchLog';
@@ -392,6 +405,7 @@ const DEFAULT_PANEL_UI_STATE: SidebarPanelUiState = {
     difficulty: false,
     questionType: false,
     marks: false,
+    benchmark: false,
     keyword: false,
     semantic: false,
     searchLog: false,
@@ -460,6 +474,7 @@ function FilterSidebarPanel({
   bloomCounts,
   difficultyCount = 0,
   markCounts,
+  benchmarkCounts,
   loadedCount = 0,
   facetsLoading,
   onEnsureTopicFacets,
@@ -1532,6 +1547,9 @@ function FilterSidebarPanel({
     filters.difficultyMax !== DEFAULT_FILTERS.difficultyMax;
 
   const hasMarksReset = filters.marks.length > 0;
+  const activeEmpDiff = filters.empiricalDifficulty ?? [];
+  const activeDiscFlags = filters.discriminationFlags ?? [];
+  const hasBenchmarkReset = activeEmpDiff.length > 0 || activeDiscFlags.length > 0;
   const hasGuidelinesReset = filters.guidelines.length > 0;
 
   const renderResetHeaderAction = (
@@ -2138,6 +2156,100 @@ function FilterSidebarPanel({
           })}
         </div>
       </CollapsibleFilterCard>
+
+      {benchmarkCounts && benchmarkCounts.total > 0 && (
+        <CollapsibleFilterCard
+          title="Global Performance"
+          collapsed={collapsedSections.benchmark}
+          onToggle={() => toggleSection('benchmark')}
+          disabled={facetFiltersDisabled}
+          headerAction={renderResetHeaderAction(hasBenchmarkReset, () =>
+            onUpdateFilters({
+              empiricalDifficulty: [],
+              discriminationFlags: [],
+              page: 1,
+            }),
+          )}
+        >
+          <div className="space-y-2.5">
+            <div className="space-y-1">
+              <div className="text-[10px] font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
+                Empirical Difficulty
+              </div>
+              <div className="grid grid-cols-1 gap-1">
+                {(
+                  [
+                    { id: 'hard', label: 'Hard (<50%)', count: benchmarkCounts.hard },
+                    { id: 'moderate', label: 'Moderate (50–79%)', count: benchmarkCounts.moderate },
+                    { id: 'easy', label: 'Easy (≥80%)', count: benchmarkCounts.easy },
+                  ] as const
+                ).map((item) => {
+                  const active = activeEmpDiff.includes(item.id);
+                  return (
+                    <label
+                      key={item.id}
+                      className="flex items-center gap-2 rounded-lg border border-[var(--border-color)] bg-[var(--bg-primary)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--cream-surface-soft)] cursor-pointer"
+                    >
+                      <TreeCheckbox
+                        checked={active}
+                        onChange={() => {
+                          const next = active
+                            ? activeEmpDiff.filter((v) => v !== item.id)
+                            : [...activeEmpDiff, item.id];
+                          onUpdateFilters({ empiricalDifficulty: next, page: 1 });
+                        }}
+                      />
+                      <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                      <Badge variant="outline" className="rounded-full text-[10px] px-1.5 py-0 tabular-nums shrink-0">
+                        {item.count}
+                      </Badge>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+
+            {benchmarkCounts.review + benchmarkCounts.fair + benchmarkCounts.good > 0 && (
+              <div className="space-y-1 border-t border-[var(--border-color)] pt-2">
+                <div className="text-[10px] font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
+                  Discrimination (r_pb)
+                </div>
+                <div className="grid grid-cols-1 gap-1">
+                  {(
+                    [
+                      { id: 'review', label: 'Review-Flagged (<0.15)', count: benchmarkCounts.review },
+                      { id: 'fair', label: 'Fair (0.15–0.24)', count: benchmarkCounts.fair },
+                      { id: 'good', label: 'Good (≥0.25)', count: benchmarkCounts.good },
+                    ] as const
+                  ).map((item) => {
+                    const active = activeDiscFlags.includes(item.id);
+                    return (
+                      <label
+                        key={item.id}
+                        className="flex items-center gap-2 rounded-lg border border-[var(--border-color)] bg-[var(--bg-primary)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--cream-surface-soft)] cursor-pointer"
+                      >
+                        <TreeCheckbox
+                          checked={active}
+                          onChange={() => {
+                            const next = active
+                              ? activeDiscFlags.filter((v) => v !== item.id)
+                              : [...activeDiscFlags, item.id];
+                            onUpdateFilters({ discriminationFlags: next, page: 1 });
+                          }}
+                        />
+                        <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                        <Badge variant="outline" className="rounded-full text-[10px] px-1.5 py-0 tabular-nums shrink-0">
+                          {item.count}
+                        </Badge>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        </CollapsibleFilterCard>
+      )}
 
       {mode === 'search' && semanticSearchHistory.length > 0 && (
         <CollapsibleFilterCard
