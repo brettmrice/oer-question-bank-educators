@@ -12,7 +12,13 @@ import type {
   LearnerApiEnv,
   WorkerExportedHandler,
 } from './types';
-import { checkRateLimit, clearRateLimitsForTests, json, resolveCorsHeaders } from './utils';
+import {
+  checkRateLimit,
+  clearRateLimitsForTests,
+  json,
+  parsePositiveIntEnv,
+  resolveCorsHeaders,
+} from './utils';
 
 export {
   clearAuthCacheForTests,
@@ -89,7 +95,8 @@ export async function handleLearnerApiRequest(
 
   try {
     // Pre-auth IP rate limit protects upstream GitHub auth checks and D1 from flooding.
-    if (path.startsWith('/api/') && !(await checkRateLimit(env, request, 'api-ip', null, 240, 60_000))) {
+    const apiIpLimit = parsePositiveIntEnv(env.API_IP_RATE_LIMIT, 600, 10, 5000);
+    if (path.startsWith('/api/') && !(await checkRateLimit(env, request, 'api-ip', null, apiIpLimit, 60_000))) {
       return json({ error: 'rate_limited' }, 429, corsHeaders);
     }
 

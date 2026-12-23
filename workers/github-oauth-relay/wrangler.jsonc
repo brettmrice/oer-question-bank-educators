@@ -6,7 +6,10 @@
     "ALLOWED_ORIGINS": "https://educators.mlsascp.prof,https://learners.mlsascp.prof",
     // Default is host-only __Host-mls_oer_sso cookie on auth.mlsascp.prof.
     // Set SESSION_COOKIE_DOMAIN (e.g. ".mlsascp.prof") only if cross-subdomain cookie sharing is required.
-    "REQUIRE_REDIRECT_URI": "true"
+    "REQUIRE_REDIRECT_URI": "true",
+    // CloudFront proxies auth.mlsascp.prof, so CF-Connecting-IP reflects the CloudFront edge IP.
+    // Set to "false" if DNS is moved directly to a Cloudflare Custom Domain.
+    "TRUST_CLOUDFRONT_VIEWER_IP": "true"
   },
   "env": {
     "dev": {

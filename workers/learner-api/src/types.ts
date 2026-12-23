@@ -40,6 +40,10 @@ export interface LearnerApiEnv {
   REQUIRE_TIMED_ATTEMPT_START?: string;
   BENCHMARK_DEDUP_SALT?: string;
   MIN_BENCHMARK_SAMPLE?: string;
+  TRUST_CLOUDFRONT_VIEWER_IP?: string;
+  CLOUDFRONT_ORIGIN_SECRET?: string;
+  API_IP_RATE_LIMIT?: string;
+  AUTH_VERIFY_RATE_LIMIT?: string;
   RATE_LIMITER?: RateLimiterBinding;
 }
 

@@ -622,7 +622,7 @@ describe('github-oauth-relay worker', () => {
     const sentBody = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body ?? '{}'));
     expect(sentBody.client_id).toBe('client-id-123');
 
-    for (let i = 0; i < 30; i += 1) {
+    for (let i = 0; i < 120; i += 1) {
       const okLogout = await worker.fetch(
         new Request('https://relay.example.com/oauth/logout', {
           method: 'POST',
@@ -646,6 +646,7 @@ describe('github-oauth-relay worker', () => {
       BASE_ENV,
     );
     expect(limitedLogout.status).toBe(429);
+    expect(limitedLogout.headers.get('Retry-After')).toBe('60');
     await expect(limitedLogout.json()).resolves.toEqual({ error: 'rate_limited' });
   });
 
@@ -666,12 +667,12 @@ describe('github-oauth-relay worker', () => {
     expect(res.headers.get('Access-Control-Allow-Credentials')).toBeNull();
   });
 
-  it('rate-limits GET /oauth/session after 60 requests per minute per IP', async () => {
+  it('rate-limits GET /oauth/session after 240 requests per minute per IP by default', async () => {
     const ssoEnv: Env = {
       ...BASE_ENV,
       SESSION_COOKIE_SECRET: 'super-secret-32-byte-encryption-key!',
     };
-    for (let i = 0; i < 60; i += 1) {
+    for (let i = 0; i < 240; i += 1) {
       const okRes = await worker.fetch(
         new Request('https://relay.example.com/oauth/session', {
           method: 'GET',
@@ -695,6 +696,257 @@ describe('github-oauth-relay worker', () => {
       ssoEnv,
     );
     expect(limited.status).toBe(429);
+    expect(limited.headers.get('Retry-After')).toBe('60');
     await expect(limited.json()).resolves.toEqual({ error: 'rate_limited' });
+  });
+
+  it('uses CloudFront-Viewer-Address and X-Forwarded-For when TRUST_CLOUDFRONT_VIEWER_IP is true', async () => {
+    const cfEnv: Env = {
+      ...BASE_ENV,
+      ALLOWED_ORIGINS: 'https://educators.mlsascp.prof,https://learners.mlsascp.prof',
+      TRUST_CLOUDFRONT_VIEWER_IP: 'true',
+      RELAY_SESSION_RATE_LIMIT: '2',
+      SESSION_COOKIE_SECRET: 'super-secret-32-byte-encryption-key!',
+    };
+    // Learner A (IPv4:port) uses up its 2-request bucket
+    for (let i = 0; i < 2; i += 1) {
+      const res = await worker.fetch(
+        new Request('https://relay.example.com/oauth/session', {
+          method: 'GET',
+          headers: {
+            Origin: 'https://learners.mlsascp.prof',
+            'CF-Connecting-IP': '198.51.100.1',
+            'CloudFront-Viewer-Address': '203.0.113.10:51234',
+          },
+        }),
+        cfEnv,
+      );
+      expect(res.status).toBe(200);
+    }
+    const limitedA = await worker.fetch(
+      new Request('https://relay.example.com/oauth/session', {
+        method: 'GET',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          'CF-Connecting-IP': '198.51.100.1',
+          'CloudFront-Viewer-Address': '203.0.113.10:60000',
+        },
+      }),
+      cfEnv,
+    );
+    expect(limitedA.status).toBe(429);
+
+    // Learner B (IPv6:port) behind the exact same CloudFront edge IP is not limited
+    const learnerB = await worker.fetch(
+      new Request('https://relay.example.com/oauth/session', {
+        method: 'GET',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          'CF-Connecting-IP': '198.51.100.1',
+          'CloudFront-Viewer-Address': '[2001:db8:abcd:0001::5]:44321',
+        },
+      }),
+      cfEnv,
+    );
+    expect(learnerB.status).toBe(200);
+
+    // Learner C falls back to first X-Forwarded-For IP when CloudFront-Viewer-Address is absent
+    const learnerC = await worker.fetch(
+      new Request('https://relay.example.com/oauth/session', {
+        method: 'GET',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          'CF-Connecting-IP': '198.51.100.1',
+          'X-Forwarded-For': '192.0.2.42, 198.51.100.1',
+        },
+      }),
+      cfEnv,
+    );
+    expect(learnerC.status).toBe(200);
+  });
+
+  it('ignores CloudFront-Viewer-Address and X-Forwarded-For when TRUST_CLOUDFRONT_VIEWER_IP is unset', async () => {
+    const strictEnv: Env = {
+      ...BASE_ENV,
+      ALLOWED_ORIGINS: 'https://educators.mlsascp.prof,https://learners.mlsascp.prof',
+      RELAY_SESSION_RATE_LIMIT: '1',
+      SESSION_COOKIE_SECRET: 'super-secret-32-byte-encryption-key!',
+    };
+    const first = await worker.fetch(
+      new Request('https://relay.example.com/oauth/session', {
+        method: 'GET',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          'CF-Connecting-IP': '198.51.100.9',
+          'CloudFront-Viewer-Address': '203.0.113.20:11111',
+        },
+      }),
+      strictEnv,
+    );
+    expect(first.status).toBe(200);
+
+    const second = await worker.fetch(
+      new Request('https://relay.example.com/oauth/session', {
+        method: 'GET',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          'CF-Connecting-IP': '198.51.100.9',
+          'CloudFront-Viewer-Address': '203.0.113.99:22222',
+          'X-Forwarded-For': '192.0.2.99',
+        },
+      }),
+      strictEnv,
+    );
+    expect(second.status).toBe(429);
+  });
+
+  it('retries upstream GitHub 429 on /oauth/exchange and succeeds on subsequent 200', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({}), {
+          status: 429,
+          headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ access_token: 'gho_retry_ok', scope: 'read:user user:email' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        }),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res = await worker.fetch(
+      new Request('https://relay.example.com/oauth/exchange', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          code: 'code_retry',
+          redirect_uri: 'https://learners.mlsascp.prof/',
+          app: 'learner',
+        }),
+      }),
+      {
+        ...BASE_ENV,
+        ALLOWED_ORIGINS: 'https://educators.mlsascp.prof,https://learners.mlsascp.prof',
+      },
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toMatchObject({ access_token: 'gho_retry_ok' });
+  });
+
+  it('returns clear github_rate_limited error when upstream GitHub keeps returning 429', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response('rate limited', {
+        status: 429,
+        headers: {
+          'Content-Type': 'text/plain',
+          'Retry-After': '12',
+        },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res = await worker.fetch(
+      new Request('https://relay.example.com/oauth/exchange', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          code: 'code_429',
+          redirect_uri: 'https://learners.mlsascp.prof/',
+          app: 'learner',
+        }),
+      }),
+      {
+        ...BASE_ENV,
+        ALLOWED_ORIGINS: 'https://educators.mlsascp.prof,https://learners.mlsascp.prof',
+      },
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(res.status).toBe(429);
+    expect(res.headers.get('Retry-After')).toBe('12');
+    await expect(res.json()).resolves.toEqual({
+      error: 'github_rate_limited',
+      error_description:
+        'GitHub temporarily rate-limited sign-in. Please wait a few seconds and try again.',
+    });
+  });
+
+  it('requires matching X-Origin-Verify before trusting X-CF-Viewer-IP when CLOUDFRONT_ORIGIN_SECRET is set', async () => {
+    const secretEnv: Env = {
+      ...BASE_ENV,
+      ALLOWED_ORIGINS: 'https://educators.mlsascp.prof,https://learners.mlsascp.prof',
+      TRUST_CLOUDFRONT_VIEWER_IP: 'true',
+      CLOUDFRONT_ORIGIN_SECRET: 'test-origin-verify-secret',
+      RELAY_SESSION_RATE_LIMIT: '1',
+      SESSION_COOKIE_SECRET: 'super-secret-32-byte-encryption-key!',
+    };
+
+    // Valid X-Origin-Verify trusts X-CF-Viewer-IP (distinct buckets behind same CF-Connecting-IP)
+    const okA = await worker.fetch(
+      new Request('https://relay.example.com/oauth/session', {
+        method: 'GET',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          'CF-Connecting-IP': '198.51.100.1',
+          'X-Origin-Verify': 'test-origin-verify-secret',
+          'X-CF-Viewer-IP': '203.0.113.10',
+        },
+      }),
+      secretEnv,
+    );
+    expect(okA.status).toBe(200);
+
+    const okB = await worker.fetch(
+      new Request('https://relay.example.com/oauth/session', {
+        method: 'GET',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          'CF-Connecting-IP': '198.51.100.1',
+          'X-Origin-Verify': 'test-origin-verify-secret',
+          'X-CF-Viewer-IP': '203.0.113.11',
+        },
+      }),
+      secretEnv,
+    );
+    expect(okB.status).toBe(200);
+
+    // Missing or wrong X-Origin-Verify ignores X-CF-Viewer-IP / CloudFront-Viewer-Address / X-Forwarded-For
+    const badFirst = await worker.fetch(
+      new Request('https://relay.example.com/oauth/session', {
+        method: 'GET',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          'CF-Connecting-IP': '198.51.100.1',
+          'X-CF-Viewer-IP': '203.0.113.50',
+        },
+      }),
+      secretEnv,
+    );
+    expect(badFirst.status).toBe(200);
+
+    const badSecond = await worker.fetch(
+      new Request('https://relay.example.com/oauth/session', {
+        method: 'GET',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          'CF-Connecting-IP': '198.51.100.1',
+          'X-Origin-Verify': 'wrong-secret',
+          'X-CF-Viewer-IP': '203.0.113.99',
+          'CloudFront-Viewer-Address': '203.0.113.88:1234',
+          'X-Forwarded-For': '203.0.113.77',
+        },
+      }),
+      secretEnv,
+    );
+    expect(badSecond.status).toBe(429);
   });
 });

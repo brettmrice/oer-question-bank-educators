@@ -1,12 +1,14 @@
 import {
   PayloadTooLargeError,
+  parsePositiveIntEnv,
   readJsonBounded,
+  resolveClientIp,
   resolveOriginCorsHeaders,
 } from '../../shared/http';
 import { ALLOWED_EDUCATOR_DOMAINS } from './allowedEducatorDomains';
 import type { LearnerApiEnv } from './types';
 
-export { PayloadTooLargeError, readJsonBounded };
+export { PayloadTooLargeError, parsePositiveIntEnv, readJsonBounded };
 
 export const DEFAULT_MIN_BENCHMARK_SAMPLE = 10;
 export const D1_IN_CHUNK_SIZE = 90;
@@ -16,17 +18,6 @@ export const DUE_DATE_GRACE_MS = 60_000;
 const RATE_LIMIT_MAX_KEYS = 2_000;
 const ipRateBuckets = new Map<string, { count: number; resetAt: number }>();
 const userRateBuckets = new Map<string, { count: number; resetAt: number }>();
-
-function normalizeClientIp(rawIp: string | null): string {
-  const ip = (rawIp ?? '').trim().toLowerCase();
-  if (!ip) return 'unknown-ip';
-  if (ip.includes(':')) {
-    const parts = ip.split(':').slice(0, 4);
-    while (parts.length < 4) parts.push('0');
-    return `${parts.join(':')}/64`;
-  }
-  return ip;
-}
 
 export async function parseJsonBodyOrError<T = unknown>(
   request: Request,
@@ -163,7 +154,12 @@ export async function checkRateLimit(
   windowMs: number,
 ): Promise<boolean> {
   const isUserScoped = Boolean(subject);
-  const keySubject = subject || normalizeClientIp(request.headers.get('CF-Connecting-IP'));
+  const keySubject =
+    subject ||
+    resolveClientIp(request, {
+      trustCloudFrontHeaders: env?.TRUST_CLOUDFRONT_VIEWER_IP === 'true',
+      originVerifySecret: env?.CLOUDFRONT_ORIGIN_SECRET,
+    });
   const key = `${bucket}:${keySubject}`;
   const targetMap = isUserScoped ? userRateBuckets : ipRateBuckets;
 

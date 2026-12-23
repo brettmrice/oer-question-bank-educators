@@ -12,7 +12,10 @@
     "EDUCATOR_REQUIRE_APPROVAL": "false",
     "ALLOW_NON_INSTITUTIONAL_LEARNERS": "false",
     "REQUIRE_TIMED_ATTEMPT_START": "true",
-    "MIN_BENCHMARK_SAMPLE": "10"
+    "MIN_BENCHMARK_SAMPLE": "10",
+    // CloudFront proxies api.mlsascp.prof, so CF-Connecting-IP reflects the CloudFront edge IP.
+    // Set to "false" if DNS is moved directly to a Cloudflare Custom Domain.
+    "TRUST_CLOUDFRONT_VIEWER_IP": "true"
   },
   "placement": {
     "mode": "smart"

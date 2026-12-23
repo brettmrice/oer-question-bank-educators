@@ -103,3 +103,88 @@ export function resolveOriginCorsHeaders(
   }
   return headers;
 }
+
+export function normalizeClientIp(rawIp: string | null): string {
+  const ip = (rawIp ?? '').trim().toLowerCase();
+  if (!ip) return 'unknown-ip';
+  if (ip.includes(':')) {
+    const parts = ip.split(':').slice(0, 4);
+    while (parts.length < 4) parts.push('0');
+    return `${parts.join(':')}/64`;
+  }
+  return ip;
+}
+
+function extractCloudFrontViewerIp(rawHeader: string | null): string | null {
+  const raw = (rawHeader ?? '').trim();
+  if (!raw) return null;
+  // IPv6 bracketed form: [2001:db8::1]:12345
+  if (raw.startsWith('[')) {
+    const endBracket = raw.indexOf(']');
+    if (endBracket > 1) {
+      return raw.slice(1, endBracket).trim() || null;
+    }
+    return null;
+  }
+  // IPv4 with port: 203.0.113.10:49152
+  if (/^\d{1,3}(?:\.\d{1,3}){3}:\d{1,5}$/.test(raw)) {
+    return raw.slice(0, raw.lastIndexOf(':'));
+  }
+  // IPv6 with trailing :port: 2001:db8::1:49152
+  if (raw.includes(':') && /:\d{1,5}$/.test(raw)) {
+    return raw.slice(0, raw.lastIndexOf(':'));
+  }
+  return raw;
+}
+
+function constantTimeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+export function resolveClientIp(
+  request: Request,
+  options?: { trustCloudFrontHeaders?: boolean; originVerifySecret?: string },
+): string {
+  const expectedSecret = options?.originVerifySecret?.trim() ?? '';
+  const allowForwarded =
+    options?.trustCloudFrontHeaders === true &&
+    (!expectedSecret ||
+      constantTimeEqual(request.headers.get('X-Origin-Verify')?.trim() ?? '', expectedSecret));
+
+  if (allowForwarded) {
+    const cfViewerIpHeader = request.headers.get('X-CF-Viewer-IP')?.trim();
+    if (cfViewerIpHeader) {
+      return normalizeClientIp(cfViewerIpHeader);
+    }
+    const cfViewerIp = extractCloudFrontViewerIp(request.headers.get('CloudFront-Viewer-Address'));
+    if (cfViewerIp) {
+      return normalizeClientIp(cfViewerIp);
+    }
+    const xff = request.headers.get('X-Forwarded-For');
+    if (xff) {
+      const first = xff.split(',')[0]?.trim();
+      if (first) {
+        return normalizeClientIp(first);
+      }
+    }
+  }
+  return normalizeClientIp(request.headers.get('CF-Connecting-IP'));
+}
+
+export function parsePositiveIntEnv(
+  raw: string | undefined,
+  fallback: number,
+  min = 1,
+  max = 10_000,
+): number {
+  const parsed = Number(raw);
+  if (Number.isFinite(parsed) && parsed >= min) {
+    return Math.min(max, Math.floor(parsed));
+  }
+  return fallback;
+}

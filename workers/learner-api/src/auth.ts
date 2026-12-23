@@ -1,6 +1,6 @@
 import { isInstitutionalEmail, isVerifiedEducatorEmail } from './allowedEducatorDomains';
 import type { D1DatabaseLike, LearnerApiEnv, VerifiedGitHubUser } from './types';
-import { checkRateLimit, parseAllowlist, sha256Hex } from './utils';
+import { checkRateLimit, parseAllowlist, parsePositiveIntEnv, sha256Hex } from './utils';
 
 const AUTH_CACHE_TTL_MS = 5 * 60 * 1000;
 const AUTH_CACHE_MAX_ENTRIES = 500;
@@ -72,7 +72,8 @@ export async function authenticateGitHub(
     authCache.delete(cacheKey);
   }
 
-  if (!(await checkRateLimit(env, request, 'gh-auth-verify', null, 30, 60_000))) {
+  const authVerifyLimit = parsePositiveIntEnv(env.AUTH_VERIFY_RATE_LIMIT, 150, 10, 2000);
+  if (!(await checkRateLimit(env, request, 'gh-auth-verify', null, authVerifyLimit, 60_000))) {
     return { ok: false, reason: 'rate_limited' };
   }
 

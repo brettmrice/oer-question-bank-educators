@@ -1,6 +1,8 @@
 import {
   PayloadTooLargeError,
+  parsePositiveIntEnv,
   readJsonBounded,
+  resolveClientIp,
   resolveOriginCorsHeaders,
   type RateLimiterBinding,
 } from '../shared/http';
@@ -24,6 +26,11 @@ export interface Env {
   SESSION_COOKIE_SECRET?: string;
   SESSION_COOKIE_DOMAIN?: string;
   REQUIRE_REDIRECT_URI?: string;
+  TRUST_CLOUDFRONT_VIEWER_IP?: string;
+  CLOUDFRONT_ORIGIN_SECRET?: string;
+  RELAY_EXCHANGE_RATE_LIMIT?: string;
+  RELAY_SESSION_RATE_LIMIT?: string;
+  RELAY_LOGOUT_RATE_LIMIT?: string;
   RATE_LIMITER?: RateLimiterBinding;
 }
 
@@ -53,7 +60,10 @@ const SSO_COOKIE_V2_PREFIX = 'v2.';
 const SSO_COOKIE_MAX_AGE_SECONDS = 7 * 24 * 60 * 60;
 const PKCE_VERIFIER_RE = /^[A-Za-z0-9._~-]{43,128}$/;
 const ELEVATED_SCOPES = new Set(['gist', 'public_repo', 'repo']);
-const RELAY_RATE_LIMIT = 30;
+const DEFAULT_EXCHANGE_RATE_LIMIT = 120;
+const DEFAULT_SESSION_RATE_LIMIT = 240;
+const DEFAULT_LOGOUT_RATE_LIMIT = 120;
+const UPSTREAM_RETRY_DELAYS_MS = [150, 350] as const;
 const RELAY_RATE_WINDOW_MS = 60_000;
 const RELAY_RATE_MAX_KEYS = 2_000;
 
@@ -121,24 +131,16 @@ function jsonResponse(
   });
 }
 
-function normalizeRelayClientIp(rawIp: string | null): string {
-  const ip = (rawIp ?? '').trim().toLowerCase();
-  if (!ip) return 'unknown-ip';
-  if (ip.includes(':')) {
-    const parts = ip.split(':').slice(0, 4);
-    while (parts.length < 4) parts.push('0');
-    return `${parts.join(':')}/64`;
-  }
-  return ip;
-}
-
 async function checkRelayRateLimit(
   request: Request,
   env: Env,
   bucket: 'exchange' | 'logout' | 'session',
-  limit: number = RELAY_RATE_LIMIT,
+  limit: number = DEFAULT_EXCHANGE_RATE_LIMIT,
 ): Promise<boolean> {
-  const ip = normalizeRelayClientIp(request.headers.get('CF-Connecting-IP'));
+  const ip = resolveClientIp(request, {
+    trustCloudFrontHeaders: env.TRUST_CLOUDFRONT_VIEWER_IP === 'true',
+    originVerifySecret: env.CLOUDFRONT_ORIGIN_SECRET,
+  });
   const key = `${bucket}:${ip}`;
   const now = Date.now();
   const entry = relayRateMap.get(key);
@@ -494,8 +496,14 @@ export default {
     }
 
     if (request.method === 'GET' && url.pathname === '/oauth/session') {
-      if (!(await checkRelayRateLimit(request, env, 'session', 60))) {
-        return jsonResponse({ error: 'rate_limited' }, 429, corsHeaders);
+      const sessionLimit = parsePositiveIntEnv(
+        env.RELAY_SESSION_RATE_LIMIT,
+        DEFAULT_SESSION_RATE_LIMIT,
+        1,
+        5000,
+      );
+      if (!(await checkRelayRateLimit(request, env, 'session', sessionLimit))) {
+        return jsonResponse({ error: 'rate_limited' }, 429, corsHeaders, { 'Retry-After': '60' });
       }
       const secrets = parseSsoSecrets(env.SESSION_COOKIE_SECRET);
       if (secrets.length === 0) {
@@ -534,8 +542,14 @@ export default {
     }
 
     if (request.method === 'POST' && url.pathname === '/oauth/logout') {
-      if (!(await checkRelayRateLimit(request, env, 'logout'))) {
-        return jsonResponse({ error: 'rate_limited' }, 429, corsHeaders);
+      const logoutLimit = parsePositiveIntEnv(
+        env.RELAY_LOGOUT_RATE_LIMIT,
+        DEFAULT_LOGOUT_RATE_LIMIT,
+        1,
+        5000,
+      );
+      if (!(await checkRelayRateLimit(request, env, 'logout', logoutLimit))) {
+        return jsonResponse({ error: 'rate_limited' }, 429, corsHeaders, { 'Retry-After': '60' });
       }
       const targets = new Map<string, { token: string; app: 'educator' | 'learner' }>();
 
@@ -601,8 +615,14 @@ export default {
       return jsonResponse({ error: 'not_found' }, 404, corsHeaders);
     }
 
-    if (!(await checkRelayRateLimit(request, env, 'exchange'))) {
-      return jsonResponse({ error: 'rate_limited' }, 429, corsHeaders);
+    const exchangeLimit = parsePositiveIntEnv(
+      env.RELAY_EXCHANGE_RATE_LIMIT,
+      DEFAULT_EXCHANGE_RATE_LIMIT,
+      1,
+      5000,
+    );
+    if (!(await checkRelayRateLimit(request, env, 'exchange', exchangeLimit))) {
+      return jsonResponse({ error: 'rate_limited' }, 429, corsHeaders, { 'Retry-After': '60' });
     }
 
     let body: ExchangeRequestBody;
@@ -677,27 +697,63 @@ export default {
       githubPayload.redirect_uri = redirectUri;
     }
 
-    let upstream: Response;
-    try {
-      upstream = await fetch('https://github.com/login/oauth/access_token', {
-        method: 'POST',
-        headers: {
-          Accept: 'application/json',
-          'Content-Type': 'application/json',
-          'User-Agent': 'mls-oer-github-oauth-relay',
-        },
-        body: JSON.stringify(githubPayload),
-        signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
-      });
-    } catch (err) {
-      console.error(
-        JSON.stringify({
-          event: 'upstream_unreachable',
-          path: url.pathname,
-          message: err instanceof Error ? err.message : String(err),
-        }),
-      );
+    let upstream: Response | null = null;
+    for (let attempt = 0; attempt <= UPSTREAM_RETRY_DELAYS_MS.length; attempt += 1) {
+      try {
+        upstream = await fetch('https://github.com/login/oauth/access_token', {
+          method: 'POST',
+          headers: {
+            Accept: 'application/json',
+            'Content-Type': 'application/json',
+            'User-Agent': 'mls-oer-github-oauth-relay',
+          },
+          body: JSON.stringify(githubPayload),
+          signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+        });
+      } catch (err) {
+        if (attempt < UPSTREAM_RETRY_DELAYS_MS.length) {
+          await new Promise((resolve) => setTimeout(resolve, UPSTREAM_RETRY_DELAYS_MS[attempt]));
+          continue;
+        }
+        console.error(
+          JSON.stringify({
+            event: 'upstream_unreachable',
+            path: url.pathname,
+            message: err instanceof Error ? err.message : String(err),
+          }),
+        );
+        return jsonResponse({ error: 'upstream_unreachable' }, 502, corsHeaders);
+      }
+
+      if (
+        (upstream.status === 429 || upstream.status >= 500) &&
+        attempt < UPSTREAM_RETRY_DELAYS_MS.length
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, UPSTREAM_RETRY_DELAYS_MS[attempt]));
+        continue;
+      }
+      break;
+    }
+
+    if (!upstream) {
       return jsonResponse({ error: 'upstream_unreachable' }, 502, corsHeaders);
+    }
+
+    if (upstream.status === 429) {
+      const rawRetryAfter = upstream.headers.get('Retry-After')?.trim() ?? '';
+      const retryAfter = /^\d+$/.test(rawRetryAfter) && Number(rawRetryAfter) > 0
+        ? rawRetryAfter
+        : '5';
+      return jsonResponse(
+        {
+          error: 'github_rate_limited',
+          error_description:
+            'GitHub temporarily rate-limited sign-in. Please wait a few seconds and try again.',
+        },
+        429,
+        corsHeaders,
+        { 'Retry-After': retryAfter },
+      );
     }
 
     const contentType = upstream.headers.get('Content-Type') ?? '';
