@@ -44,7 +44,8 @@ jobs:
       - name: Install Python ETL dependencies
         run: |
           uv pip install --system --index-url https://download.pytorch.org/whl/cpu --no-deps "torch==2.15.0"
-          uv pip install --system --index-url https://pypi.org/simple -r pipeline/requirements-ci.txt -e "./pipeline[dev]"
+          uv pip install --system --index-url https://pypi.org/simple --no-deps -r pipeline/requirements-ci.txt
+          uv pip install --system --no-deps --no-build-isolation -e "./pipeline"
 
       - name: Run ETL unit tests
         env:

@@ -358,7 +358,7 @@ function useAnimatedCountMap(
     let rafId = 0;
 
     const tick = (now: number) => {
-      const elapsed = now - startTime;
+      const elapsed = Math.max(0, now - startTime);
       const progress = Math.min(1, elapsed / COUNT_TWEEN_DURATION_MS);
       const eased = 1 - Math.pow(1 - progress, 3);
       const next = new Map<string, number>();

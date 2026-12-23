@@ -16,6 +16,15 @@ dev = [
     "pytest>=8.0.0",
 ]
 
+[tool.setuptools]
+py-modules = [
+    "build_shards",
+    "export_telemetry",
+    "parse_mappings",
+    "parse_md",
+    "validate_prebuilt",
+]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = [".."]

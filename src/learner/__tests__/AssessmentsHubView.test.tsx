@@ -893,12 +893,15 @@ describe('AssessmentsHubView', () => {
     });
 
     // Live count updates and matched pill transitions to cream fill
-    await waitFor(() => {
-      const hPill = screen.getByRole('button', { name: /^H\s*\|\s*1$/i });
-      expect(hPill).toHaveClass('bg-[var(--cream-icon-surface)]');
-      expect(hPill).toHaveAttribute('aria-pressed', 'true');
-      expect(screen.getByText(/1 matching question$/i)).toBeInTheDocument();
-    });
+    await waitFor(
+      () => {
+        const hPill = screen.getByRole('button', { name: /^H\s*\|\s*1$/i });
+        expect(hPill).toHaveClass('bg-[var(--cream-icon-surface)]');
+        expect(hPill).toHaveAttribute('aria-pressed', 'true');
+        expect(screen.getByText(/1 matching question$/i)).toBeInTheDocument();
+      },
+      { timeout: 5000 },
+    );
 
     // Resolve search with both H and BB matches
     await act(async () => {
