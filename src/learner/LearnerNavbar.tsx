@@ -6,6 +6,7 @@ import {
   ClipboardCheck,
   Cloud,
   ExternalLink,
+  FlaskConical,
   GraduationCap,
   HardDrive,
   HelpCircle,
@@ -13,7 +14,6 @@ import {
   LogIn,
   LogOut,
   Moon,
-  Settings,
   Sun,
   User,
   X,
@@ -23,6 +23,7 @@ import { GitHubIcon } from '@/components/ui/GitHubIcon';
 import { Badge, Button, Separator } from '@/components/ui/primitives';
 import { SlidingPillIndicator, useSlidingIndicator } from '@/components/ui/SlidingIndicator';
 import { isInstitutionalLearnerSession, type GitHubSession } from '@/lib/githubAuth';
+import { readTelemetryPrefs, subscribeTelemetryPrefs } from '@/lib/telemetryStore';
 import { cn } from '@/lib/utils';
 import type { ManifestData } from '@/types/question';
 
@@ -45,6 +46,7 @@ export interface LearnerNavbarProps {
   contributeBenchmarks: boolean;
   onToggleBenchmarks: (next: boolean) => void;
   onOpenSettings?: () => void;
+  settingsModalOpen?: boolean;
   syncStatusLabel?: string | null;
   localOnlyOpen?: boolean;
   onLocalOnlyOpenChange?: (open: boolean) => void;
@@ -74,6 +76,7 @@ export function LearnerNavbar({
   contributeBenchmarks,
   onToggleBenchmarks,
   onOpenSettings,
+  settingsModalOpen = false,
   syncStatusLabel,
   localOnlyOpen: controlledLocalOnlyOpen,
   onLocalOnlyOpenChange,
@@ -82,7 +85,27 @@ export function LearnerNavbar({
   const [profileOpen, setProfileOpen] = useState(false);
   const [internalLocalOnlyOpen, setInternalLocalOnlyOpen] = useState(false);
   const [sharedDevice, setSharedDevice] = useState(false);
+  const [telemetryPrefs, setTelemetryPrefs] = useState(() => readTelemetryPrefs());
+  const [pendingOptIn, setPendingOptIn] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => subscribeTelemetryPrefs(setTelemetryPrefs), []);
+
+  useEffect(() => {
+    if (!settingsModalOpen || telemetryPrefs.cloudConsent !== 'opted_out') {
+      setPendingOptIn(false);
+    }
+  }, [settingsModalOpen, telemetryPrefs.cloudConsent]);
+
+  const showOptOutToggle = telemetryPrefs.cloudConsent === 'opted_out';
+  const toggleChecked = pendingOptIn;
+
+  const handleOpenSettingsClick = () => {
+    if (showOptOutToggle) {
+      setPendingOptIn(true);
+    }
+    onOpenSettings?.();
+  };
   const canAccessEducators = isInstitutionalLearnerSession(githubSession);
   const visibleNavItems = canAccessEducators
     ? NAV_ITEMS
@@ -182,6 +205,7 @@ export function LearnerNavbar({
                   <Button
                     variant="outline"
                     size="sm"
+                    data-telemetry-settings-target="true"
                     onClick={() => setProfileOpen((v) => !v)}
                     aria-expanded={profileOpen}
                     aria-haspopup="menu"
@@ -317,12 +341,32 @@ export function LearnerNavbar({
                             role="menuitem"
                             onClick={() => {
                               setProfileOpen(false);
-                              onOpenSettings();
+                              handleOpenSettingsClick();
                             }}
-                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--cream-surface-soft)] transition-colors cursor-pointer"
+                            className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--cream-surface-soft)] transition-colors cursor-pointer"
                           >
-                            <Settings className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                            Settings &amp; Usage Study
+                            <span className="flex items-center gap-2">
+                              <FlaskConical className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                              Settings &amp; Usage Study
+                            </span>
+                            {showOptOutToggle && (
+                              <span
+                                role="presentation"
+                                data-testid="study-opt-out-toggle"
+                                data-checked={toggleChecked ? 'true' : 'false'}
+                                className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors ${
+                                  toggleChecked
+                                    ? 'bg-indigo-600'
+                                    : 'bg-slate-300 dark:bg-slate-600'
+                                }`}
+                              >
+                                <span
+                                  className={`inline-block h-3 w-3 transform rounded-full bg-white shadow-xs transition-transform ${
+                                    toggleChecked ? 'translate-x-3.5' : 'translate-x-0.5'
+                                  }`}
+                                />
+                              </span>
+                            )}
                           </button>
                         )}
                       </div>
@@ -369,12 +413,34 @@ export function LearnerNavbar({
             {!githubSession && onOpenSettings && (
               <Button
                 variant="outline"
-                size="icon"
-                onClick={onOpenSettings}
+                size={showOptOutToggle ? 'sm' : 'icon'}
+                data-telemetry-settings-target="true"
+                onClick={handleOpenSettingsClick}
                 aria-label="Settings and usage study"
-                title="Settings & Usage Study"
+                title={
+                  showOptOutToggle
+                    ? 'Usage study opted out — click to review and participate'
+                    : 'Settings & Usage Study'
+                }
+                className={showOptOutToggle ? 'gap-1.5 px-2.5' : undefined}
               >
-                <Settings className="h-4 w-4 text-[var(--text-secondary)]" />
+                <FlaskConical className="h-4 w-4 text-[var(--text-secondary)]" />
+                {showOptOutToggle && (
+                  <span
+                    role="presentation"
+                    data-testid="study-opt-out-toggle"
+                    data-checked={toggleChecked ? 'true' : 'false'}
+                    className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors ${
+                      toggleChecked ? 'bg-indigo-600' : 'bg-slate-300 dark:bg-slate-600'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-3 w-3 transform rounded-full bg-white shadow-xs transition-transform ${
+                        toggleChecked ? 'translate-x-3.5' : 'translate-x-0.5'
+                      }`}
+                    />
+                  </span>
+                )}
               </Button>
             )}
 

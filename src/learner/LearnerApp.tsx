@@ -1145,6 +1145,7 @@ export function LearnerApp(): React.ReactElement {
           }
         }}
         onOpenSettings={() => setTelemetrySettingsOpen(true)}
+        settingsModalOpen={telemetrySettingsOpen}
         syncStatusLabel={syncStatusLabel}
         localOnlyOpen={localOnlyOpen}
         onLocalOnlyOpenChange={setLocalOnlyOpen}
