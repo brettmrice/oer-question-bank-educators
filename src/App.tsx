@@ -2963,6 +2963,7 @@ export function App(): React.ReactElement {
           onOpenCourses={() => setActiveView('courses')}
           onOpenFeedback={() => setFeedbackDrawerOpen(true)}
           onOpenSettings={() => setTelemetrySettingsOpen(true)}
+          settingsModalOpen={telemetrySettingsOpen}
           onGitHubLogin={(options) => {
             if (githubSession) {
               setFeedbackDrawerOpen(true);
@@ -3055,6 +3056,7 @@ export function App(): React.ReactElement {
         onOpenCourses={() => setActiveView('courses')}
         onOpenFeedback={() => setFeedbackDrawerOpen(true)}
         onOpenSettings={() => setTelemetrySettingsOpen(true)}
+        settingsModalOpen={telemetrySettingsOpen}
         onGitHubLogin={(options) => {
           if (githubSession) {
             setQuizManagerOpen(true);

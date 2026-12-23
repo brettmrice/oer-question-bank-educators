@@ -4,12 +4,12 @@ import {
   ChevronDown,
   ClipboardList,
   ExternalLink,
+  FlaskConical,
   GraduationCap,
   HelpCircle,
   LogOut,
   MessageCircle,
   Moon,
-  Settings,
   Sun,
   User,
   X,
@@ -19,6 +19,7 @@ import { LocalOnlyModal } from '@/components/LocalOnlyModal';
 import { GitHubIcon } from '@/components/ui/GitHubIcon';
 import { Badge, Button, Separator } from '@/components/ui/primitives';
 import { getGitHubConfig } from '@/config/github';
+import { readTelemetryPrefs, subscribeTelemetryPrefs } from '@/lib/telemetryStore';
 import {
   hasFullEducatorScopes,
   startGitHubOAuthFlow,
@@ -45,6 +46,7 @@ export interface NavbarProps {
   onOpenCourses?: () => void;
   onOpenFeedback: () => void;
   onOpenSettings?: () => void;
+  settingsModalOpen?: boolean;
   onGitHubLogin?: (options?: { sharedDevice?: boolean }) => void;
   onGitHubLogout?: (options?: { clearUserCache?: boolean }) => void;
   onClearLocalData?: () => Promise<void> | void;
@@ -66,6 +68,7 @@ export function Navbar({
   onOpenCourses,
   onOpenFeedback,
   onOpenSettings,
+  settingsModalOpen = false,
   onGitHubLogin,
   onGitHubLogout,
   onClearLocalData,
@@ -76,7 +79,27 @@ export function Navbar({
   const [aboutOpen, setAboutOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [internalLocalOnlyOpen, setInternalLocalOnlyOpen] = useState(false);
+  const [telemetryPrefs, setTelemetryPrefs] = useState(() => readTelemetryPrefs());
+  const [pendingOptIn, setPendingOptIn] = useState(false);
   const localOnlyOpen = controlledLocalOnlyOpen ?? internalLocalOnlyOpen;
+
+  useEffect(() => subscribeTelemetryPrefs(setTelemetryPrefs), []);
+
+  useEffect(() => {
+    if (!settingsModalOpen || telemetryPrefs.cloudConsent !== 'opted_out') {
+      setPendingOptIn(false);
+    }
+  }, [settingsModalOpen, telemetryPrefs.cloudConsent]);
+
+  const showOptOutToggle = telemetryPrefs.cloudConsent === 'opted_out';
+  const toggleChecked = pendingOptIn;
+
+  const handleOpenSettingsClick = () => {
+    if (showOptOutToggle) {
+      setPendingOptIn(true);
+    }
+    onOpenSettings?.();
+  };
   const setLocalOnlyOpen = (open: boolean) => {
     setInternalLocalOnlyOpen(open);
     onLocalOnlyOpenChange?.(open);
@@ -183,6 +206,7 @@ export function Navbar({
                   <Button
                     variant="outline"
                     size="sm"
+                    data-telemetry-settings-target="true"
                     onClick={() => setProfileOpen((prev) => !prev)}
                     aria-expanded={profileOpen}
                     aria-haspopup="menu"
@@ -383,12 +407,32 @@ export function Navbar({
                             role="menuitem"
                             onClick={() => {
                               setProfileOpen(false);
-                              onOpenSettings();
+                              handleOpenSettingsClick();
                             }}
-                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--cream-surface-soft)] transition-colors cursor-pointer"
+                            className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--cream-surface-soft)] transition-colors cursor-pointer"
                           >
-                            <Settings className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                            Settings &amp; Usage Study
+                            <span className="flex items-center gap-2">
+                              <FlaskConical className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                              Settings &amp; Usage Study
+                            </span>
+                            {showOptOutToggle && (
+                              <span
+                                role="presentation"
+                                data-testid="study-opt-out-toggle"
+                                data-checked={toggleChecked ? 'true' : 'false'}
+                                className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors ${
+                                  toggleChecked
+                                    ? 'bg-indigo-600'
+                                    : 'bg-slate-300 dark:bg-slate-600'
+                                }`}
+                              >
+                                <span
+                                  className={`inline-block h-3 w-3 transform rounded-full bg-white shadow-xs transition-transform ${
+                                    toggleChecked ? 'translate-x-3.5' : 'translate-x-0.5'
+                                  }`}
+                                />
+                              </span>
+                            )}
                           </button>
                         )}
                       </div>
@@ -440,12 +484,34 @@ export function Navbar({
           {!effectiveUsername && onOpenSettings && (
             <Button
               variant="outline"
-              size="icon"
-              onClick={onOpenSettings}
+              size={showOptOutToggle ? 'sm' : 'icon'}
+              data-telemetry-settings-target="true"
+              onClick={handleOpenSettingsClick}
               aria-label="Settings and usage study"
-              title="Settings & Usage Study"
+              title={
+                showOptOutToggle
+                  ? 'Usage study opted out — click to review and participate'
+                  : 'Settings & Usage Study'
+              }
+              className={showOptOutToggle ? 'gap-1.5 px-2.5' : undefined}
             >
-              <Settings className="h-4 w-4 text-[var(--text-secondary)]" />
+              <FlaskConical className="h-4 w-4 text-[var(--text-secondary)]" />
+              {showOptOutToggle && (
+                <span
+                  role="presentation"
+                  data-testid="study-opt-out-toggle"
+                  data-checked={toggleChecked ? 'true' : 'false'}
+                  className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors ${
+                    toggleChecked ? 'bg-indigo-600' : 'bg-slate-300 dark:bg-slate-600'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-3 w-3 transform rounded-full bg-white shadow-xs transition-transform ${
+                      toggleChecked ? 'translate-x-3.5' : 'translate-x-0.5'
+                    }`}
+                  />
+                </span>
+              )}
             </Button>
           )}
           {onToggleTheme && (

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
@@ -56,6 +56,74 @@ export function TelemetrySettingsModal({
   const [busy, setBusy] = useState(false);
   const [repoAccess, setRepoAccess] = useState<TelemetryRepoAccessState | null>(null);
   const [repoChecking, setRepoChecking] = useState(false);
+  const [isClosing, setIsClosing] = useState(false);
+  const [closingTransform, setClosingTransform] = useState<{ tx: number; ty: number } | null>(null);
+  const modalCardRef = useRef<HTMLDivElement | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
+
+  const handleDismiss = useCallback(() => {
+    if (isClosing) return;
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const modalEl = modalCardRef.current;
+    const modalRect = modalEl?.getBoundingClientRect();
+
+    let targetRect: DOMRect | null = null;
+    if (typeof document !== 'undefined') {
+      const candidates = document.querySelectorAll<HTMLElement>(
+        '[data-telemetry-settings-target="true"]',
+      );
+      for (const el of candidates) {
+        const rect = el.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          targetRect = rect;
+          break;
+        }
+      }
+    }
+
+    if (
+      prefersReducedMotion ||
+      !modalRect ||
+      modalRect.width === 0 ||
+      modalRect.height === 0 ||
+      !targetRect
+    ) {
+      onClose();
+      return;
+    }
+
+    const tx = targetRect.left + targetRect.width / 2 - (modalRect.left + modalRect.width / 2);
+    const ty = targetRect.top + targetRect.height / 2 - (modalRect.top + modalRect.height / 2);
+    setClosingTransform({ tx, ty });
+    setIsClosing(true);
+
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
+      setIsClosing(false);
+      setClosingTransform(null);
+      onClose();
+    }, 280);
+  }, [isClosing, onClose]);
+
+  useEffect(() => {
+    if (open) {
+      setIsClosing(false);
+      setClosingTransform(null);
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
+    }
+    return () => {
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
+    };
+  }, [open]);
 
   const refreshCounts = useCallback(async () => {
     const [total, unsynced] = await Promise.all([
@@ -94,11 +162,11 @@ export function TelemetrySettingsModal({
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') handleDismiss();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+  }, [open, handleDismiss]);
 
   if (!open) return null;
 
@@ -185,10 +253,26 @@ export function TelemetrySettingsModal({
       aria-label="Settings and Usage Research Study"
     >
       <div
-        className="fixed inset-0 bg-slate-900/50 backdrop-blur-[1px]"
-        onClick={onClose}
+        className={`fixed inset-0 bg-slate-900/50 backdrop-blur-[1px] transition-opacity duration-250 ${
+          isClosing ? 'opacity-0' : 'opacity-100'
+        }`}
+        onClick={handleDismiss}
       />
-      <div className="relative z-10 max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-5 shadow-2xl space-y-4">
+      <div
+        ref={modalCardRef}
+        style={
+          isClosing && closingTransform
+            ? {
+                transform: `translate3d(${closingTransform.tx}px, ${closingTransform.ty}px, 0) scale(0.08)`,
+                opacity: 0,
+                transition:
+                  'transform 280ms cubic-bezier(0.4, 0, 0.2, 1), opacity 240ms ease',
+              }
+            : undefined
+        }
+        className="relative z-10 flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] shadow-2xl will-change-transform"
+      >
+        <div className="flex-1 overflow-y-auto p-5 space-y-4">
         <div className="flex items-start justify-between gap-3">
           <div>
             <h2 className="text-base font-bold text-[var(--text-primary)]">
@@ -200,7 +284,7 @@ export function TelemetrySettingsModal({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleDismiss}
             aria-label="Close settings"
             className="rounded-lg p-1 text-[var(--text-secondary)] hover:bg-[var(--cream-surface-soft)] hover:text-[var(--text-primary)] cursor-pointer"
           >
@@ -432,6 +516,7 @@ export function TelemetrySettingsModal({
             </Button>
           </div>
         </section>
+        </div>
       </div>
     </div>
   );
