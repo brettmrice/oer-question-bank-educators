@@ -40,6 +40,12 @@
       "binding": "DB",
       "database_name": "oer-learner-db",
       "database_id": "eb5b90b1-67cc-4724-8a6e-5f2454164df2"
+    },
+    {
+      "binding": "TELEMETRY_DB",
+      "database_name": "oer-telemetry-db",
+      "database_id": "b815ab32-c0c8-43f2-8799-241ce52e0a50",
+      "migrations_dir": "migrations-telemetry"
     }
   ],
   "observability": {

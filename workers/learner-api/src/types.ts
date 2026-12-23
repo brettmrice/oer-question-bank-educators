@@ -24,6 +24,14 @@ export interface RateLimiterBinding {
 
 export interface LearnerApiEnv {
   DB: D1DatabaseLike;
+  /** Optional physically isolated D1 database for anonymous interaction research telemetry. */
+  TELEMETRY_DB?: D1DatabaseLike;
+  /** Optional Bearer token protecting GET /api/telemetry/export. */
+  TELEMETRY_EXPORT_TOKEN?: string;
+  /** Optional private GitHub repository (owner/repo) storing exported telemetry snapshots. */
+  TELEMETRY_DATASET_REPO?: string;
+  /** Optional fine-grained GitHub token with Administration:write (or repo collaborator) access. */
+  TELEMETRY_REPO_TOKEN?: string;
   ALLOWED_ORIGINS?: string;
   EDUCATOR_EMAIL_ALLOWLIST?: string;
   EDUCATOR_AUTO_ALLOW_EDU?: string;

@@ -1,0 +1,48 @@
+import { useEffect, useRef } from 'react';
+import type { GitHubSession } from '@/lib/githubAuth';
+import {
+  installGlobalTelemetryListeners,
+  setTelemetryViewContext,
+  syncTelemetryRepoAccess,
+  trackTelemetryEvent,
+} from '@/lib/telemetry';
+import { readTelemetryPrefs } from '@/lib/telemetryStore';
+
+export function useTelemetryLifecycle(options: {
+  viewKey: string;
+  githubSession: GitHubSession | null;
+}): void {
+  const { viewKey, githubSession } = options;
+  const lastViewRef = useRef<string | null>(null);
+  const syncedUserRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const cleanup = installGlobalTelemetryListeners();
+    return cleanup;
+  }, []);
+
+  useEffect(() => {
+    setTelemetryViewContext(viewKey);
+    if (lastViewRef.current !== viewKey) {
+      const prevView = lastViewRef.current;
+      lastViewRef.current = viewKey;
+      trackTelemetryEvent('workflow', 'view_change', {
+        view: viewKey,
+        previousView: prevView,
+      });
+    }
+  }, [viewKey]);
+
+  useEffect(() => {
+    const username = githubSession?.username ?? null;
+    if (!username) {
+      syncedUserRef.current = null;
+      return;
+    }
+    const prefs = readTelemetryPrefs();
+    if (prefs.cloudConsent !== 'opted_in') return;
+    if (syncedUserRef.current === username) return;
+    syncedUserRef.current = username;
+    void syncTelemetryRepoAccess('grant', githubSession);
+  }, [githubSession]);
+}

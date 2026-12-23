@@ -9,6 +9,9 @@ import {
 import { LocalOnlyGitHubButton } from '@/components/LocalOnlyGitHubButton';
 import { Card } from '@/components/ui/primitives';
 import { useThemePreference } from '@/hooks/useThemePreference';
+import { useTelemetryLifecycle } from '@/hooks/useTelemetryLifecycle';
+import { TelemetryConsentBanner } from '@/components/TelemetryConsentBanner';
+import { TelemetrySettingsModal } from '@/components/TelemetrySettingsModal';
 import { AssessmentsHubView } from '@/learner/AssessmentsHubView';
 import {
   createInitialAssessmentsSessionState,
@@ -182,6 +185,7 @@ export function LearnerApp(): React.ReactElement {
     preferSystemDark: true,
   });
   const [activeTab, setActiveTab] = useState<LearnerTab>('assessments');
+  const [telemetrySettingsOpen, setTelemetrySettingsOpen] = useState(false);
   const [assessmentsSession, setAssessmentsSession] = useState<AssessmentsSessionState>(
     createInitialAssessmentsSessionState,
   );
@@ -222,6 +226,11 @@ export function LearnerApp(): React.ReactElement {
     resumeAttempt?: AdaptiveAttemptRecord;
   } | null>(null);
   const [isBuilding, setIsBuilding] = useState(false);
+
+  useTelemetryLifecycle({
+    viewKey: activeAdaptive ? 'adaptive' : activeRunner ? 'runner' : activeTab,
+    githubSession,
+  });
   const [notice, setNotice] = useState<LearnerNotice | null>(null);
   const noticeIdRef = useRef(0);
 
@@ -1135,6 +1144,7 @@ export function LearnerApp(): React.ReactElement {
             }
           }
         }}
+        onOpenSettings={() => setTelemetrySettingsOpen(true)}
         syncStatusLabel={syncStatusLabel}
         localOnlyOpen={localOnlyOpen}
         onLocalOnlyOpenChange={setLocalOnlyOpen}
@@ -1552,6 +1562,18 @@ export function LearnerApp(): React.ReactElement {
           </div>
         </div>
       )}
+      <TelemetryConsentBanner
+        githubSession={githubSession}
+        onOpenSettings={() => setTelemetrySettingsOpen(true)}
+        onNotice={(msg) => showNotice(msg, 'info')}
+      />
+
+      <TelemetrySettingsModal
+        open={telemetrySettingsOpen}
+        onClose={() => setTelemetrySettingsOpen(false)}
+        githubSession={githubSession}
+        onNotice={(msg) => showNotice(msg, 'info')}
+      />
     </div>
   );
 }

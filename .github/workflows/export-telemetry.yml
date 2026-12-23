@@ -1,0 +1,61 @@
+name: Export Research Telemetry Dataset
+
+on:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    env:
+      TELEMETRY_EXPORT_URL: ${{ secrets.TELEMETRY_EXPORT_URL }}
+      TELEMETRY_EXPORT_TOKEN: ${{ secrets.TELEMETRY_EXPORT_TOKEN }}
+      TELEMETRY_DATASET_REPO: ${{ secrets.TELEMETRY_DATASET_REPO }}
+      TELEMETRY_DATASET_PUSH_TOKEN: ${{ secrets.TELEMETRY_DATASET_PUSH_TOKEN }}
+    steps:
+      - name: Check secrets configuration
+        id: check
+        run: |
+          if [[ -z "${TELEMETRY_EXPORT_URL}" || -z "${TELEMETRY_EXPORT_TOKEN}" || -z "${TELEMETRY_DATASET_REPO}" || -z "${TELEMETRY_DATASET_PUSH_TOKEN}" ]]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "Telemetry export secrets are not configured; skipping run."
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.check.outputs.configured == 'true'
+
+      - uses: actions/setup-python@v5
+        if: steps.check.outputs.configured == 'true'
+        with:
+          python-version: '3.12'
+
+      - name: Install pyarrow
+        if: steps.check.outputs.configured == 'true'
+        run: pip install pyarrow
+
+      - name: Export telemetry snapshot
+        if: steps.check.outputs.configured == 'true'
+        run: python pipeline/export_telemetry.py --out-dir dataset_out
+
+      - name: Commit snapshot to private dataset repo
+        if: steps.check.outputs.configured == 'true'
+        run: |
+          git clone "https://x-access-token:${TELEMETRY_DATASET_PUSH_TOKEN}@github.com/${TELEMETRY_DATASET_REPO}.git" dataset_repo
+          mkdir -p dataset_repo/latest
+          cp dataset_out/events.parquet dataset_out/events.csv dataset_out/sessions.parquet dataset_out/sessions.csv dataset_out/DATA_DICTIONARY.md dataset_repo/latest/
+          cd dataset_repo
+          git config user.name "oer-telemetry-bot"
+          git config user.email "oer-telemetry-bot@users.noreply.github.com"
+          git add latest/
+          if git diff --cached --quiet; then
+            echo "No telemetry changes to commit."
+          else
+            git commit -m "chore: daily telemetry snapshot ($(date -u +%Y-%m-%d))"
+            git push origin HEAD
+          fi

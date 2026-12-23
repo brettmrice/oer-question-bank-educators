@@ -1,0 +1,520 @@
+import type {
+  D1PreparedStatementLike,
+  LearnerApiEnv,
+  VerifiedGitHubUser,
+} from './types';
+import { json, parseJsonBodyOrError } from './utils';
+
+const MAX_EVENTS_PER_BATCH = 100;
+const MAX_PAYLOAD_BYTES = 4_096;
+const DEFAULT_EXPORT_LIMIT = 5_000;
+const MAX_EXPORT_LIMIT = 10_000;
+
+const ALLOWED_APP_MODES = new Set(['educator', 'learner']);
+const ALLOWED_EVENT_FAMILIES = new Set([
+  'consent',
+  'workflow',
+  'item',
+  'search',
+  'friction',
+  'pointer',
+]);
+
+const FORBIDDEN_PAYLOAD_KEYS = new Set([
+  'email',
+  'emails',
+  'rawquery',
+  'query',
+  'searchtext',
+  'questiontext',
+  'stem',
+  'quiztitle',
+  'coursetitle',
+  'coursename',
+  'githublogin',
+  'username',
+  'displayname',
+  'studentidentifier',
+  'token',
+  'accesstoken',
+  'authorization',
+]);
+
+interface TelemetryEventRow {
+  id: string;
+  participant_id: string;
+  session_id: string;
+  app_mode: string;
+  consent_version: string;
+  event_name: string;
+  event_family: string;
+  client_ts: string;
+  received_at: string;
+  backfilled: number;
+  viewport_class: string | null;
+  theme: string | null;
+  app_version: string | null;
+  payload_json: string;
+}
+
+interface IncomingTelemetryEvent {
+  id?: unknown;
+  participantId?: unknown;
+  participant_id?: unknown;
+  sessionId?: unknown;
+  session_id?: unknown;
+  appMode?: unknown;
+  app_mode?: unknown;
+  consentVersion?: unknown;
+  consent_version?: unknown;
+  eventName?: unknown;
+  event_name?: unknown;
+  eventFamily?: unknown;
+  event_family?: unknown;
+  clientTs?: unknown;
+  client_ts?: unknown;
+  backfilled?: unknown;
+  viewportClass?: unknown;
+  viewport_class?: unknown;
+  theme?: unknown;
+  appVersion?: unknown;
+  app_version?: unknown;
+  payload?: unknown;
+}
+
+function asTrimmedString(value: unknown, maxLen: number): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > maxLen) return null;
+  return trimmed;
+}
+
+function isSafeIsoTimestamp(value: string): boolean {
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed);
+}
+
+function hasForbiddenKey(obj: unknown, depth = 0): boolean {
+  if (depth > 4 || !obj || typeof obj !== 'object') return false;
+  if (Array.isArray(obj)) {
+    return obj.some((item) => hasForbiddenKey(item, depth + 1));
+  }
+  for (const [key, val] of Object.entries(obj as Record<string, unknown>)) {
+    if (FORBIDDEN_PAYLOAD_KEYS.has(key.toLowerCase())) {
+      return true;
+    }
+    if (val && typeof val === 'object' && hasForbiddenKey(val, depth + 1)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function constantTimeEquals(a: string, b: string): boolean {
+  const aBytes = new TextEncoder().encode(a);
+  const bBytes = new TextEncoder().encode(b);
+  if (aBytes.length !== bBytes.length) return false;
+  let diff = 0;
+  for (let i = 0; i < aBytes.length; i += 1) {
+    diff |= aBytes[i] ^ bBytes[i];
+  }
+  return diff === 0;
+}
+
+function escapeCsvCell(value: unknown): string {
+  const str = value === null || value === undefined ? '' : String(value);
+  if (/[",\r\n]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+function parseRepoSlug(raw: string | undefined): { owner: string; repo: string; url: string } | null {
+  if (!raw) return null;
+  const trimmed = raw.trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\/+$/, '');
+  const parts = trimmed.split('/').filter(Boolean);
+  if (parts.length !== 2) return null;
+  const [owner, repo] = parts;
+  if (!/^[A-Za-z0-9_.-]+$/.test(owner) || !/^[A-Za-z0-9_.-]+$/.test(repo)) return null;
+  return {
+    owner,
+    repo,
+    url: `https://github.com/${owner}/${repo}`,
+  };
+}
+
+function githubHeaders(token: string): Record<string, string> {
+  return {
+    Accept: 'application/vnd.github+json',
+    Authorization: `Bearer ${token}`,
+    'User-Agent': 'oer-learner-api-telemetry',
+    'X-GitHub-Api-Version': '2022-11-28',
+  };
+}
+
+function normalizeEvent(
+  raw: IncomingTelemetryEvent,
+  receivedAt: string,
+): { ok: true; values: unknown[] } | { ok: false } {
+  const id = asTrimmedString(raw.id, 128);
+  const participantId = asTrimmedString(raw.participantId ?? raw.participant_id, 128);
+  const sessionId = asTrimmedString(raw.sessionId ?? raw.session_id, 128);
+  const appMode = asTrimmedString(raw.appMode ?? raw.app_mode, 32);
+  const consentVersion = asTrimmedString(raw.consentVersion ?? raw.consent_version, 64);
+  const eventName = asTrimmedString(raw.eventName ?? raw.event_name, 96);
+  const eventFamily = asTrimmedString(raw.eventFamily ?? raw.event_family, 32);
+  const clientTs = asTrimmedString(raw.clientTs ?? raw.client_ts, 64);
+
+  if (
+    !id ||
+    !participantId ||
+    !sessionId ||
+    !appMode ||
+    !ALLOWED_APP_MODES.has(appMode) ||
+    !consentVersion ||
+    !eventName ||
+    !eventFamily ||
+    !ALLOWED_EVENT_FAMILIES.has(eventFamily) ||
+    !clientTs ||
+    !isSafeIsoTimestamp(clientTs)
+  ) {
+    return { ok: false };
+  }
+
+  const rawPayload =
+    raw.payload && typeof raw.payload === 'object' && !Array.isArray(raw.payload)
+      ? raw.payload
+      : {};
+  if (hasForbiddenKey(rawPayload)) {
+    return { ok: false };
+  }
+
+  const payloadJson = JSON.stringify(rawPayload);
+  if (payloadJson.length > MAX_PAYLOAD_BYTES) {
+    return { ok: false };
+  }
+
+  const backfilled = raw.backfilled === true || raw.backfilled === 1 ? 1 : 0;
+  const viewportClass = asTrimmedString(raw.viewportClass ?? raw.viewport_class, 24);
+  const theme = asTrimmedString(raw.theme, 16);
+  const appVersion = asTrimmedString(raw.appVersion ?? raw.app_version, 32);
+
+  return {
+    ok: true,
+    values: [
+      id,
+      participantId,
+      sessionId,
+      appMode,
+      consentVersion,
+      eventName,
+      eventFamily,
+      new Date(Date.parse(clientTs)).toISOString(),
+      receivedAt,
+      backfilled,
+      viewportClass,
+      theme,
+      appVersion,
+      payloadJson,
+    ],
+  };
+}
+
+export async function handlePublicTelemetryRoute(
+  request: Request,
+  url: URL,
+  path: string,
+  env: LearnerApiEnv,
+  corsHeaders: Record<string, string>,
+): Promise<Response | null> {
+  if (path === '/api/telemetry/events') {
+    if (request.method !== 'POST') {
+      return json({ error: 'method_not_allowed' }, 405, corsHeaders);
+    }
+    if (!env.TELEMETRY_DB) {
+      return json({ error: 'telemetry_disabled' }, 503, corsHeaders);
+    }
+
+    const parsed = await parseJsonBodyOrError<{ events?: unknown }>(request, corsHeaders, 262_144);
+    if (!parsed.ok) return parsed.response;
+
+    const events = parsed.data?.events;
+    if (!Array.isArray(events)) {
+      return json({ error: 'invalid_events_array' }, 400, corsHeaders);
+    }
+    if (events.length === 0) {
+      return json({ accepted: 0, skipped: 0 }, 202, corsHeaders);
+    }
+    if (events.length > MAX_EVENTS_PER_BATCH) {
+      return json({ error: 'batch_too_large', max: MAX_EVENTS_PER_BATCH }, 400, corsHeaders);
+    }
+
+    const receivedAt = new Date().toISOString();
+    const statements: D1PreparedStatementLike[] = [];
+    let skipped = 0;
+
+    for (const item of events) {
+      if (!item || typeof item !== 'object') {
+        skipped += 1;
+        continue;
+      }
+      const normalized = normalizeEvent(item as IncomingTelemetryEvent, receivedAt);
+      if (!normalized.ok) {
+        skipped += 1;
+        continue;
+      }
+      statements.push(
+        env.TELEMETRY_DB.prepare(
+          `INSERT OR IGNORE INTO telemetry_events (
+            id, participant_id, session_id, app_mode, consent_version,
+            event_name, event_family, client_ts, received_at, backfilled,
+            viewport_class, theme, app_version, payload_json
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).bind(...normalized.values),
+      );
+    }
+
+    if (statements.length > 0) {
+      await env.TELEMETRY_DB.batch(statements);
+    }
+
+    return json({ accepted: statements.length, skipped }, 202, corsHeaders);
+  }
+
+  if (path === '/api/telemetry/export') {
+    if (request.method !== 'GET') {
+      return json({ error: 'method_not_allowed' }, 405, corsHeaders);
+    }
+    if (!env.TELEMETRY_DB) {
+      return json({ error: 'telemetry_disabled' }, 503, corsHeaders);
+    }
+    const configuredToken = env.TELEMETRY_EXPORT_TOKEN?.trim();
+    if (!configuredToken) {
+      return json({ error: 'export_not_configured' }, 503, corsHeaders);
+    }
+    const authHeader = request.headers.get('Authorization') ?? '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!token || !constantTimeEquals(token, configuredToken)) {
+      return json({ error: 'unauthorized' }, 401, corsHeaders);
+    }
+
+    const since = asTrimmedString(url.searchParams.get('since'), 64);
+    const until = asTrimmedString(url.searchParams.get('until'), 64);
+    const cursor = asTrimmedString(url.searchParams.get('cursor'), 200);
+    const format = (url.searchParams.get('format') ?? 'ndjson').toLowerCase();
+    const rawLimit = Number(url.searchParams.get('limit') ?? DEFAULT_EXPORT_LIMIT);
+    const limit =
+      Number.isFinite(rawLimit) && rawLimit >= 1
+        ? Math.min(Math.floor(rawLimit), MAX_EXPORT_LIMIT)
+        : DEFAULT_EXPORT_LIMIT;
+
+    const where: string[] = [];
+    const binds: unknown[] = [];
+
+    if (since && isSafeIsoTimestamp(since)) {
+      where.push('received_at >= ?');
+      binds.push(new Date(Date.parse(since)).toISOString());
+    }
+    if (until && isSafeIsoTimestamp(until)) {
+      where.push('received_at <= ?');
+      binds.push(new Date(Date.parse(until)).toISOString());
+    }
+    if (cursor) {
+      const sep = cursor.indexOf('|');
+      if (sep > 0) {
+        const cursorTs = cursor.slice(0, sep);
+        const cursorId = cursor.slice(sep + 1);
+        where.push('(received_at > ? OR (received_at = ? AND id > ?))');
+        binds.push(cursorTs, cursorTs, cursorId);
+      }
+    }
+
+    const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+    const querySql = `
+      SELECT id, participant_id, session_id, app_mode, consent_version,
+             event_name, event_family, client_ts, received_at, backfilled,
+             viewport_class, theme, app_version, payload_json
+      FROM telemetry_events
+      ${whereSql}
+      ORDER BY received_at ASC, id ASC
+      LIMIT ?
+    `;
+
+    const result = await env.TELEMETRY_DB.prepare(querySql)
+      .bind(...binds, limit + 1)
+      .all<TelemetryEventRow>();
+    const rows = result.results ?? [];
+    const hasMore = rows.length > limit;
+    const pageRows = hasMore ? rows.slice(0, limit) : rows;
+    const nextCursor =
+      hasMore && pageRows.length > 0
+        ? `${pageRows[pageRows.length - 1].received_at}|${pageRows[pageRows.length - 1].id}`
+        : null;
+
+    const headers: Record<string, string> = {
+      ...corsHeaders,
+      'Cache-Control': 'no-store',
+    };
+    if (nextCursor) {
+      headers['X-Next-Cursor'] = nextCursor;
+    }
+
+    if (format === 'csv') {
+      const columns: Array<keyof TelemetryEventRow> = [
+        'id',
+        'participant_id',
+        'session_id',
+        'app_mode',
+        'consent_version',
+        'event_name',
+        'event_family',
+        'client_ts',
+        'received_at',
+        'backfilled',
+        'viewport_class',
+        'theme',
+        'app_version',
+        'payload_json',
+      ];
+      const lines = [columns.join(',')];
+      for (const row of pageRows) {
+        lines.push(columns.map((col) => escapeCsvCell(row[col])).join(','));
+      }
+      return new Response(lines.join('\n') + '\n', {
+        status: 200,
+        headers: {
+          ...headers,
+          'Content-Type': 'text/csv; charset=utf-8',
+        },
+      });
+    }
+
+    const ndjson = pageRows.map((row) => JSON.stringify(row)).join('\n');
+    return new Response(ndjson ? `${ndjson}\n` : '', {
+      status: 200,
+      headers: {
+        ...headers,
+        'Content-Type': 'application/x-ndjson; charset=utf-8',
+      },
+    });
+  }
+
+  return null;
+}
+
+async function checkCollaboratorStatus(
+  repo: { owner: string; repo: string; url: string },
+  token: string,
+  username: string,
+  fetchFn: typeof fetch,
+): Promise<'active' | 'invited' | 'none'> {
+  const headers = githubHeaders(token);
+  const collabRes = await fetchFn(
+    `https://api.github.com/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.repo)}/collaborators/${encodeURIComponent(username)}`,
+    { method: 'GET', headers },
+  );
+  if (collabRes.status === 204) {
+    return 'active';
+  }
+
+  const invitesRes = await fetchFn(
+    `https://api.github.com/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.repo)}/invitations?per_page=100`,
+    { method: 'GET', headers },
+  );
+  if (invitesRes.ok) {
+    const invites = (await invitesRes.json()) as Array<{
+      id: number;
+      invitee?: { login?: string };
+    }>;
+    const targetLower = username.toLowerCase();
+    if (invites.some((inv) => inv.invitee?.login?.toLowerCase() === targetLower)) {
+      return 'invited';
+    }
+  }
+  return 'none';
+}
+
+export async function handleTelemetryRepoAccessRoute(
+  request: Request,
+  path: string,
+  env: LearnerApiEnv,
+  user: VerifiedGitHubUser,
+  corsHeaders: Record<string, string>,
+  fetchFn: typeof fetch = fetch,
+): Promise<Response | null> {
+  if (path !== '/api/telemetry/repo-access') return null;
+
+  const repo = parseRepoSlug(env.TELEMETRY_DATASET_REPO);
+  const token = env.TELEMETRY_REPO_TOKEN?.trim();
+  if (!repo || !token) {
+    return json(
+      { configured: false, status: 'unconfigured', repoUrl: null },
+      200,
+      corsHeaders,
+    );
+  }
+
+  const headers = githubHeaders(token);
+  const baseUrl = `https://api.github.com/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.repo)}`;
+
+  if (request.method === 'GET') {
+    const status = await checkCollaboratorStatus(repo, token, user.githubLogin, fetchFn);
+    return json({ configured: true, status, repoUrl: repo.url }, 200, corsHeaders);
+  }
+
+  if (request.method === 'POST') {
+    const putRes = await fetchFn(
+      `${baseUrl}/collaborators/${encodeURIComponent(user.githubLogin)}`,
+      {
+        method: 'PUT',
+        headers: {
+          ...headers,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ permission: 'pull' }),
+      },
+    );
+    if (putRes.status === 204) {
+      return json({ configured: true, status: 'active', repoUrl: repo.url }, 200, corsHeaders);
+    }
+    if (putRes.status === 201) {
+      return json({ configured: true, status: 'invited', repoUrl: repo.url }, 200, corsHeaders);
+    }
+    return json(
+      { configured: true, error: 'github_invite_failed', status: 'error', repoUrl: repo.url },
+      502,
+      corsHeaders,
+    );
+  }
+
+  if (request.method === 'DELETE') {
+    await fetchFn(`${baseUrl}/collaborators/${encodeURIComponent(user.githubLogin)}`, {
+      method: 'DELETE',
+      headers,
+    });
+
+    const invitesRes = await fetchFn(`${baseUrl}/invitations?per_page=100`, {
+      method: 'GET',
+      headers,
+    });
+    if (invitesRes.ok) {
+      const invites = (await invitesRes.json()) as Array<{
+        id: number;
+        invitee?: { login?: string };
+      }>;
+      const targetLower = user.githubLogin.toLowerCase();
+      for (const inv of invites) {
+        if (inv.invitee?.login?.toLowerCase() === targetLower) {
+          await fetchFn(`${baseUrl}/invitations/${inv.id}`, {
+            method: 'DELETE',
+            headers,
+          });
+        }
+      }
+    }
+
+    return json({ configured: true, status: 'none', repoUrl: repo.url }, 200, corsHeaders);
+  }
+
+  return json({ error: 'method_not_allowed' }, 405, corsHeaders);
+}

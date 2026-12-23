@@ -12,6 +12,9 @@ import React, {
 } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useThemePreference } from '@/hooks/useThemePreference';
+import { useTelemetryLifecycle } from '@/hooks/useTelemetryLifecycle';
+import { TelemetryConsentBanner } from '@/components/TelemetryConsentBanner';
+import { TelemetrySettingsModal } from '@/components/TelemetrySettingsModal';
 import {
   AlertCircle,
   ChevronsLeft,
@@ -276,6 +279,7 @@ export function App(): React.ReactElement {
     'explore',
   );
   const [quizManagerOpen, setQuizManagerOpen] = useState<boolean>(false);
+  const [telemetrySettingsOpen, setTelemetrySettingsOpen] = useState<boolean>(false);
 
   // Phase 4: Multi-Quiz & Marks State (IndexedDB)
   const [quizzes, setQuizzes] = useState<QuizWorkspaceRecord[]>([]);
@@ -358,6 +362,11 @@ export function App(): React.ReactElement {
 
   // Phase 5: GitHub Auth, Feedback Drawer & Errata Modal State
   const [githubSession, setGithubSession] = useState<GitHubSession | null>(null);
+
+  useTelemetryLifecycle({
+    viewKey: activeView,
+    githubSession,
+  });
   const [githubAuthBusy, setGithubAuthBusy] = useState<boolean>(false);
   const [localOnlyModalOpen, setLocalOnlyModalOpen] = useState<boolean>(false);
   const [localGuestSnapshot, setLocalGuestSnapshot] = useState<LocalGuestSnapshot | null>(null);
@@ -2799,8 +2808,9 @@ export function App(): React.ReactElement {
           onSelectView={() => {}}
           onOpenSemanticModal={() => {}}
           onOpenQuizManager={() => setQuizManagerOpen(true)}
-        onOpenCourses={() => setActiveView('courses')}
+          onOpenCourses={() => setActiveView('courses')}
           onOpenFeedback={() => setFeedbackDrawerOpen(true)}
+          onOpenSettings={() => setTelemetrySettingsOpen(true)}
           onGitHubLogin={(options) => {
             if (githubSession) {
               setFeedbackDrawerOpen(true);
@@ -2892,6 +2902,7 @@ export function App(): React.ReactElement {
         onOpenQuizManager={() => setQuizManagerOpen(true)}
         onOpenCourses={() => setActiveView('courses')}
         onOpenFeedback={() => setFeedbackDrawerOpen(true)}
+        onOpenSettings={() => setTelemetrySettingsOpen(true)}
         onGitHubLogin={(options) => {
           if (githubSession) {
             setQuizManagerOpen(true);
@@ -4176,6 +4187,19 @@ export function App(): React.ReactElement {
       )}
 
       <TruncatedTextTooltip />
+
+      <TelemetryConsentBanner
+        githubSession={githubSession}
+        onOpenSettings={() => setTelemetrySettingsOpen(true)}
+        onNotice={showNotice}
+      />
+
+      <TelemetrySettingsModal
+        open={telemetrySettingsOpen}
+        onClose={() => setTelemetrySettingsOpen(false)}
+        githubSession={githubSession}
+        onNotice={showNotice}
+      />
     </div>
   );
 }

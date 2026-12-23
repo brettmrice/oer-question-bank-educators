@@ -4,6 +4,7 @@ import { authenticateGitHub, clearAuthCacheForTests, ensureLearnerRow } from './
 import { handleBenchmarksRoute } from './benchmarks';
 import { handleEducatorRoute } from './educator';
 import { handleEnrollmentsAndProfileRoute } from './enrollments';
+import { handlePublicTelemetryRoute, handleTelemetryRepoAccessRoute } from './telemetry';
 import type {
   D1DatabaseLike,
   D1PreparedStatementLike,
@@ -78,6 +79,16 @@ export async function handleLearnerApiRequest(
     const benchmarkRes = await handleBenchmarksRoute(request, path, env, corsHeaders);
     if (benchmarkRes) return benchmarkRes;
 
+    // Public anonymous telemetry ingestion & secret-token export
+    const publicTelemetryRes = await handlePublicTelemetryRoute(
+      request,
+      url,
+      path,
+      env,
+      corsHeaders,
+    );
+    if (publicTelemetryRes) return publicTelemetryRes;
+
     // Authenticated Routes
     const authResult = await authenticateGitHub(request, env, fetchFn);
     if (!authResult.ok) {
@@ -106,6 +117,16 @@ export async function handleLearnerApiRequest(
 
     const educatorRes = await handleEducatorRoute(request, path, env, user, corsHeaders);
     if (educatorRes) return educatorRes;
+
+    const repoAccessRes = await handleTelemetryRepoAccessRoute(
+      request,
+      path,
+      env,
+      user,
+      corsHeaders,
+      fetchFn,
+    );
+    if (repoAccessRes) return repoAccessRes;
 
     return json({ error: 'not_found' }, 404, corsHeaders);
   } catch (err) {

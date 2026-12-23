@@ -13,6 +13,7 @@ import {
   LogIn,
   LogOut,
   Moon,
+  Settings,
   Sun,
   User,
   X,
@@ -43,6 +44,7 @@ export interface LearnerNavbarProps {
   onGitHubLogout: (options?: { clearUserCache?: boolean }) => void;
   contributeBenchmarks: boolean;
   onToggleBenchmarks: (next: boolean) => void;
+  onOpenSettings?: () => void;
   syncStatusLabel?: string | null;
   localOnlyOpen?: boolean;
   onLocalOnlyOpenChange?: (open: boolean) => void;
@@ -71,6 +73,7 @@ export function LearnerNavbar({
   onGitHubLogout,
   contributeBenchmarks,
   onToggleBenchmarks,
+  onOpenSettings,
   syncStatusLabel,
   localOnlyOpen: controlledLocalOnlyOpen,
   onLocalOnlyOpenChange,
@@ -308,6 +311,20 @@ export function LearnerNavbar({
                           </span>
                           <ExternalLink className="h-3 w-3 text-[var(--text-secondary)]" />
                         </a>
+                        {onOpenSettings && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setProfileOpen(false);
+                              onOpenSettings();
+                            }}
+                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--cream-surface-soft)] transition-colors cursor-pointer"
+                          >
+                            <Settings className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                            Settings &amp; Usage Study
+                          </button>
+                        )}
                       </div>
 
                       <Separator />
@@ -348,6 +365,18 @@ export function LearnerNavbar({
                 />
               )}
             </div>
+
+            {!githubSession && onOpenSettings && (
+              <Button
+                variant="outline"
+                size="icon"
+                onClick={onOpenSettings}
+                aria-label="Settings and usage study"
+                title="Settings & Usage Study"
+              >
+                <Settings className="h-4 w-4 text-[var(--text-secondary)]" />
+              </Button>
+            )}
 
             <Button
               variant="outline"

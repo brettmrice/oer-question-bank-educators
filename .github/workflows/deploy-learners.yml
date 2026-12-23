@@ -55,6 +55,9 @@ jobs:
           VITE_GITHUB_CLIENT_ID: ${{ vars.VITE_LEARNER_GITHUB_CLIENT_ID || vars.VITE_GITHUB_CLIENT_ID || '' }}
           VITE_OAUTH_RELAY_URL: ${{ vars.VITE_OAUTH_RELAY_URL || '' }}
           VITE_LEARNER_API_URL: ${{ vars.VITE_LEARNER_API_URL || '' }}
+          VITE_TELEMETRY_ENABLED: ${{ vars.VITE_TELEMETRY_ENABLED || 'false' }}
+          VITE_TELEMETRY_API_URL: ${{ vars.VITE_TELEMETRY_API_URL || '' }}
+          VITE_TELEMETRY_DATASET_REPO_URL: ${{ vars.VITE_TELEMETRY_DATASET_REPO_URL || '' }}
         run: npm run build:learner
 
       - name: Write custom domain CNAME and .nojekyll

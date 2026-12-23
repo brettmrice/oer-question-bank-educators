@@ -9,6 +9,7 @@ import {
   LogOut,
   MessageCircle,
   Moon,
+  Settings,
   Sun,
   User,
   X,
@@ -43,6 +44,7 @@ export interface NavbarProps {
   onOpenQuizManager: () => void;
   onOpenCourses?: () => void;
   onOpenFeedback: () => void;
+  onOpenSettings?: () => void;
   onGitHubLogin?: (options?: { sharedDevice?: boolean }) => void;
   onGitHubLogout?: (options?: { clearUserCache?: boolean }) => void;
   onClearLocalData?: () => Promise<void> | void;
@@ -63,6 +65,7 @@ export function Navbar({
   onOpenQuizManager,
   onOpenCourses,
   onOpenFeedback,
+  onOpenSettings,
   onGitHubLogin,
   onGitHubLogout,
   onClearLocalData,
@@ -374,6 +377,20 @@ export function Navbar({
                           <MessageCircle className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
                           Feedback &amp; My Activity
                         </button>
+                        {onOpenSettings && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setProfileOpen(false);
+                              onOpenSettings();
+                            }}
+                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--cream-surface-soft)] transition-colors cursor-pointer"
+                          >
+                            <Settings className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                            Settings &amp; Usage Study
+                          </button>
+                        )}
                       </div>
 
                       {onGitHubLogout && (
@@ -419,6 +436,17 @@ export function Navbar({
                 />
               )}
             </div>
+          )}
+          {!effectiveUsername && onOpenSettings && (
+            <Button
+              variant="outline"
+              size="icon"
+              onClick={onOpenSettings}
+              aria-label="Settings and usage study"
+              title="Settings & Usage Study"
+            >
+              <Settings className="h-4 w-4 text-[var(--text-secondary)]" />
+            </Button>
           )}
           {onToggleTheme && (
             <Button

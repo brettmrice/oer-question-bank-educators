@@ -11,6 +11,7 @@ import {
 import { FormattedText } from '@/components/FormattedText';
 import { Badge, Button, Card } from '@/components/ui/primitives';
 import { selectNextEndlessPoolQuestion } from '@/lib/adaptiveEngine';
+import { trackTelemetryEvent } from '@/lib/telemetry';
 import type { LearnerAttemptItemRecord, LearnerAttemptRecord } from '@/lib/db';
 import type { QuestionBenchmark } from '@/lib/learnerApi';
 import { canRevealAttemptFeedback } from '@/lib/learnerAttemptStore';
@@ -385,6 +386,14 @@ export function LearnerExamRunner({
     setSubmitted(true);
     setStage('running');
     const record = buildAttemptRecord('completed', finalTimes);
+    trackTelemetryEvent('item', 'exam_submit', {
+      mode,
+      sourceType,
+      totalQuestions: record.totalQuestions,
+      answeredCount: Object.values(answers).filter(Boolean).length,
+      flaggedCount: Object.values(flagged).filter(Boolean).length,
+      elapsedSeconds: record.elapsedSeconds,
+    });
     const saved = await onComplete(record);
     if (saved && typeof saved === 'object') {
       setGradedResult({
@@ -405,6 +414,18 @@ export function LearnerExamRunner({
 
   const navigateTo = (nextIdx: number, preferSameOrEasier = false) => {
     if (nextIdx < 0) return;
+    if (activeQuestion && !reviewMode) {
+      const dwellMs = Math.max(0, Date.now() - questionStartMsRef.current);
+      trackTelemetryEvent('item', 'item_dwell', {
+        questionId: activeQuestion.id,
+        disciplineCode: activeQuestion.disciplineCode,
+        topicCode: activeQuestion.topicCode,
+        dwellMs,
+        direction: nextIdx > currentIndex ? 'forward' : 'backward',
+        answered: Boolean(answers[activeKey]),
+        flagged: Boolean(flagged[activeKey]),
+      });
+    }
     if (reviewMode) {
       if (nextIdx >= activeQuestionsList.length) return;
       setCurrentIndex(nextIdx);
@@ -790,7 +811,17 @@ export function LearnerExamRunner({
           onOpenReviewScreen={() => setStage('review')}
           showCheckAnswer={showCheckAnswer}
           checkAnswerDisabled={!hasSelectedCurrent}
-          onCheckAnswer={() => setChecked((p) => ({ ...p, [activeKey]: true }))}
+          onCheckAnswer={() => {
+            setChecked((p) => ({ ...p, [activeKey]: true }));
+            if (activeQuestion) {
+              trackTelemetryEvent('item', 'item_check_answer', {
+                questionId: activeQuestion.id,
+                disciplineCode: activeQuestion.disciplineCode,
+                topicCode: activeQuestion.topicCode,
+                mode,
+              });
+            }
+          }}
           nextLabel={nextLabel}
           nextDisabled={nextDisabled}
           onNext={handleNextAction}
@@ -815,7 +846,16 @@ export function LearnerExamRunner({
           currentFlagged={Boolean(flagged[activeKey])}
           onToggleFlag={() => {
             if (reviewMode) return;
-            setFlagged((p) => ({ ...p, [activeKey]: !p[activeKey] }));
+            const nextFlag = !flagged[activeKey];
+            setFlagged((p) => ({ ...p, [activeKey]: nextFlag }));
+            if (activeQuestion) {
+              trackTelemetryEvent('item', 'item_flag_toggle', {
+                questionId: activeQuestion.id,
+                disciplineCode: activeQuestion.disciplineCode,
+                topicCode: activeQuestion.topicCode,
+                flagged: nextFlag,
+              });
+            }
           }}
           hideFlagButton={reviewMode}
           hideProgressBar={reviewMode}

@@ -38,7 +38,10 @@ export function BlueprintBalanceMeter({
   };
 
   return (
-    <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)] p-4 space-y-4">
+    <div
+      data-telemetry-hover="blueprint_balance_meter"
+      className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)] p-4 space-y-4"
+    >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <Target className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { trackTelemetryEvent } from '@/lib/telemetry';
 import {
   sanitizeFilename,
   triggerBlobDownload,
@@ -96,9 +97,23 @@ export function useQuizFileExporters({
 
   const runExport = async (formatKey: string, task: () => Promise<void>) => {
     setBusyFormat(formatKey);
+    const startedAt = Date.now();
     try {
       await task();
+      trackTelemetryEvent('workflow', 'quiz_export', {
+        format: formatKey,
+        exportMode,
+        includeAnswerKey,
+        questionCount: questions.length,
+        durationMs: Date.now() - startedAt,
+        hasGroups,
+        hasPoolGroups,
+      });
     } catch (err) {
+      trackTelemetryEvent('friction', 'quiz_export_failed', {
+        format: formatKey,
+        errorName: err instanceof Error ? err.name : 'Error',
+      });
       onNotice?.(
         err instanceof Error ? `Export failed: ${err.message}` : 'Failed to export quiz.',
       );

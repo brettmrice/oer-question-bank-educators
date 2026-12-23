@@ -2,6 +2,9 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Copy,
   ExternalLink,
   KeyRound,
   LogOut,
@@ -13,6 +16,18 @@ import {
 } from 'lucide-react';
 import { GitHubIcon } from '@/components/ui/GitHubIcon';
 import { getGitHubConfig } from '@/config/github';
+import {
+  TELEMETRY_DEFAULT_ISSUE_EVENTS,
+  TELEMETRY_MAX_ISSUE_EVENTS,
+} from '@/config/telemetry';
+import {
+  formatDiagnosticEventsJson,
+  formatDiagnosticTelemetryMarkdown,
+} from '@/lib/telemetry';
+import {
+  getRecentLocalTelemetryEvents,
+  type LocalTelemetryRow,
+} from '@/lib/telemetryStore';
 import {
   buildFallbackIssueUrl,
   createGitHubIssue,
@@ -164,6 +179,13 @@ export function FeedbackDrawer({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [createdIssue, setCreatedIssue] = useState<{ number: number; url: string } | null>(null);
 
+  // Diagnostic telemetry attachment state
+  const [attachTelemetry, setAttachTelemetry] = useState(false);
+  const [telemetryCount, setTelemetryCount] = useState<number>(TELEMETRY_DEFAULT_ISSUE_EVENTS);
+  const [telemetryPreviewOpen, setTelemetryPreviewOpen] = useState(false);
+  const [recentTelemetryEvents, setRecentTelemetryEvents] = useState<LocalTelemetryRow[]>([]);
+  const [copiedTelemetry, setCopiedTelemetry] = useState(false);
+
   // Live Tracker state
   const [trackerLabel, setTrackerLabel] = useState<string>('all');
   const [trackerState, setTrackerState] = useState<'open' | 'closed' | 'all'>('open');
@@ -182,6 +204,23 @@ export function FeedbackDrawer({
       setActiveTab(initialTab);
     }
   }, [open, initialTab]);
+
+  // Auto-check diagnostic telemetry attachment when switching to Bug Report.
+  useEffect(() => {
+    setAttachTelemetry(categoryId === 'bug');
+  }, [categoryId]);
+
+  useEffect(() => {
+    if (!open || !attachTelemetry) return;
+    let active = true;
+    const clamped = Math.max(1, Math.min(TELEMETRY_MAX_ISSUE_EVENTS, Math.floor(telemetryCount || 1)));
+    void getRecentLocalTelemetryEvents(clamped).then((events) => {
+      if (active) setRecentTelemetryEvents(events);
+    });
+    return () => {
+      active = false;
+    };
+  }, [open, attachTelemetry, telemetryCount]);
 
   const loadTracker = useCallback(async () => {
     setTrackerLoading(true);
@@ -273,9 +312,18 @@ export function FeedbackDrawer({
     setSubmitError(null);
     setCreatedIssue(null);
     try {
+      const clampedCount = Math.max(
+        1,
+        Math.min(TELEMETRY_MAX_ISSUE_EVENTS, Math.floor(telemetryCount || 1)),
+      );
+      const eventsToAttach = attachTelemetry
+        ? await getRecentLocalTelemetryEvents(clampedCount)
+        : [];
+      const diagnosticSection = formatDiagnosticTelemetryMarkdown(eventsToAttach);
+      const baseBody = issueBody.trim() || '_Submitted via MLS OER Feedback Drawer._';
       const created = await createGitHubIssue(githubSession.accessToken, {
         title: issueTitle.trim(),
-        body: issueBody.trim() || '_Submitted via MLS OER Feedback Drawer._',
+        body: diagnosticSection ? `${baseBody}\n${diagnosticSection}` : baseBody,
         labels: [selectedCategory.apiLabel],
       });
       setCreatedIssue({ number: created.number, url: created.html_url });
@@ -289,11 +337,29 @@ export function FeedbackDrawer({
     }
   };
 
+  const fallbackBody =
+    attachTelemetry && recentTelemetryEvents.length > 0
+      ? `${issueBody.trim()}\n\n_Diagnostic telemetry log (${recentTelemetryEvents.length} events) copied separately — paste below._`.trim()
+      : issueBody.trim();
+
   const fallbackIssueHref = buildFallbackIssueUrl({
     title: issueTitle.trim() || `[${selectedCategory.label}] `,
-    body: issueBody.trim(),
+    body: fallbackBody,
     labels: [selectedCategory.apiLabel],
   });
+
+  const handleCopyDiagnosticLog = async () => {
+    const md = formatDiagnosticTelemetryMarkdown(recentTelemetryEvents);
+    if (!md) return;
+    try {
+      await navigator.clipboard.writeText(md);
+      setCopiedTelemetry(true);
+      onNotice?.('Copied diagnostic telemetry log to clipboard.');
+      setTimeout(() => setCopiedTelemetry(false), 2500);
+    } catch {
+      onNotice?.('Could not copy diagnostic log.');
+    }
+  };
 
   return (
     <Drawer
@@ -499,6 +565,101 @@ export function FeedbackDrawer({
                 placeholder={selectedCategory.placeholder}
                 className="w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-3 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
               />
+            </div>
+
+            <div className="rounded-lg border border-[var(--border-color)] bg-[var(--bg-primary)] p-3 space-y-2.5">
+              <label className="flex cursor-pointer items-start gap-2 text-xs">
+                <input
+                  type="checkbox"
+                  checked={attachTelemetry}
+                  onChange={(e) => setAttachTelemetry(e.target.checked)}
+                  className="mt-0.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                />
+                <span className="flex flex-col">
+                  <span className="font-medium text-[var(--text-primary)]">
+                    Attach recent local telemetry events for troubleshooting
+                  </span>
+                  <span className="text-[11px] text-[var(--text-secondary)]">
+                    Metadata-only (no personal info or typed text). Automatically selected for Bug Reports.
+                  </span>
+                </span>
+              </label>
+
+              {attachTelemetry && (
+                <div className="space-y-2 pl-5">
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <span className="text-[var(--text-secondary)] mr-1">Last:</span>
+                    {[25, 50, 100].map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setTelemetryCount(preset)}
+                        className={`rounded border px-2 py-0.5 font-medium cursor-pointer ${
+                          telemetryCount === preset
+                            ? 'border-indigo-500 bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
+                            : 'border-[var(--border-color)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                    <input
+                      type="number"
+                      min={1}
+                      max={TELEMETRY_MAX_ISSUE_EVENTS}
+                      value={telemetryCount}
+                      onChange={(e) => {
+                        const n = Number(e.target.value);
+                        if (Number.isFinite(n)) {
+                          setTelemetryCount(Math.max(1, Math.min(TELEMETRY_MAX_ISSUE_EVENTS, Math.floor(n))));
+                        }
+                      }}
+                      aria-label="Number of telemetry events to attach"
+                      className="w-16 rounded border border-[var(--border-color)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[11px] text-[var(--text-primary)] tabular-nums"
+                    />
+                    <span className="text-[var(--text-secondary)]">
+                      events ({recentTelemetryEvents.length} available)
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setTelemetryPreviewOpen((p) => !p)}
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-700 hover:underline dark:text-indigo-300 cursor-pointer"
+                    >
+                      {telemetryPreviewOpen ? (
+                        <>
+                          <ChevronUp className="h-3 w-3" />
+                          Hide preview
+                        </>
+                      ) : (
+                        <>
+                          <ChevronDown className="h-3 w-3" />
+                          Preview attached events
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyDiagnosticLog()}
+                      disabled={recentTelemetryEvents.length === 0}
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-50 cursor-pointer"
+                    >
+                      <Copy className="h-3 w-3" />
+                      {copiedTelemetry ? 'Copied!' : 'Copy diagnostic log'}
+                    </button>
+                  </div>
+
+                  {telemetryPreviewOpen && (
+                    <pre className="max-h-48 overflow-auto rounded-md border border-[var(--border-color)] bg-[var(--bg-surface)] p-2 text-[10px] leading-relaxed text-[var(--text-secondary)]">
+                      {recentTelemetryEvents.length > 0
+                        ? formatDiagnosticEventsJson(recentTelemetryEvents)
+                        : 'No local telemetry events recorded yet.'}
+                    </pre>
+                  )}
+                </div>
+              )}
             </div>
 
             {submitError && (
