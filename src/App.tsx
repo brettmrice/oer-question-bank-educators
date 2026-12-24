@@ -123,9 +123,8 @@ import {
 } from '@/lib/poolGroupSampler';
 import {
   fetchPrebuiltFromGist,
-  restoreWorkspaceFromPrivateGist,
-  syncWorkspaceToPrivateGist,
 } from '@/lib/githubApi';
+import { subscribeAdaptiveAttemptsChanged } from '@/lib/adaptiveStore';
 import {
   clearOAuthReturnSnapshot,
   peekOAuthReturnSnapshot,
@@ -138,7 +137,6 @@ import {
 import {
   completeGitHubOAuthCallback,
   getUserScopeKey,
-  hasGistScope,
   restoreGitHubSession,
   signOutGitHub,
   startGitHubOAuthFlow,
@@ -155,9 +153,11 @@ import {
   type LocalImportSelection,
 } from '@/lib/localImport';
 import {
+  fetchEducatorWorkspace,
   fetchQuestionBenchmarkCatalog,
   fetchQuestionBenchmarks,
   isLearnerApiConfigured,
+  saveEducatorWorkspace,
   type QuestionBenchmark,
   type QuestionBenchmarkCatalogResponse,
 } from '@/lib/learnerApi';
@@ -193,8 +193,10 @@ import {
   deleteQuizGroup,
   deleteQuizSection,
   deleteSemanticSearchHistory,
+  exportWorkspacePayload,
   getActiveQuizId,
   getBackupStatus,
+  importWorkspacePayload,
   listQuizzes,
   listSavedQuestions,
   listSemanticSearchHistory,
@@ -333,6 +335,10 @@ export function App(): React.ReactElement {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
   const [syncBackupOpen, setSyncBackupOpen] = useState<boolean>(false);
+  const [syncStatusLabel, setSyncStatusLabel] = useState<string | null>(null);
+  const [adaptiveRevision, setAdaptiveRevision] = useState<number>(0);
+  const workspaceHydratedRef = useRef<boolean>(false);
+  const lastSyncedWorkspaceSigRef = useRef<string | null>(null);
   const autoSyncInFlightRef = useRef<boolean>(false);
   const autoSyncFailedSigRef = useRef<string | null>(null);
   const [telemetrySettingsOpen, setTelemetrySettingsOpen] = useState<boolean>(false);
@@ -856,26 +862,9 @@ export function App(): React.ReactElement {
 
   const activateAuthenticatedSession = useCallback(
     async (session: GitHubSession, options: { isFreshLogin: boolean }): Promise<number> => {
+      workspaceHydratedRef.current = false;
       setActiveWorkspaceScope(`user:${getUserScopeKey(session)}`);
       setGithubSession(session);
-
-      if (options.isFreshLogin) {
-        try {
-          const [existingQuizzes, existingBookmarks] = await Promise.all([
-            listQuizzes(),
-            listSavedQuestions(),
-          ]);
-          if (
-            existingQuizzes.length === 0 &&
-            existingBookmarks.length === 0 &&
-            hasGistScope(session)
-          ) {
-            await restoreWorkspaceFromPrivateGist(session.accessToken, 'replace');
-          }
-        } catch {
-          // Ignore missing private Gist or network errors during automatic fresh-login restore
-        }
-      }
 
       let autoImportedCount = 0;
       const snapshotBeforeImport = await inspectLocalGuestWorkspace();
@@ -911,7 +900,48 @@ export function App(): React.ReactElement {
         }
       }
 
+      if (isLearnerApiConfigured()) {
+        setSyncStatusLabel('Syncing...');
+        try {
+          const remote = await fetchEducatorWorkspace(session.accessToken);
+          const localPayload = await exportWorkspacePayload();
+          const hasLocalData =
+            localPayload.quizzes.length > 0 ||
+            localPayload.savedQuestions.length > 0 ||
+            (localPayload.remixedQuestions?.length ?? 0) > 0 ||
+            (localPayload.semanticSearchHistory?.length ?? 0) > 0 ||
+            (localPayload.adaptiveAttempts?.length ?? 0) > 0;
+
+          if (remote.workspace && Array.isArray(remote.workspace.quizzes)) {
+            const importMode = autoImportedCount > 0 ? 'merge' : 'replace';
+            await importWorkspacePayload(remote.workspace, importMode);
+            if (autoImportedCount > 0) {
+              const merged = await exportWorkspacePayload();
+              await saveEducatorWorkspace(session.accessToken, merged);
+              const { exportedAt: _ignored, ...rest } = merged;
+              lastSyncedWorkspaceSigRef.current = JSON.stringify(rest);
+            } else {
+              const hydrated = await exportWorkspacePayload();
+              const { exportedAt: _ignored, ...rest } = hydrated;
+              lastSyncedWorkspaceSigRef.current = JSON.stringify(rest);
+            }
+          } else if (hasLocalData) {
+            await saveEducatorWorkspace(session.accessToken, localPayload);
+            const { exportedAt: _ignored, ...rest } = localPayload;
+            lastSyncedWorkspaceSigRef.current = JSON.stringify(rest);
+          } else {
+            const { exportedAt: _ignored, ...rest } = localPayload;
+            lastSyncedWorkspaceSigRef.current = JSON.stringify(rest);
+          }
+          autoSyncFailedSigRef.current = null;
+          setSyncStatusLabel('Synced');
+        } catch {
+          setSyncStatusLabel('Offline (local saved)');
+        }
+      }
+
       await refreshWorkspace();
+      workspaceHydratedRef.current = true;
       const [batch, snapshot] = await Promise.all([
         getLastLocalImportBatch(),
         inspectLocalGuestWorkspace(),
@@ -925,6 +955,10 @@ export function App(): React.ReactElement {
 
   const handleGitHubLogout = useCallback(
     async (options?: { clearUserCache?: boolean }) => {
+      workspaceHydratedRef.current = false;
+      lastSyncedWorkspaceSigRef.current = null;
+      autoSyncFailedSigRef.current = null;
+      setSyncStatusLabel(null);
       await signOutGitHub(options);
       setGithubSession(null);
       setLocalImportModalOpen(false);
@@ -2242,41 +2276,48 @@ export function App(): React.ReactElement {
     [refreshQuizzesOnly, showNotice],
   );
 
-  // Debounced auto-sync to private GitHub Gist when signed in with gist scope
+  // Subscribe to adaptive attempt IndexedDB changes so workspace auto-sync picks them up
+  useEffect(() => subscribeAdaptiveAttemptsChanged(() => setAdaptiveRevision((r) => r + 1)), []);
+
+  // Debounced auto-sync of full Educator workspace to Cloudflare D1 when signed in
   useEffect(() => {
-    if (!githubSession || !hasGistScope(githubSession) || !backupStatus) {
+    if (!githubSession || !isLearnerApiConfigured() || !workspaceHydratedRef.current) {
       autoSyncFailedSigRef.current = null;
-      return;
-    }
-    const unsyncedCount = backupStatus.unsyncedQuizCount + backupStatus.unsyncedBookmarkCount;
-    if (unsyncedCount <= 0) {
-      autoSyncFailedSigRef.current = null;
-      return;
-    }
-    const sig = `${githubSession.username}:${backupStatus.unsyncedQuizCount}:${backupStatus.unsyncedBookmarkCount}:${backupStatus.lastGistSyncAt ?? ''}:${quizzes.map((q) => q.updatedAt).join(',')}`;
-    if (autoSyncInFlightRef.current || autoSyncFailedSigRef.current === sig) {
       return;
     }
     const timer = window.setTimeout(async () => {
-      if (autoSyncInFlightRef.current) return;
-      autoSyncInFlightRef.current = true;
+      if (autoSyncInFlightRef.current || !workspaceHydratedRef.current) return;
+      let sig: string | null = null;
       try {
-        await syncWorkspaceToPrivateGist(githubSession.accessToken);
+        const payload = await exportWorkspacePayload();
+        const { exportedAt: _ignored, ...rest } = payload;
+        sig = JSON.stringify(rest);
+        if (sig === lastSyncedWorkspaceSigRef.current || sig === autoSyncFailedSigRef.current) {
+          return;
+        }
+        autoSyncInFlightRef.current = true;
+        setSyncStatusLabel('Syncing...');
+        await saveEducatorWorkspace(githubSession.accessToken, payload);
+        lastSyncedWorkspaceSigRef.current = sig;
         autoSyncFailedSigRef.current = null;
-        const nextStatus = await getBackupStatus({
-          quizzes: quizzesRef.current,
-          savedQuestions: Array.from(savedMarksByIdRef.current.values()),
-        });
-        setBackupStatus(nextStatus);
+        setSyncStatusLabel('Synced');
       } catch {
-        // Avoid endless 6s retry loop on the same unsynced state after a network/auth error
-        autoSyncFailedSigRef.current = sig;
+        if (sig) autoSyncFailedSigRef.current = sig;
+        setSyncStatusLabel('Offline (local saved)');
       } finally {
         autoSyncInFlightRef.current = false;
       }
-    }, 6000);
+    }, 2500);
     return () => window.clearTimeout(timer);
-  }, [githubSession, backupStatus, quizzes]);
+  }, [
+    githubSession,
+    quizzes,
+    activeQuizId,
+    savedMarksById,
+    remixesByParent,
+    semanticSearchHistory,
+    adaptiveRevision,
+  ]);
 
   const launchPracticeWithPreparingScreen = useCallback(
     async (opts: {
@@ -3254,6 +3295,7 @@ export function App(): React.ReactElement {
           onOpenFeedback={() => setFeedbackDrawerOpen(true)}
           onOpenSettings={() => setTelemetrySettingsOpen(true)}
           settingsModalOpen={telemetrySettingsOpen}
+          syncStatusLabel={syncStatusLabel}
           onGitHubLogin={(options) => {
             if (githubSession) {
               setFeedbackDrawerOpen(true);
@@ -3348,6 +3390,7 @@ export function App(): React.ReactElement {
         onOpenFeedback={() => setFeedbackDrawerOpen(true)}
         onOpenSettings={() => setTelemetrySettingsOpen(true)}
         settingsModalOpen={telemetrySettingsOpen}
+        syncStatusLabel={syncStatusLabel}
         onGitHubLogin={(options) => {
           if (githubSession) {
             setSyncBackupOpen(true);

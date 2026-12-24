@@ -32,14 +32,31 @@ export async function getInProgressAdaptiveAttempt(
   return matches[0];
 }
 
+const adaptiveListeners = new Set<() => void>();
+
+export function subscribeAdaptiveAttemptsChanged(listener: () => void): () => void {
+  adaptiveListeners.add(listener);
+  return () => {
+    adaptiveListeners.delete(listener);
+  };
+}
+
+function notifyAdaptiveAttemptsChanged(): void {
+  for (const listener of adaptiveListeners) {
+    listener();
+  }
+}
+
 export async function saveAdaptiveAttempt(attempt: AdaptiveAttemptRecord): Promise<void> {
   const record: AdaptiveAttemptRecord =
     getActiveWorkspaceScope() === 'local'
       ? { ...attempt, localSessionId: getCurrentLocalSessionId() }
       : attempt;
   await db.adaptiveAttempts.put(record);
+  notifyAdaptiveAttemptsChanged();
 }
 
 export async function deleteAdaptiveAttempt(id: string): Promise<void> {
   await db.adaptiveAttempts.delete(id);
+  notifyAdaptiveAttemptsChanged();
 }

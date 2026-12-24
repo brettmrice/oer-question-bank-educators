@@ -168,6 +168,7 @@ export async function handleEnrollmentsAndProfileRoute(
       env.DB.prepare(`DELETE FROM shared_attempts WHERE learner_github_id = ?`).bind(user.githubId),
       env.DB.prepare(`DELETE FROM learner_attempts WHERE learner_github_id = ?`).bind(user.githubId),
       env.DB.prepare(`DELETE FROM enrollments WHERE learner_github_id = ?`).bind(user.githubId),
+      env.DB.prepare(`DELETE FROM educator_workspaces WHERE github_id = ?`).bind(user.githubId),
       env.DB.prepare(`DELETE FROM learners WHERE github_id = ?`).bind(user.githubId),
     ]);
 

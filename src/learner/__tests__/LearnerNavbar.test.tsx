@@ -251,9 +251,10 @@ describe('LearnerNavbar', () => {
     const menu = screen.getByRole('menu', { name: /GitHub profile menu/i });
     expect(within(menu).getByText('Alex Student')).toBeInTheDocument();
     expect(within(menu).getByText('Connected')).toBeInTheDocument();
-    expect(within(menu).getByText('oauth')).toBeInTheDocument();
+    expect(within(menu).queryByText('oauth')).not.toBeInTheDocument();
     expect(within(menu).getByText('Synced')).toBeInTheDocument();
-    expect(within(menu).getByText(/read:user/)).toBeInTheDocument();
+    expect(within(menu).queryByText(/Scopes:/i)).not.toBeInTheDocument();
+    expect(within(menu).queryByText(/Signed in:/i)).not.toBeInTheDocument();
     expect(within(menu).getByRole('menuitem', { name: /View GitHub Profile/i })).toHaveAttribute(
       'href',
       'https://github.com/alex_mls',

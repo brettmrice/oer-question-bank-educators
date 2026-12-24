@@ -1,5 +1,6 @@
 import { getLearnerApiBaseUrl } from '@/config/appMode';
 import { db, type LearnerAttemptRecord, type LearnerAttemptShareRef } from './db';
+import type { WorkspaceBackupPayload } from './quizStore';
 
 export interface LearnerProfileResponse {
   githubId: number;
@@ -668,4 +669,24 @@ export async function fetchCourseSharedAttempts(
   courseId: string,
 ): Promise<{ attempts: EducatorSharedAttempt[] }> {
   return apiFetch(`/api/educator/courses/${encodeURIComponent(courseId)}/attempts`, { token });
+}
+
+export interface EducatorWorkspaceResponse {
+  workspace: Partial<WorkspaceBackupPayload> | null;
+  updatedAt: string | null;
+}
+
+export async function fetchEducatorWorkspace(token: string): Promise<EducatorWorkspaceResponse> {
+  return apiFetch<EducatorWorkspaceResponse>('/api/workspace', { token });
+}
+
+export async function saveEducatorWorkspace(
+  token: string,
+  workspace: WorkspaceBackupPayload,
+): Promise<{ ok: boolean; updatedAt: string }> {
+  return apiFetch<{ ok: boolean; updatedAt: string }>('/api/workspace', {
+    method: 'PUT',
+    token,
+    body: { workspace },
+  });
 }

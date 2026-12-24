@@ -5,6 +5,7 @@ import { handleBenchmarksRoute } from './benchmarks';
 import { handleEducatorRoute } from './educator';
 import { handleEnrollmentsAndProfileRoute } from './enrollments';
 import { handlePublicTelemetryRoute, handleTelemetryRepoAccessRoute } from './telemetry';
+import { handleWorkspaceRoute, MAX_WORKSPACE_PAYLOAD_BYTES } from './workspace';
 import type {
   D1DatabaseLike,
   D1PreparedStatementLike,
@@ -88,7 +89,8 @@ export async function handleLearnerApiRequest(
   const contentLengthHeader = request.headers.get('Content-Length');
   if (contentLengthHeader) {
     const parsedLen = Number(contentLengthHeader);
-    if (Number.isFinite(parsedLen) && parsedLen > MAX_REQUEST_CONTENT_LENGTH) {
+    const maxLen = path === '/api/workspace' ? MAX_WORKSPACE_PAYLOAD_BYTES : MAX_REQUEST_CONTENT_LENGTH;
+    if (Number.isFinite(parsedLen) && parsedLen > maxLen) {
       return json({ error: 'payload_too_large' }, 413, corsHeaders);
     }
   }
@@ -139,6 +141,9 @@ export async function handleLearnerApiRequest(
 
     const attemptRes = await handleAttemptsRoute(request, path, env, user, corsHeaders, ctx);
     if (attemptRes) return attemptRes;
+
+    const workspaceRes = await handleWorkspaceRoute(request, path, env, user, corsHeaders);
+    if (workspaceRes) return workspaceRes;
 
     const educatorRes = await handleEducatorRoute(request, path, env, user, corsHeaders);
     if (educatorRes) return educatorRes;

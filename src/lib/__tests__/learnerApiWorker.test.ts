@@ -56,6 +56,10 @@ const MIGRATION_0006 = fs.readFileSync(
   path.resolve(process.cwd(), 'workers/learner-api/migrations/0006_email_linked_invites.sql'),
   'utf8',
 );
+const MIGRATION_0007 = fs.readFileSync(
+  path.resolve(process.cwd(), 'workers/learner-api/migrations/0007_educator_workspace.sql'),
+  'utf8',
+);
 
 function createSqliteD1(): D1DatabaseLike {
   const sqlite = new DatabaseSync(':memory:');
@@ -66,6 +70,7 @@ function createSqliteD1(): D1DatabaseLike {
   sqlite.exec(MIGRATION_0004);
   sqlite.exec(MIGRATION_0005);
   sqlite.exec(MIGRATION_0006);
+  sqlite.exec(MIGRATION_0007);
 
   const makeStmt = (sql: string, values: unknown[] = []): D1PreparedStatementLike => ({
     bind(...nextValues: unknown[]) {
@@ -2103,5 +2108,144 @@ describe('learner-api worker (real SQLite + migrations)', () => {
       customFetch,
     );
     expect(courseDelete.status).toBe(200);
+  });
+
+  it('supports GET/PUT /api/workspace for any authenticated user and deletes workspace on DELETE /api/me', async () => {
+    const db = createSqliteD1();
+    const env: LearnerApiEnv = {
+      DB: db,
+      ALLOWED_ORIGINS: 'https://educators.mlsascp.prof',
+    };
+    const customFetch = vi.fn(async (url: RequestInfo | URL) => {
+      const target = String(url);
+      if (target === 'https://api.github.com/user') {
+        return new Response(JSON.stringify({ id: 777, login: 'basic_user', name: 'Basic User' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (target === 'https://api.github.com/user/emails') {
+        return new Response(JSON.stringify([{ email: 'basic@gmail.com', verified: true }]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('not found', { status: 404 });
+    });
+
+    // Unauthenticated request rejected
+    const unauthRes = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/workspace', {
+        method: 'GET',
+        headers: { Origin: 'https://educators.mlsascp.prof' },
+      }),
+      env,
+      customFetch,
+    );
+    expect(unauthRes.status).toBe(401);
+
+    // Initially empty
+    const getEmptyRes = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/workspace', {
+        method: 'GET',
+        headers: { Origin: 'https://educators.mlsascp.prof', Authorization: 'Bearer tok_basic' },
+      }),
+      env,
+      customFetch,
+    );
+    expect(getEmptyRes.status).toBe(200);
+    const emptyData = (await getEmptyRes.json()) as { workspace: unknown; updatedAt: string | null };
+    expect(emptyData.workspace).toBeNull();
+    expect(emptyData.updatedAt).toBeNull();
+
+    // PUT workspace saves for non-.edu basic user
+    const workspaceV1 = {
+      schemaVersion: 1,
+      quizzes: [{ id: 'q1', name: 'My Quiz', questionIds: ['a', 'b'] }],
+      savedQuestions: [],
+    };
+    const putRes = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/workspace', {
+        method: 'PUT',
+        headers: {
+          Origin: 'https://educators.mlsascp.prof',
+          Authorization: 'Bearer tok_basic',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ workspace: workspaceV1 }),
+      }),
+      env,
+      customFetch,
+    );
+    expect(putRes.status).toBe(200);
+    const putData = (await putRes.json()) as { ok: boolean; updatedAt: string };
+    expect(putData.ok).toBe(true);
+    expect(putData.updatedAt).toBeTruthy();
+
+    // GET returns saved workspace
+    const getSavedRes = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/workspace', {
+        method: 'GET',
+        headers: { Origin: 'https://educators.mlsascp.prof', Authorization: 'Bearer tok_basic' },
+      }),
+      env,
+      customFetch,
+    );
+    expect(getSavedRes.status).toBe(200);
+    const savedData = (await getSavedRes.json()) as {
+      workspace: typeof workspaceV1;
+      updatedAt: string;
+    };
+    expect(savedData.workspace.quizzes[0].name).toBe('My Quiz');
+
+    // Overwrite with updated workspace
+    const workspaceV2 = {
+      schemaVersion: 1,
+      quizzes: [{ id: 'q1', name: 'Updated Quiz', questionIds: ['a', 'b', 'c'] }],
+      savedQuestions: [{ questionId: 'a', personalNote: 'Great item' }],
+    };
+    const putRes2 = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/workspace', {
+        method: 'PUT',
+        headers: {
+          Origin: 'https://educators.mlsascp.prof',
+          Authorization: 'Bearer tok_basic',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ workspace: workspaceV2 }),
+      }),
+      env,
+      customFetch,
+    );
+    expect(putRes2.status).toBe(200);
+
+    const getSavedRes2 = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/workspace', {
+        method: 'GET',
+        headers: { Origin: 'https://educators.mlsascp.prof', Authorization: 'Bearer tok_basic' },
+      }),
+      env,
+      customFetch,
+    );
+    const savedData2 = (await getSavedRes2.json()) as { workspace: typeof workspaceV2 };
+    expect(savedData2.workspace.quizzes[0].name).toBe('Updated Quiz');
+    expect(savedData2.workspace.savedQuestions[0].personalNote).toBe('Great item');
+
+    // DELETE /api/me clears educator_workspaces row
+    const deleteMeRes = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/me', {
+        method: 'DELETE',
+        headers: { Origin: 'https://educators.mlsascp.prof', Authorization: 'Bearer tok_basic' },
+      }),
+      env,
+      customFetch,
+    );
+    expect(deleteMeRes.status).toBe(200);
+
+    const afterDeleteRow = await db
+      .prepare('SELECT github_id FROM educator_workspaces WHERE github_id = ?')
+      .bind(777)
+      .first();
+    expect(afterDeleteRow).toBeNull();
   });
 });

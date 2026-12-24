@@ -66,7 +66,7 @@ const FEEDBACK_CATEGORIES: Array<{
     id: 'enhancement',
     label: 'Feature Idea',
     apiLabel: 'enhancement',
-    placeholder: 'Describe an improvement for the MLS OER Question Bank or Pre-Built quizzes...',
+    placeholder: 'Describe an improvement for the OER Question Bank or Pre-Built quizzes...',
   },
   {
     id: 'bug',
@@ -320,7 +320,7 @@ export function FeedbackDrawer({
         ? await getRecentLocalTelemetryEvents(clampedCount)
         : [];
       const diagnosticSection = formatDiagnosticTelemetryMarkdown(eventsToAttach);
-      const baseBody = issueBody.trim() || '_Submitted via MLS OER Feedback Drawer._';
+      const baseBody = issueBody.trim() || '_Submitted via OER Feedback Drawer._';
       const created = await createGitHubIssue(githubSession.accessToken, {
         title: issueTitle.trim(),
         body: diagnosticSection ? `${baseBody}\n${diagnosticSection}` : baseBody,
@@ -416,7 +416,7 @@ export function FeedbackDrawer({
                 <p className="text-xs text-[var(--text-secondary)] mt-0.5 flex items-center gap-1">
                   <ShieldCheck className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
                   <span>
-                    Educator quizzes &amp; marks stay in your browser (or your own optional GitHub Gist). Course assignments &amp; benchmarks only sync when signed in on Learner/Courses views.
+                    Your workspace syncs automatically when signed in. Community feedback and errata are posted publicly on GitHub.
                   </span>
                 </p>
               </div>

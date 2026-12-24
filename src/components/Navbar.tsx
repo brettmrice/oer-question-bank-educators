@@ -3,10 +3,8 @@ import {
   BookOpen,
   ChevronDown,
   ClipboardList,
-  Cloud,
   ExternalLink,
   FlaskConical,
-  GraduationCap,
   HelpCircle,
   LogOut,
   MessageCircle,
@@ -52,11 +50,12 @@ export interface NavbarProps {
   onToggleTheme?: () => void;
   onSelectView: (view: 'explore') => void;
   onOpenSemanticModal: () => void;
-  onOpenSyncBackup: () => void;
+  onOpenSyncBackup?: () => void;
   onOpenCourses?: () => void;
   onOpenFeedback: () => void;
   onOpenSettings?: () => void;
   settingsModalOpen?: boolean;
+  syncStatusLabel?: string | null;
   onGitHubLogin?: (options?: { sharedDevice?: boolean }) => void;
   onGitHubLogout?: (options?: { clearUserCache?: boolean }) => void;
   onClearLocalData?: () => Promise<void> | void;
@@ -77,11 +76,11 @@ export function Navbar({
   theme = 'light',
   onToggleTheme,
   onSelectView,
-  onOpenSyncBackup,
   onOpenCourses,
   onOpenFeedback,
   onOpenSettings,
   settingsModalOpen = false,
+  syncStatusLabel = null,
   onGitHubLogin,
   onGitHubLogout,
   onClearLocalData,
@@ -243,11 +242,7 @@ export function Navbar({
                     onClick={() => setProfileOpen((prev) => !prev)}
                     aria-expanded={profileOpen}
                     aria-haspopup="menu"
-                    title={
-                      unsyncedTooltip
-                        ? `Signed in to GitHub as @${effectiveUsername} — ${unsyncedTooltip}`
-                        : `Signed in to GitHub as @${effectiveUsername}`
-                    }
+                    title={`Signed in to GitHub as @${effectiveUsername}`}
                     className="border-emerald-300/80 bg-emerald-50/50 hover:bg-emerald-50 dark:border-emerald-800/80 dark:bg-emerald-950/30 dark:hover:bg-emerald-950/50"
                   >
                     <span className="relative flex h-5 w-5 shrink-0 items-center justify-center">
@@ -270,13 +265,6 @@ export function Navbar({
                     <span className="max-w-[140px] truncate font-medium">
                       @{effectiveUsername}
                     </span>
-                    {unsyncedCount > 0 && (
-                      <span
-                        title={unsyncedTooltip ?? undefined}
-                        aria-label={`${unsyncedCount} unsaved changes`}
-                        className="h-2 w-2 shrink-0 rounded-full bg-amber-500"
-                      />
-                    )}
                     <ChevronDown className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
                   </Button>
 
@@ -312,35 +300,24 @@ export function Navbar({
                             >
                               Connected
                             </Badge>
-                            {githubSession?.authMethod && (
-                              <Badge variant="accent" className="text-[10px] uppercase">
-                                {githubSession.authMethod}
+                            {syncStatusLabel && (
+                              <Badge
+                                variant="outline"
+                                className="text-[10px] border-[var(--border-color)] text-[var(--text-secondary)]"
+                              >
+                                {syncStatusLabel}
                               </Badge>
                             )}
                           </div>
                         </div>
                       </div>
 
-                      {githubSession && (
-                        <div className="rounded-lg border border-[var(--border-color)] bg-[var(--bg-primary)] px-2.5 py-2 text-[11px] text-[var(--text-secondary)] space-y-1">
-                          <div>
-                            <span className="font-medium text-[var(--text-primary)]">Scopes:</span>{' '}
-                            {githubSession.scopes.length > 0
-                              ? githubSession.scopes.join(', ')
-                              : 'default'}
-                          </div>
-                          <div>
-                            <span className="font-medium text-[var(--text-primary)]">
-                              Signed in:
-                            </span>{' '}
-                            {new Date(githubSession.connectedAt).toLocaleString()}
-                          </div>
-                        </div>
-                      )}
-
                       {githubSession && !hasFullEducatorScopes(githubSession) && (
                         <div className="rounded-lg border border-amber-300/80 bg-amber-50/90 dark:border-amber-800/80 dark:bg-amber-950/40 px-2.5 py-2 text-[11px] text-amber-950 dark:text-amber-200 space-y-1.5">
-                          <p>Signed in with basic permissions (inherited from Learner).</p>
+                          <p>
+                            Enable community contributions to submit feedback, question errata,
+                            variants, and shared quiz links on GitHub.
+                          </p>
                           {getGitHubConfig().isOAuthConfigured && (
                             <Button
                               variant="outline"
@@ -354,7 +331,7 @@ export function Navbar({
                               }}
                               className="w-full h-7 text-[11px] bg-[var(--bg-surface)]"
                             >
-                              Grant Gist &amp; Contribution Access
+                              Grant Contributor Access
                             </Button>
                           )}
                         </div>
@@ -377,63 +354,20 @@ export function Navbar({
                           </span>
                           <ExternalLink className="h-3 w-3 text-[var(--text-secondary)]" />
                         </a>
-                        {manifest && (
+                        {githubSession && hasFullEducatorScopes(githubSession) && (
                           <button
                             type="button"
                             role="menuitem"
                             onClick={() => {
                               setProfileOpen(false);
-                              onOpenSyncBackup();
+                              onOpenFeedback();
                             }}
-                            className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--cream-surface-soft)] transition-colors cursor-pointer"
+                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--cream-surface-soft)] transition-colors cursor-pointer"
                           >
-                            <span className="flex items-center gap-2">
-                              <Cloud className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                              Sync &amp; Backup
-                            </span>
-                            {unsyncedCount > 0 && (
-                              <span
-                                title={unsyncedTooltip ?? undefined}
-                                aria-label={`${unsyncedCount} unsaved changes`}
-                                className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
-                              >
-                                <span
-                                  aria-hidden="true"
-                                  className="h-1.5 w-1.5 rounded-full bg-amber-500"
-                                />
-                                {unsyncedCount}
-                              </span>
-                            )}
+                            <MessageCircle className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                            Feedback &amp; My Activity
                           </button>
                         )}
-                        {onOpenCourses && (
-                          <button
-                            type="button"
-                            role="menuitem"
-                            onClick={() => {
-                              setProfileOpen(false);
-                              onOpenCourses();
-                            }}
-                            className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--cream-surface-soft)] transition-colors cursor-pointer"
-                          >
-                            <span className="flex items-center gap-2">
-                              <GraduationCap className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                              Courses &amp; Learners
-                            </span>
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onClick={() => {
-                            setProfileOpen(false);
-                            onOpenFeedback();
-                          }}
-                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--cream-surface-soft)] transition-colors cursor-pointer"
-                        >
-                          <MessageCircle className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                          Feedback &amp; My Activity
-                        </button>
                         {onOpenSettings && (
                           <button
                             type="button"

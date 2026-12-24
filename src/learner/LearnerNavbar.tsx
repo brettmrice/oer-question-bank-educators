@@ -274,11 +274,6 @@ export function LearnerNavbar({
                             >
                               Connected
                             </Badge>
-                            {githubSession.authMethod && (
-                              <Badge variant="accent" className="text-[10px] uppercase">
-                                {githubSession.authMethod}
-                              </Badge>
-                            )}
                             {syncStatusLabel && (
                               <Badge
                                 variant="outline"
@@ -288,21 +283,6 @@ export function LearnerNavbar({
                               </Badge>
                             )}
                           </div>
-                        </div>
-                      </div>
-
-                      <div className="rounded-lg border border-[var(--border-color)] bg-[var(--bg-primary)] px-2.5 py-2 text-[11px] text-[var(--text-secondary)] space-y-1">
-                        <div>
-                          <span className="font-medium text-[var(--text-primary)]">Scopes:</span>{' '}
-                          {githubSession.scopes.length > 0
-                            ? githubSession.scopes.join(', ')
-                            : 'default'}
-                        </div>
-                        <div>
-                          <span className="font-medium text-[var(--text-primary)]">
-                            Signed in:
-                          </span>{' '}
-                          {new Date(githubSession.connectedAt).toLocaleString()}
                         </div>
                       </div>
 

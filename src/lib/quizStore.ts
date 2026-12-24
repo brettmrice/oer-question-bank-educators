@@ -947,7 +947,7 @@ export function exportSingleQuizJson(quiz: QuizWorkspaceRecord): string {
   return JSON.stringify(payload, null, 2);
 }
 
-export async function exportWorkspaceBackupJson(): Promise<string> {
+export async function exportWorkspacePayload(): Promise<WorkspaceBackupPayload> {
   const [quizzes, savedQuestions, activeQuizId, semanticSearchHistory, remixedQuestions, adaptiveAttempts] =
     await Promise.all([
       listQuizzes(),
@@ -958,9 +958,8 @@ export async function exportWorkspaceBackupJson(): Promise<string> {
       db.adaptiveAttempts.toArray(),
     ]);
   const exportedAt = new Date().toISOString();
-  await db.appState.put({ key: 'lastBackupAt', value: exportedAt });
 
-  const payload: WorkspaceBackupPayload = {
+  return {
     schemaVersion: 1,
     exportedAt,
     license: 'CC0-1.0',
@@ -971,6 +970,11 @@ export async function exportWorkspaceBackupJson(): Promise<string> {
     remixedQuestions,
     adaptiveAttempts,
   };
+}
+
+export async function exportWorkspaceBackupJson(): Promise<string> {
+  const payload = await exportWorkspacePayload();
+  await db.appState.put({ key: 'lastBackupAt', value: payload.exportedAt });
   return JSON.stringify(payload, null, 2);
 }
 
@@ -1051,6 +1055,13 @@ export async function importWorkspaceBackupJson(
     throw new Error('Invalid MLS OER backup JSON: payload exceeds 15 MB limit.');
   }
   const parsed = JSON.parse(jsonText) as Partial<WorkspaceBackupPayload>;
+  return importWorkspacePayload(parsed, mode);
+}
+
+export async function importWorkspacePayload(
+  parsed: Partial<WorkspaceBackupPayload>,
+  mode: 'merge' | 'replace' = 'merge',
+): Promise<{ importedQuizzes: number; importedBookmarks: number }> {
   if (!parsed || !Array.isArray(parsed.quizzes)) {
     throw new Error('Invalid MLS OER backup JSON: missing quizzes array.');
   }

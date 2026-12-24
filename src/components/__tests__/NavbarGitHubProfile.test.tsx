@@ -55,6 +55,7 @@ describe('Navbar GitHub profile UI', () => {
         activeQuizQuestionCount={5}
         backupStatus={null}
         githubSession={SAMPLE_SESSION}
+        syncStatusLabel="Synced"
         onSelectView={vi.fn()}
         onOpenSemanticModal={vi.fn()}
         onOpenSyncBackup={onOpenSyncBackup}
@@ -74,7 +75,12 @@ describe('Navbar GitHub profile UI', () => {
     expect(menu).toBeInTheDocument();
     expect(screen.getByText('Dr. MLS')).toBeInTheDocument();
     expect(screen.getByText('Connected')).toBeInTheDocument();
-    expect(screen.getByText(/gist, public_repo/)).toBeInTheDocument();
+    expect(within(menu).getByText('Synced')).toBeInTheDocument();
+    expect(within(menu).queryByText('oauth')).not.toBeInTheDocument();
+    expect(within(menu).queryByText(/Scopes:/i)).not.toBeInTheDocument();
+    expect(within(menu).queryByText(/Signed in:/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: /Sync & Backup/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: /Courses & Learners/i })).not.toBeInTheDocument();
     expect(screen.getByRole('menuitem', { name: /View GitHub Profile/i })).toHaveAttribute(
       'href',
       'https://github.com/dr_mls',
@@ -130,7 +136,7 @@ describe('Navbar GitHub profile UI', () => {
     license: 'CC0-1.0',
   } as unknown as ManifestData;
 
-  it('shows unsync indicator on signed-in @username button and dropdown menuitem', async () => {
+  it('omits unsync dot and Sync & Backup item for signed-in users even with local unsaved counts', async () => {
     const user = userEvent.setup();
 
     render(
@@ -152,23 +158,12 @@ describe('Navbar GitHub profile UI', () => {
     );
 
     const profileTrigger = screen.getByRole('button', { name: /@dr_mls/i });
-    expect(profileTrigger).toHaveAttribute(
-      'title',
-      'Signed in to GitHub as @dr_mls — 3 unsaved change(s) since last backup',
-    );
+    expect(profileTrigger).toHaveAttribute('title', 'Signed in to GitHub as @dr_mls');
     expect(profileTrigger.className).toContain('border-emerald-300/80');
-
-    const dot = within(profileTrigger).getByLabelText('3 unsaved changes');
-    expect(dot.className).toContain('bg-amber-500');
-    const usernameSpan = within(profileTrigger).getByText('@dr_mls');
-    expect(usernameSpan.nextElementSibling).toBe(dot);
-    expect(dot.nextElementSibling?.tagName.toLowerCase()).toBe('svg');
+    expect(within(profileTrigger).queryByLabelText(/unsaved changes/i)).toBeNull();
 
     await user.click(profileTrigger);
-    const syncItem = screen.getByRole('menuitem', { name: /Sync & Backup/i });
-    const menuBadge = within(syncItem).getByLabelText('3 unsaved changes');
-    expect(menuBadge).toHaveTextContent('3');
-    expect(menuBadge.querySelector('.bg-amber-500')).not.toBeNull();
+    expect(screen.queryByRole('menuitem', { name: /Sync & Backup/i })).not.toBeInTheDocument();
   });
 
   it('shows unsync indicator on signed-out Local Only | GitHub button', () => {
@@ -227,8 +222,7 @@ describe('Navbar GitHub profile UI', () => {
     expect(within(profileTrigger).queryByLabelText(/unsaved changes/i)).toBeNull();
 
     await user.click(profileTrigger);
-    const syncItem = screen.getByRole('menuitem', { name: /Sync & Backup/i });
-    expect(within(syncItem).queryByLabelText(/unsaved changes/i)).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: /Sync & Backup/i })).not.toBeInTheDocument();
 
     rerender(
       <Navbar
@@ -715,7 +709,7 @@ describe('Cross-subdomain SSO & scope upgrade helpers', () => {
     ).toBe(true);
   });
 
-  it('shows Grant Gist & Contribution Access button only when missing educator scopes', async () => {
+  it('shows Grant Contributor Access and hides Feedback & My Activity until contributor scopes are granted', async () => {
     const user = userEvent.setup();
     const learnerSession: GitHubSession = {
       ...SAMPLE_SESSION,
@@ -748,8 +742,14 @@ describe('Cross-subdomain SSO & scope upgrade helpers', () => {
 
     await user.click(screen.getByRole('button', { name: /@dr_mls/i }));
     expect(
-      screen.getByRole('button', { name: /Grant Gist & Contribution Access/i }),
+      screen.getByRole('button', { name: /Grant Contributor Access/i }),
     ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Enable community contributions to submit feedback, question errata, variants, and shared quiz links on GitHub\./i),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('menuitem', { name: /Feedback & My Activity/i }),
+    ).not.toBeInTheDocument();
 
     rerender(
       <Navbar
@@ -770,8 +770,11 @@ describe('Cross-subdomain SSO & scope upgrade helpers', () => {
     );
 
     expect(
-      screen.queryByRole('button', { name: /Grant Gist & Contribution Access/i }),
+      screen.queryByRole('button', { name: /Grant Contributor Access/i }),
     ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('menuitem', { name: /Feedback & My Activity/i }),
+    ).toBeInTheDocument();
   });
 
   it('renders Explore and Courses toggle to the left of the login button and switches views', async () => {
