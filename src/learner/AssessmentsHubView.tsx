@@ -441,8 +441,8 @@ export function AssessmentsHubView({
         className={cn(
           'relative mt-1 flex w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] shadow-sm',
           effectiveHasBottomBanner
-            ? 'h-[calc(100vh-16.5rem)] min-h-[480px]'
-            : 'h-[calc(100vh-12.5rem)] min-h-[520px]',
+            ? 'h-[calc(100dvh-16.5rem)] min-h-[480px]'
+            : 'h-[calc(100dvh-13.5rem)] min-h-[520px]',
         )}
       >
         <div

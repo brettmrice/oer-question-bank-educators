@@ -98,8 +98,8 @@ export function CoursesHubLayout({
           variant === 'educator'
             ? 'min-h-0 flex-1'
             : hasBottomBanner
-              ? 'h-[calc(100vh-16.5rem)] min-h-[480px]'
-              : 'h-[calc(100vh-12.5rem)] min-h-[520px]',
+              ? 'h-[calc(100dvh-16.5rem)] min-h-[480px]'
+              : 'h-[calc(100dvh-13.5rem)] min-h-[520px]',
         )}
       >
         {detailView ? (
