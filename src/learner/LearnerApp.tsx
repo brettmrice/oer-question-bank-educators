@@ -1283,7 +1283,7 @@ export function LearnerApp(): React.ReactElement {
           'mx-auto max-w-[1600px] px-4 sm:px-6',
           preparingSession || activeRunner || activeAdaptive
             ? ''
-            : activeTab === 'assessments' || activeTab === 'history'
+            : activeTab === 'assessments' || activeTab === 'history' || activeTab === 'courses'
               ? hasBottomBanner
                 ? 'pt-1 pb-32'
                 : 'pt-1 pb-20'
@@ -1436,6 +1436,7 @@ export function LearnerApp(): React.ReactElement {
                     isLaunching={isBuilding}
                     isSignedIn={Boolean(githubSession)}
                     hideLoginBanner={true}
+                    hasBottomBanner={hasBottomBanner}
                     githubAuthBusy={githubAuthBusy}
                     onOpenSignIn={() => setLocalOnlyOpen(true)}
                     onStartAdaptive={(quiz, options) =>
@@ -1494,6 +1495,7 @@ export function LearnerApp(): React.ReactElement {
                     enrollments={enrollments}
                     isSignedIn={Boolean(githubSession)}
                     hideLoginBanner={true}
+                    hasBottomBanner={hasBottomBanner}
                     githubAuthBusy={githubAuthBusy}
                     onOpenSignIn={() => setLocalOnlyOpen(true)}
                     onShareAttempts={async (attemptIds, courseIds) => {
@@ -1536,6 +1538,7 @@ export function LearnerApp(): React.ReactElement {
           <MyCoursesView
             isSignedIn={Boolean(githubSession)}
             canJoinEducatorCourses={canAccessCourses}
+            hasBottomBanner={hasBottomBanner}
             manifest={manifest}
             prebuilts={prebuilts}
             joinedPrebuiltCourseIds={joinedPrebuiltCourseIds}
@@ -1553,14 +1556,14 @@ export function LearnerApp(): React.ReactElement {
               setJoinedPrebuiltCourseIds(updated.map((c) => c.courseId));
               showNotice('Removed course from My Courses.', 'info');
             }}
-            onStartPrebuiltCourseNode={(course, node) => {
+            onStartPrebuiltCourseNode={(course, node, options) => {
               if (!manifest) return;
               const quiz = buildAdaptiveQuizForCourseNode(manifest, prebuilts, course, node);
               setActiveAdaptive({
                 quiz,
-                mode: 'tutor',
-                questionCount: node.targetQuestionCount,
-                endless: false,
+                mode: options?.mode ?? 'tutor',
+                questionCount: options?.questionCount ?? node.targetQuestionCount,
+                endless: options?.endless ?? false,
                 autoStart: true,
               });
             }}
@@ -1632,6 +1635,7 @@ export function LearnerApp(): React.ReactElement {
             isLaunching={isBuilding}
             isSignedIn={Boolean(githubSession)}
             hideLoginBanner={true}
+            hasBottomBanner={hasBottomBanner}
             githubAuthBusy={githubAuthBusy}
             onOpenSignIn={() => setLocalOnlyOpen(true)}
             onStartAdaptive={(quiz, options) =>

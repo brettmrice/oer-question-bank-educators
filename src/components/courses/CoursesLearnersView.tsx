@@ -6,15 +6,15 @@ import {
   ChevronRight,
   Copy,
   Download,
-  GraduationCap,
   Plus,
   RefreshCw,
   Trash2,
 } from 'lucide-react';
 import { AssignQuizModal } from '@/components/courses/AssignQuizModal';
-import { CoursesTabSwitcher } from '@/components/courses/CoursesTabSwitcher';
+import { CoursesHubLayout } from '@/components/courses/CoursesHubLayout';
 import { PrebuiltCourseDetailView } from '@/components/courses/PrebuiltCourseDetailView';
 import { PrebuiltCoursesCatalog } from '@/components/courses/PrebuiltCoursesCatalog';
+import { LocalOnlyGitHubButton } from '@/components/LocalOnlyGitHubButton';
 import { Badge, Button, Card, Input } from '@/components/ui/primitives';
 import {
   exportCanvasGradebookCsv,
@@ -68,6 +68,8 @@ export type EducatorCoursesSubTab = 'my-courses' | 'prebuilts';
 
 export interface CoursesLearnersViewProps {
   githubToken: string | null;
+  githubAuthBusy?: boolean;
+  onOpenSignIn?: () => void;
   manifest?: ManifestData | null;
   prebuilts?: PreBuiltQuizSummary[];
   onStartAdaptivePreview?: (
@@ -80,10 +82,11 @@ export interface CoursesLearnersViewProps {
 
 export function CoursesLearnersView({
   githubToken,
+  githubAuthBusy = false,
+  onOpenSignIn,
   manifest = null,
   prebuilts = [],
   onStartAdaptivePreview,
-  onExit,
   onNotice,
 }: CoursesLearnersViewProps): React.ReactElement {
   const [subTab, setSubTab] = useState<EducatorCoursesSubTab>('my-courses');
@@ -121,13 +124,13 @@ export function CoursesLearnersView({
       setError(null);
       const res = await fetchEducatorCourses(githubToken);
       setCourses(res.courses);
-      if (!activeCourseId && res.courses.length > 0) {
-        setActiveCourseId(res.courses[0].id);
-      }
+      setActiveCourseId((prev) =>
+        prev && res.courses.some((c) => c.id === prev) ? prev : null,
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load courses.');
     }
-  }, [githubToken, activeCourseId]);
+  }, [githubToken]);
 
   const detailReqSeqRef = React.useRef(0);
 
@@ -277,19 +280,6 @@ export function CoursesLearnersView({
 
   const canEducatorApi = Boolean(githubToken && isLearnerApiConfigured());
 
-  const tabOptions = [
-    {
-      id: 'my-courses' as const,
-      label: 'My Courses',
-      count: courses.length + joinedPrebuiltCourses.length,
-    },
-    {
-      id: 'prebuilts' as const,
-      label: 'Pre-builts',
-      count: courseCatalog.length || undefined,
-    },
-  ];
-
   const activeCourse = useMemo(
     () => courses.find((c) => c.id === activeCourseId) ?? null,
     [courses, activeCourseId],
@@ -394,675 +384,701 @@ export function CoursesLearnersView({
     }
   };
 
-  return (
-    <div className="flex-1 min-h-0 overflow-y-auto">
-    <div className="mx-auto max-w-[1600px] space-y-6 px-4 py-6 sm:px-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <Button variant="ghost" size="sm" onClick={onExit} className="gap-1">
-            <ArrowLeft className="h-4 w-4" />
-            Back to Explorer
+  const detailView =
+    selectedPrebuiltCourse && manifest ? (
+      <PrebuiltCourseDetailView
+        manifest={manifest}
+        course={selectedPrebuiltCourse}
+        isJoined={joinedPrebuiltSet.has(selectedPrebuiltCourse.id)}
+        progress={
+          progressByCourseId[selectedPrebuiltCourse.id] ??
+          emptyProgress(selectedPrebuiltCourse.id)
+        }
+        mode="educator"
+        canEducatorActions={canEducatorApi}
+        onBack={() => setSelectedPrebuiltCourseId(null)}
+        onJoinCourse={handleJoinPrebuilt}
+        onLeaveCourse={handleLeavePrebuilt}
+        onStartNodeAdaptive={(course, node, options) => {
+          if (!manifest || !onStartAdaptivePreview) return;
+          const quiz = buildAdaptiveQuizForCourseNode(manifest, prebuilts, course, node);
+          onStartAdaptivePreview(quiz, {
+            mode: options.mode,
+            questionCount: options.questionCount,
+            autoStart: true,
+          });
+        }}
+        onAdoptCourse={handleAdoptPrebuiltCourse}
+        onAssignNode={handleAssignPrebuiltNode}
+      />
+    ) : activeCourse ? (
+      <div className="flex h-full min-h-0 flex-col">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-color)] bg-[var(--bg-surface)] px-6 py-3 sm:px-8">
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => setActiveCourseId(null)}
+            className="gap-1 text-xs"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            Back to My Courses
           </Button>
-          <div>
-            <h1 className="flex items-center gap-2 text-xl font-bold text-[var(--text-primary)]">
-              <GraduationCap className="h-5 w-5 text-indigo-600 dark:text-indigo-400" />
-              Courses &amp; Learners
-            </h1>
-            <p className="text-xs text-[var(--text-secondary)]">
-              Manage linked learner rosters, invite codes, assigned quizzes, LMS gradebook exports, and pre-built certification courses.
-            </p>
-          </div>
+          {activeCourse.term && <Badge variant="outline">{activeCourse.term}</Badge>}
         </div>
-        <CoursesTabSwitcher
-          options={tabOptions}
-          value={subTab}
-          onChange={(next) => {
-            setSubTab(next);
-            setSelectedPrebuiltCourseId(null);
-          }}
-          ariaLabel="Educator Courses View Switcher"
-        />
-      </div>
 
-      {selectedPrebuiltCourse && manifest ? (
-        <PrebuiltCourseDetailView
-          manifest={manifest}
-          course={selectedPrebuiltCourse}
-          isJoined={joinedPrebuiltSet.has(selectedPrebuiltCourse.id)}
-          progress={
-            progressByCourseId[selectedPrebuiltCourse.id] ??
-            emptyProgress(selectedPrebuiltCourse.id)
-          }
-          mode="educator"
-          canEducatorActions={canEducatorApi}
-          onBack={() => setSelectedPrebuiltCourseId(null)}
-          onJoinCourse={handleJoinPrebuilt}
-          onLeaveCourse={handleLeavePrebuilt}
-          onStartNodeAdaptive={(course, node) => {
-            if (!manifest || !onStartAdaptivePreview) return;
-            const quiz = buildAdaptiveQuizForCourseNode(manifest, prebuilts, course, node);
-            onStartAdaptivePreview(quiz, {
-              mode: 'tutor',
-              questionCount: node.targetQuestionCount,
-              autoStart: true,
-            });
-          }}
-          onAdoptCourse={handleAdoptPrebuiltCourse}
-          onAssignNode={handleAssignPrebuiltNode}
-        />
-      ) : subTab === 'prebuilts' ? (
-        <PrebuiltCoursesCatalog
-          courses={courseCatalog}
-          joinedCourseIds={joinedPrebuiltSet}
-          progressByCourseId={progressByCourseId}
-          onSelectCourse={(course) => setSelectedPrebuiltCourseId(course.id)}
-        />
-      ) : (
-        <>
-          {/* Joined Pre-Built Courses */}
-          <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-bold text-[var(--text-primary)]">
-                Pre-Built Courses ({joinedPrebuiltCourses.length})
-              </h2>
+        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-6 py-5 sm:px-8">
+
+        <Card className="flex flex-wrap items-center justify-between gap-4 p-5">
+          <div>
+            <h2 className="text-lg font-bold text-[var(--text-primary)]">{activeCourse.title}</h2>
+            <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[var(--text-secondary)]">
+              <span>Invite Code:</span>
+              <Badge variant="outline" className="font-mono font-bold">
+                {activeCourse.inviteCode}
+              </Badge>
               <Button
                 variant="ghost"
                 size="sm"
-                onClick={() => setSubTab('prebuilts')}
-                className="h-7 gap-1 text-xs text-indigo-600 dark:text-indigo-400"
+                onClick={() => {
+                  const url = `${getLearnerAppBaseUrl()}/?join=${encodeURIComponent(activeCourse.inviteCode)}`;
+                  void navigator.clipboard?.writeText(url);
+                  onNotice?.('Copied learner invite link!');
+                }}
+                className="h-7 gap-1 text-xs"
               >
-                Browse Pre-builts
-                <ChevronRight className="h-3.5 w-3.5" />
+                <Copy className="h-3 w-3" /> Copy Join Link
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={async () => {
+                  if (!githubToken) return;
+                  await updateEducatorCourse(githubToken, activeCourse.id, {
+                    rotateInviteCode: true,
+                  });
+                  await loadCourses();
+                }}
+                className="h-7 gap-1 text-xs"
+              >
+                <RefreshCw className="h-3 w-3" /> Rotate
               </Button>
             </div>
+          </div>
 
-            {joinedPrebuiltCourses.length === 0 ? (
-              <Card className="flex flex-wrap items-center justify-between gap-3 p-4 text-xs text-[var(--text-secondary)]">
-                <div className="flex items-center gap-2">
-                  <BookOpen className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
-                  <span>
-                    Join a pre-built certification course to preview, practice, adopt, or assign topic-to-leaf assessments.
-                  </span>
-                </div>
-                <Button variant="outline" size="sm" onClick={() => setSubTab('prebuilts')}>
-                  Explore Pre-builts
-                </Button>
-              </Card>
-            ) : (
-              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                {joinedPrebuiltCourses.map((course) => {
-                  const prog = progressByCourseId[course.id];
-                  const attempted = prog?.attemptedCount ?? 0;
-                  const total = prog?.totalCount ?? course.topicCount;
-                  const pct = prog?.pct ?? 0;
-                  return (
-                    <Card key={course.id} className="flex flex-col justify-between space-y-3 p-4">
-                      <div className="space-y-1.5">
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-1.5">
-                            <Badge variant="accent" className="font-mono text-[10px] font-bold">
-                              {course.guidelineCode}
-                            </Badge>
-                            <Badge variant="outline" className="text-[10px]">
-                              {course.category}
-                            </Badge>
-                          </div>
-                          <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
-                            <CheckCircle2 className="h-3 w-3" /> Joined
-                          </span>
-                        </div>
-                        <h3 className="text-sm font-bold text-[var(--text-primary)]">
-                          {course.title}
-                        </h3>
-                      </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={aggregation}
+              onChange={(e) => setAggregation(e.target.value as GradeAggregation)}
+              className="h-8 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-2 text-xs"
+            >
+              <option value="best">Best score</option>
+              <option value="latest">Latest score</option>
+              <option value="average">Average score</option>
+            </select>
+            <Button variant="outline" size="sm" onClick={() => handleDownloadCsv('d2l')} className="gap-1">
+              <Download className="h-3.5 w-3.5" /> D2L CSV
+            </Button>
+            <Button variant="outline" size="sm" onClick={() => handleDownloadCsv('canvas')} className="gap-1">
+              <Download className="h-3.5 w-3.5" /> Canvas CSV
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="text-rose-600 hover:bg-rose-50 dark:text-rose-400"
+              onClick={async () => {
+                if (!githubToken) return;
+                if (
+                  !window.confirm(
+                    `Permanently delete "${activeCourse.title}" along with its roster, assignments, and shared attempt links?`,
+                  )
+                ) {
+                  return;
+                }
+                await deleteEducatorCourse(githubToken, activeCourse.id);
+                setActiveCourseId(null);
+                setEducatorDomain(null);
+                setRoster([]);
+                setInvites([]);
+                setAssignments([]);
+                setSharedAttempts([]);
+                await loadCourses();
+                onNotice?.(`Deleted course "${activeCourse.title}" and its roster data.`);
+              }}
+            >
+              Delete Course
+            </Button>
+          </div>
+        </Card>
 
-                      <div className="space-y-2.5">
-                        <div className="space-y-1">
-                          <div className="flex items-center justify-between text-[10px] text-[var(--text-secondary)]">
-                            <span>
-                              {attempted} / {total} topics attempted
-                            </span>
-                            <span className="font-mono font-semibold">{pct}%</span>
-                          </div>
-                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-primary)]">
-                            <div
-                              className="h-full rounded-full bg-emerald-500 transition-all"
-                              style={{ width: `${Math.min(100, Math.max(0, pct))}%` }}
-                            />
-                          </div>
-                        </div>
+        {/* Email-Linked Invites */}
+        <Card className="space-y-4 p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+                Email-Linked Invites ({invites.length})
+              </h3>
+              <p className="text-xs text-[var(--text-secondary)]">
+                Generate single-use invite codes locked to specific student emails
+                {educatorDomain ? ` matching @${educatorDomain}` : ''}. Students must verify the matching email on GitHub before joining.
+              </p>
+            </div>
+          </div>
 
-                        <div className="flex items-center gap-2">
-                          <Button
-                            variant="primary"
-                            size="sm"
-                            className="flex-1 text-xs"
-                            onClick={() => setSelectedPrebuiltCourseId(course.id)}
-                          >
-                            Open Course
-                          </Button>
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!githubToken || !activeCourse) return;
+              const emails = inviteEmailInput
+                .split(/[\r\n,;]+/)
+                .map((s) => s.trim())
+                .filter(Boolean);
+              if (emails.length === 0) return;
+              setInviteBusy(true);
+              setInviteFeedback(null);
+              setError(null);
+              try {
+                const res = await createCourseInvites(githubToken, activeCourse.id, emails);
+                setInviteEmailInput('');
+                const parts: string[] = [];
+                if (res.createdCount > 0) parts.push(`Created ${res.createdCount} invite(s).`);
+                if (res.existingCount > 0) parts.push(`${res.existingCount} already pending.`);
+                if (res.rejected.length > 0) parts.push(`${res.rejected.length} rejected.`);
+                setInviteFeedback({
+                  message: parts.join(' ') || 'Invites updated.',
+                  rejected: res.rejected.length > 0 ? res.rejected : undefined,
+                });
+                await loadCourseDetail();
+              } catch (err) {
+                setError(err instanceof Error ? err.message : 'Unable to create invites.');
+              } finally {
+                setInviteBusy(false);
+              }
+            }}
+            className="space-y-2"
+          >
+            <textarea
+              value={inviteEmailInput}
+              onChange={(e) => setInviteEmailInput(e.target.value)}
+              rows={2}
+              placeholder={
+                educatorDomain
+                  ? `Paste student email(s), one per line or comma-separated (e.g., alice@student.${educatorDomain})`
+                  : 'Paste student email(s), one per line or comma-separated'
+              }
+              className="w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-3 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-indigo-500 focus:outline-none"
+            />
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="submit"
+                size="sm"
+                disabled={inviteBusy || !inviteEmailInput.trim()}
+                className="gap-1"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                {inviteBusy ? 'Creating...' : 'Create Invites'}
+              </Button>
+              {inviteFeedback && (
+                <span className="text-xs text-[var(--text-secondary)]">
+                  {inviteFeedback.message}
+                </span>
+              )}
+            </div>
+            {inviteFeedback?.rejected && inviteFeedback.rejected.length > 0 && (
+              <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-[11px] text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
+                <div className="font-semibold">Rejected emails:</div>
+                <ul className="mt-1 list-disc pl-4">
+                  {inviteFeedback.rejected.map((rej) => (
+                    <li key={`${rej.email}-${rej.reason}`}>
+                      <span className="font-mono">{rej.email}</span> ({rej.reason.replace(/_/g, ' ')})
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </form>
+
+          {invites.length > 0 && (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-[var(--border-color)] text-[var(--text-secondary)]">
+                    <th className="py-2 pr-4">Student Email</th>
+                    <th className="py-2 pr-4">Invite Code</th>
+                    <th className="py-2 pr-4">Status</th>
+                    <th className="py-2">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {invites.map((inv) => (
+                    <tr key={inv.id} className="border-b border-[var(--border-color)]/60">
+                      <td className="py-2 pr-4 font-mono text-[var(--text-primary)]">
+                        {inv.studentEmail}
+                      </td>
+                      <td className="py-2 pr-4">
+                        <Badge variant="outline" className="font-mono font-semibold">
+                          {inv.inviteCode}
+                        </Badge>
+                      </td>
+                      <td className="py-2 pr-4">
+                        <Badge variant={inv.status === 'accepted' ? 'accent' : 'outline'}>
+                          {inv.status}
+                        </Badge>
+                      </td>
+                      <td className="py-2">
+                        <div className="flex flex-wrap items-center gap-1">
                           <Button
                             variant="ghost"
                             size="sm"
-                            aria-label={`Leave ${course.title}`}
-                            className="text-rose-600 hover:bg-rose-50 dark:text-rose-400"
-                            onClick={() => void handleLeavePrebuilt(course.id)}
+                            className="h-7 gap-1 text-xs"
+                            onClick={() => {
+                              const url = `${getLearnerAppBaseUrl()}/?join=${encodeURIComponent(inv.inviteCode)}`;
+                              void navigator.clipboard?.writeText(url);
+                              onNotice?.(`Copied invite link for ${inv.studentEmail}!`);
+                            }}
                           >
-                            <Trash2 className="h-3.5 w-3.5" />
+                            <Copy className="h-3 w-3" /> Copy Link
                           </Button>
-                        </div>
-                      </div>
-                    </Card>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-
-      {!githubToken ? (
-        <Card className="p-8 text-center text-sm text-[var(--text-secondary)]">
-          Sign in with GitHub using a verified <code>.edu</code> or allowlisted email to create courses and view linked learners.
-        </Card>
-      ) : !isLearnerApiConfigured() ? (
-        <Card className="p-8 text-center text-sm text-[var(--text-secondary)]">
-          Learner API backend is not configured in this build. Set <code>VITE_LEARNER_API_URL</code> to enable live courses and assignments.
-        </Card>
-      ) : (
-        <>
-          {error && (
-            <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-700 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-300">
-              {error}
-            </div>
-          )}
-
-          <div className="grid gap-6 lg:grid-cols-4">
-            {/* Course List & Creation */}
-            <Card className="space-y-4 p-4">
-              <form onSubmit={handleCreateCourse} className="space-y-2 border-b border-[var(--border-color)] pb-4">
-                <div className="text-xs font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
-                  New Course
-                </div>
-                <Input
-                  value={newTitle}
-                  onChange={(e) => setNewTitle(e.target.value)}
-                  placeholder="Course title (e.g., Hematology 401)"
-                  required
-                />
-                <Input
-                  value={newTerm}
-                  onChange={(e) => setNewTerm(e.target.value)}
-                  placeholder="Term (e.g., Fall 2026)"
-                />
-                <Button type="submit" size="sm" className="w-full gap-1">
-                  <Plus className="h-3.5 w-3.5" /> Create Course
-                </Button>
-              </form>
-
-              <div className="space-y-1.5">
-                {courses.map((c) => (
-                  <button
-                    key={c.id}
-                    type="button"
-                    onClick={() => setActiveCourseId(c.id)}
-                    className={`w-full rounded-lg border p-2.5 text-left text-xs transition-colors ${
-                      c.id === activeCourseId
-                        ? 'border-indigo-600 bg-indigo-50 dark:bg-indigo-950/40'
-                        : 'border-[var(--border-color)] hover:bg-[var(--bg-primary)]'
-                    }`}
-                  >
-                    <div className="font-semibold text-[var(--text-primary)]">{c.title}</div>
-                    <div className="text-[11px] text-[var(--text-secondary)]">
-                      {c.learnerCount} learners • {c.assignmentCount} assigned
-                    </div>
-                  </button>
-                ))}
-              </div>
-            </Card>
-
-            {/* Active Course Detail */}
-            <div className="space-y-6 lg:col-span-3">
-              {!activeCourse ? (
-                <Card className="p-8 text-center text-sm text-[var(--text-secondary)]">
-                  Create or select a course to manage learners and assignments.
-                </Card>
-              ) : (
-                <>
-                  <Card className="flex flex-wrap items-center justify-between gap-4 p-5">
-                    <div>
-                      <h2 className="text-lg font-bold text-[var(--text-primary)]">{activeCourse.title}</h2>
-                      <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[var(--text-secondary)]">
-                        <span>Invite Code:</span>
-                        <Badge variant="outline" className="font-mono font-bold">
-                          {activeCourse.inviteCode}
-                        </Badge>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => {
-                            const url = `${getLearnerAppBaseUrl()}/?join=${encodeURIComponent(activeCourse.inviteCode)}`;
-                            void navigator.clipboard?.writeText(url);
-                            onNotice?.('Copied learner invite link!');
-                          }}
-                          className="h-7 gap-1 text-xs"
-                        >
-                          <Copy className="h-3 w-3" /> Copy Join Link
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={async () => {
-                            if (!githubToken) return;
-                            await updateEducatorCourse(githubToken, activeCourse.id, {
-                              rotateInviteCode: true,
-                            });
-                            await loadCourses();
-                          }}
-                          className="h-7 gap-1 text-xs"
-                        >
-                          <RefreshCw className="h-3 w-3" /> Rotate
-                        </Button>
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2">
-                      <select
-                        value={aggregation}
-                        onChange={(e) => setAggregation(e.target.value as GradeAggregation)}
-                        className="h-8 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-2 text-xs"
-                      >
-                        <option value="best">Best score</option>
-                        <option value="latest">Latest score</option>
-                        <option value="average">Average score</option>
-                      </select>
-                      <Button variant="outline" size="sm" onClick={() => handleDownloadCsv('d2l')} className="gap-1">
-                        <Download className="h-3.5 w-3.5" /> D2L CSV
-                      </Button>
-                      <Button variant="outline" size="sm" onClick={() => handleDownloadCsv('canvas')} className="gap-1">
-                        <Download className="h-3.5 w-3.5" /> Canvas CSV
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="text-rose-600 hover:bg-rose-50 dark:text-rose-400"
-                        onClick={async () => {
-                          if (!githubToken) return;
-                          if (
-                            !window.confirm(
-                              `Permanently delete "${activeCourse.title}" along with its roster, assignments, and shared attempt links?`,
-                            )
-                          ) {
-                            return;
-                          }
-                          await deleteEducatorCourse(githubToken, activeCourse.id);
-                          setActiveCourseId(null);
-                          setEducatorDomain(null);
-                          setRoster([]);
-                          setInvites([]);
-                          setAssignments([]);
-                          setSharedAttempts([]);
-                          await loadCourses();
-                          onNotice?.(`Deleted course "${activeCourse.title}" and its roster data.`);
-                        }}
-                      >
-                        Delete Course
-                      </Button>
-                    </div>
-                  </Card>
-
-                  {/* Email-Linked Invites */}
-                  <Card className="space-y-4 p-5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-                          Email-Linked Invites ({invites.length})
-                        </h3>
-                        <p className="text-xs text-[var(--text-secondary)]">
-                          Generate single-use invite codes locked to specific student emails
-                          {educatorDomain ? ` matching @${educatorDomain}` : ''}. Students must verify the matching email on GitHub before joining.
-                        </p>
-                      </div>
-                    </div>
-
-                    <form
-                      onSubmit={async (e) => {
-                        e.preventDefault();
-                        if (!githubToken || !activeCourse) return;
-                        const emails = inviteEmailInput
-                          .split(/[\r\n,;]+/)
-                          .map((s) => s.trim())
-                          .filter(Boolean);
-                        if (emails.length === 0) return;
-                        setInviteBusy(true);
-                        setInviteFeedback(null);
-                        setError(null);
-                        try {
-                          const res = await createCourseInvites(githubToken, activeCourse.id, emails);
-                          setInviteEmailInput('');
-                          const parts: string[] = [];
-                          if (res.createdCount > 0) parts.push(`Created ${res.createdCount} invite(s).`);
-                          if (res.existingCount > 0) parts.push(`${res.existingCount} already pending.`);
-                          if (res.rejected.length > 0) parts.push(`${res.rejected.length} rejected.`);
-                          setInviteFeedback({
-                            message: parts.join(' ') || 'Invites updated.',
-                            rejected: res.rejected.length > 0 ? res.rejected : undefined,
-                          });
-                          await loadCourseDetail();
-                        } catch (err) {
-                          setError(err instanceof Error ? err.message : 'Unable to create invites.');
-                        } finally {
-                          setInviteBusy(false);
-                        }
-                      }}
-                      className="space-y-2"
-                    >
-                      <textarea
-                        value={inviteEmailInput}
-                        onChange={(e) => setInviteEmailInput(e.target.value)}
-                        rows={2}
-                        placeholder={
-                          educatorDomain
-                            ? `Paste student email(s), one per line or comma-separated (e.g., alice@student.${educatorDomain})`
-                            : 'Paste student email(s), one per line or comma-separated'
-                        }
-                        className="w-full rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-3 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-indigo-500 focus:outline-none"
-                      />
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Button
-                          type="submit"
-                          size="sm"
-                          disabled={inviteBusy || !inviteEmailInput.trim()}
-                          className="gap-1"
-                        >
-                          <Plus className="h-3.5 w-3.5" />
-                          {inviteBusy ? 'Creating...' : 'Create Invites'}
-                        </Button>
-                        {inviteFeedback && (
-                          <span className="text-xs text-[var(--text-secondary)]">
-                            {inviteFeedback.message}
-                          </span>
-                        )}
-                      </div>
-                      {inviteFeedback?.rejected && inviteFeedback.rejected.length > 0 && (
-                        <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-[11px] text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
-                          <div className="font-semibold">Rejected emails:</div>
-                          <ul className="mt-1 list-disc pl-4">
-                            {inviteFeedback.rejected.map((rej) => (
-                              <li key={`${rej.email}-${rej.reason}`}>
-                                <span className="font-mono">{rej.email}</span> ({rej.reason.replace(/_/g, ' ')})
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
-                      )}
-                    </form>
-
-                    {invites.length > 0 && (
-                      <div className="overflow-x-auto">
-                        <table className="w-full text-left text-xs">
-                          <thead>
-                            <tr className="border-b border-[var(--border-color)] text-[var(--text-secondary)]">
-                              <th className="py-2 pr-4">Student Email</th>
-                              <th className="py-2 pr-4">Invite Code</th>
-                              <th className="py-2 pr-4">Status</th>
-                              <th className="py-2">Actions</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {invites.map((inv) => (
-                              <tr key={inv.id} className="border-b border-[var(--border-color)]/60">
-                                <td className="py-2 pr-4 font-mono text-[var(--text-primary)]">
-                                  {inv.studentEmail}
-                                </td>
-                                <td className="py-2 pr-4">
-                                  <Badge variant="outline" className="font-mono font-semibold">
-                                    {inv.inviteCode}
-                                  </Badge>
-                                </td>
-                                <td className="py-2 pr-4">
-                                  <Badge variant={inv.status === 'accepted' ? 'accent' : 'outline'}>
-                                    {inv.status}
-                                  </Badge>
-                                </td>
-                                <td className="py-2">
-                                  <div className="flex flex-wrap items-center gap-1">
-                                    <Button
-                                      variant="ghost"
-                                      size="sm"
-                                      className="h-7 gap-1 text-xs"
-                                      onClick={() => {
-                                        const url = `${getLearnerAppBaseUrl()}/?join=${encodeURIComponent(inv.inviteCode)}`;
-                                        void navigator.clipboard?.writeText(url);
-                                        onNotice?.(`Copied invite link for ${inv.studentEmail}!`);
-                                      }}
-                                    >
-                                      <Copy className="h-3 w-3" /> Copy Link
-                                    </Button>
-                                    {inv.status === 'pending' && (
-                                      <Button
-                                        variant="ghost"
-                                        size="sm"
-                                        className="h-7 text-xs text-rose-600 hover:bg-rose-50 dark:text-rose-400"
-                                        onClick={async () => {
-                                          if (!githubToken || !activeCourse) return;
-                                          try {
-                                            await revokeCourseInvite(githubToken, activeCourse.id, inv.id);
-                                            await loadCourseDetail();
-                                            onNotice?.(`Revoked invite for ${inv.studentEmail}.`);
-                                          } catch (err) {
-                                            setError(err instanceof Error ? err.message : 'Unable to revoke invite.');
-                                          }
-                                        }}
-                                      >
-                                        Revoke
-                                      </Button>
-                                    )}
-                                  </div>
-                                </td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    )}
-                  </Card>
-
-                  {/* Roster & Shared Attempts */}
-                  <Card className="space-y-3 p-5">
-                    <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-                      Linked Learners ({roster.length}) &amp; Shared Attempts ({sharedAttempts.length})
-                    </h3>
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-left text-xs">
-                        <thead>
-                          <tr className="border-b border-[var(--border-color)] text-[var(--text-secondary)]">
-                            <th className="py-2 pr-4">Learner</th>
-                            <th className="py-2 pr-4">Email</th>
-                            <th className="py-2 pr-4">Student ID</th>
-                            <th className="py-2 pr-4">GitHub</th>
-                            <th className="py-2">Shared Attempts</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {roster.map((l) => (
-                            <tr key={l.enrollmentId} className="border-b border-[var(--border-color)]/60">
-                              <td className="py-2 pr-4 font-medium text-[var(--text-primary)]">
-                                {l.courseDisplayName}
-                              </td>
-                              <td className="py-2 pr-4 font-mono text-[var(--text-secondary)]">
-                                {l.verifiedEmail || '—'}
-                              </td>
-                              <td className="py-2 pr-4 font-mono text-[var(--text-secondary)]">
-                                {l.studentIdentifier || '—'}
-                              </td>
-                              <td className="py-2 pr-4 text-[var(--text-secondary)]">@{l.githubLogin}</td>
-                              <td className="py-2">{sharedCountByLearner.get(l.githubId) ?? 0}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  </Card>
-
-                  {/* Class Item Analysis */}
-                  {itemAnalysis.length > 0 && (
-                    <Card className="space-y-3 p-5">
-                      <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-                        Class Item Analysis (Lowest Accuracy First)
-                      </h3>
-                      <div className="space-y-2">
-                        {itemAnalysis.map((row) => {
-                          const bench = itemBenchmarks[row.questionId];
-                          const hasGlobal = Boolean(
-                            bench && !bench.insufficientSample && typeof bench.correctPct === 'number',
-                          );
-                          const delta =
-                            hasGlobal && typeof bench?.correctPct === 'number'
-                              ? Number((row.pct - bench.correctPct).toFixed(1))
-                              : null;
-                          const discBand =
-                            hasGlobal && typeof bench?.discrimination === 'number'
-                              ? getDiscriminationBand(bench.discrimination)
-                              : null;
-                          const allOptLabels = Array.from(
-                            new Set([
-                              ...Object.keys(row.optionPcts),
-                              ...(hasGlobal && bench?.optionPcts ? Object.keys(bench.optionPcts) : []),
-                            ]),
-                          ).sort();
-                          const isExpanded = expandedItemIds.has(row.questionId);
-                          return (
-                            <div
-                              key={row.questionId}
-                              className="rounded-lg border border-[var(--border-color)]/70 p-2.5 text-xs space-y-2"
-                            >
-                              <div className="flex flex-wrap items-center justify-between gap-2">
-                                <div className="flex items-center gap-2">
-                                  <span className="font-mono font-medium text-[var(--text-primary)]">
-                                    {row.questionId}
-                                  </span>
-                                  {allOptLabels.length > 0 && (
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setExpandedItemIds((prev) => {
-                                          const next = new Set(prev);
-                                          if (next.has(row.questionId)) next.delete(row.questionId);
-                                          else next.add(row.questionId);
-                                          return next;
-                                        })
-                                      }
-                                      className="rounded border border-[var(--border-color)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-primary)] cursor-pointer"
-                                    >
-                                      {isExpanded ? 'Hide distractors' : 'Distractors'}
-                                    </button>
-                                  )}
-                                </div>
-                                <div className="flex flex-wrap items-center gap-2 tabular-nums">
-                                  <span className="text-[var(--text-secondary)]">
-                                    {row.correct}/{row.total} class
-                                  </span>
-                                  <Badge variant={row.pct < 60 ? 'outline' : 'accent'}>
-                                    Class {row.pct}%
-                                  </Badge>
-                                  {hasGlobal && bench && delta !== null && (
-                                    <>
-                                      <Badge variant="outline">
-                                        Global {bench.correctPct}% (n={bench.attemptCount})
-                                      </Badge>
-                                      <span
-                                        className={`font-mono text-[11px] font-semibold ${
-                                          delta >= 0
-                                            ? 'text-emerald-600 dark:text-emerald-400'
-                                            : 'text-rose-600 dark:text-rose-400'
-                                        }`}
-                                      >
-                                        {delta >= 0 ? `+${delta}%` : `${delta}%`}
-                                      </span>
-                                      <span className="text-[11px] text-[var(--text-secondary)]">
-                                        {formatAvgSeconds(bench.avgTimeMs)}
-                                      </span>
-                                      {discBand && typeof bench.discrimination === 'number' && (
-                                        <Badge variant="outline" className="text-[10px]">
-                                          r_pb {bench.discrimination >= 0 ? `+${bench.discrimination.toFixed(2)}` : bench.discrimination.toFixed(2)} ({getDiscriminationLabel(discBand)})
-                                        </Badge>
-                                      )}
-                                    </>
-                                  )}
-                                </div>
-                              </div>
-                              {isExpanded && allOptLabels.length > 0 && (
-                                <div className="grid gap-1 border-t border-[var(--border-color)]/60 pt-2 text-[11px]">
-                                  <div className="grid grid-cols-3 font-semibold text-[var(--text-secondary)]">
-                                    <span>Option</span>
-                                    <span className="text-right">Class %</span>
-                                    <span className="text-right">Global %</span>
-                                  </div>
-                                  {allOptLabels.map((opt) => (
-                                    <div key={opt} className="grid grid-cols-3 font-mono tabular-nums">
-                                      <span className="font-bold text-[var(--text-primary)]">{opt}</span>
-                                      <span className="text-right text-[var(--text-primary)]">
-                                        {row.optionPcts[opt] ?? 0}%
-                                      </span>
-                                      <span className="text-right text-[var(--text-secondary)]">
-                                        {hasGlobal && bench?.optionPcts
-                                          ? `${bench.optionPcts[opt] ?? 0}%`
-                                          : '—'}
-                                      </span>
-                                    </div>
-                                  ))}
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </Card>
-                  )}
-                  {assignments.length > 0 && (
-                    <Card className="p-4">
-                      <h3 className="mb-3 text-sm font-bold text-[var(--text-primary)]">
-                        Assigned Quizzes ({assignments.length})
-                      </h3>
-                      <div className="space-y-2">
-                        {assignments.map((asg) => (
-                          <div
-                            key={asg.id}
-                            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-color)] px-3 py-2 text-xs"
-                          >
-                            <div className="min-w-0">
-                              <div className="font-semibold text-[var(--text-primary)]">{asg.title}</div>
-                              <div className="text-[11px] text-[var(--text-secondary)]">
-                                {asg.mode === 'exam' ? 'Exam' : 'Tutor'} • {asg.feedbackPolicy}
-                                {asg.dueAt ? ` • Due ${new Date(asg.dueAt).toLocaleString()}` : ''}
-                                {asg.maxAttempts ? ` • Max ${asg.maxAttempts} attempt(s)` : ''}
-                              </div>
-                            </div>
+                          {inv.status === 'pending' && (
                             <Button
                               variant="ghost"
                               size="sm"
                               className="h-7 text-xs text-rose-600 hover:bg-rose-50 dark:text-rose-400"
                               onClick={async () => {
-                                if (!githubToken) return;
-                                await deleteCourseAssignment(githubToken, asg.id);
-                                await loadCourseDetail();
-                                await loadCourses();
-                                onNotice?.(`Removed assignment "${asg.title}".`);
+                                if (!githubToken || !activeCourse) return;
+                                try {
+                                  await revokeCourseInvite(githubToken, activeCourse.id, inv.id);
+                                  await loadCourseDetail();
+                                  onNotice?.(`Revoked invite for ${inv.studentEmail}.`);
+                                } catch (err) {
+                                  setError(err instanceof Error ? err.message : 'Unable to revoke invite.');
+                                }
                               }}
                             >
-                              Delete
+                              Revoke
                             </Button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card>
+
+        {/* Roster & Shared Attempts */}
+        <Card className="space-y-3 p-5">
+          <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+            Linked Learners ({roster.length}) &amp; Shared Attempts ({sharedAttempts.length})
+          </h3>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-[var(--border-color)] text-[var(--text-secondary)]">
+                  <th className="py-2 pr-4">Learner</th>
+                  <th className="py-2 pr-4">Email</th>
+                  <th className="py-2 pr-4">Student ID</th>
+                  <th className="py-2 pr-4">GitHub</th>
+                  <th className="py-2">Shared Attempts</th>
+                </tr>
+              </thead>
+              <tbody>
+                {roster.map((l) => (
+                  <tr key={l.enrollmentId} className="border-b border-[var(--border-color)]/60">
+                    <td className="py-2 pr-4 font-medium text-[var(--text-primary)]">
+                      {l.courseDisplayName}
+                    </td>
+                    <td className="py-2 pr-4 font-mono text-[var(--text-secondary)]">
+                      {l.verifiedEmail || '—'}
+                    </td>
+                    <td className="py-2 pr-4 font-mono text-[var(--text-secondary)]">
+                      {l.studentIdentifier || '—'}
+                    </td>
+                    <td className="py-2 pr-4 text-[var(--text-secondary)]">@{l.githubLogin}</td>
+                    <td className="py-2">{sharedCountByLearner.get(l.githubId) ?? 0}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+
+        {/* Class Item Analysis */}
+        {itemAnalysis.length > 0 && (
+          <Card className="space-y-3 p-5">
+            <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+              Class Item Analysis (Lowest Accuracy First)
+            </h3>
+            <div className="space-y-2">
+              {itemAnalysis.map((row) => {
+                const bench = itemBenchmarks[row.questionId];
+                const hasGlobal = Boolean(
+                  bench && !bench.insufficientSample && typeof bench.correctPct === 'number',
+                );
+                const delta =
+                  hasGlobal && typeof bench?.correctPct === 'number'
+                    ? Number((row.pct - bench.correctPct).toFixed(1))
+                    : null;
+                const discBand =
+                  hasGlobal && typeof bench?.discrimination === 'number'
+                    ? getDiscriminationBand(bench.discrimination)
+                    : null;
+                const allOptLabels = Array.from(
+                  new Set([
+                    ...Object.keys(row.optionPcts),
+                    ...(hasGlobal && bench?.optionPcts ? Object.keys(bench.optionPcts) : []),
+                  ]),
+                ).sort();
+                const isExpanded = expandedItemIds.has(row.questionId);
+                return (
+                  <div
+                    key={row.questionId}
+                    className="rounded-lg border border-[var(--border-color)]/70 p-2.5 text-xs space-y-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono font-medium text-[var(--text-primary)]">
+                          {row.questionId}
+                        </span>
+                        {allOptLabels.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedItemIds((prev) => {
+                                const next = new Set(prev);
+                                if (next.has(row.questionId)) next.delete(row.questionId);
+                                else next.add(row.questionId);
+                                return next;
+                              })
+                            }
+                            className="rounded border border-[var(--border-color)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-primary)] cursor-pointer"
+                          >
+                            {isExpanded ? 'Hide distractors' : 'Distractors'}
+                          </button>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 tabular-nums">
+                        <span className="text-[var(--text-secondary)]">
+                          {row.correct}/{row.total} class
+                        </span>
+                        <Badge variant={row.pct < 60 ? 'outline' : 'accent'}>
+                          Class {row.pct}%
+                        </Badge>
+                        {hasGlobal && bench && delta !== null && (
+                          <>
+                            <Badge variant="outline">
+                              Global {bench.correctPct}% (n={bench.attemptCount})
+                            </Badge>
+                            <span
+                              className={`font-mono text-[11px] font-semibold ${
+                                delta >= 0
+                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                  : 'text-rose-600 dark:text-rose-400'
+                              }`}
+                            >
+                              {delta >= 0 ? `+${delta}%` : `${delta}%`}
+                            </span>
+                            <span className="text-[11px] text-[var(--text-secondary)]">
+                              {formatAvgSeconds(bench.avgTimeMs)}
+                            </span>
+                            {discBand && typeof bench.discrimination === 'number' && (
+                              <Badge variant="outline" className="text-[10px]">
+                                r_pb {bench.discrimination >= 0 ? `+${bench.discrimination.toFixed(2)}` : bench.discrimination.toFixed(2)} ({getDiscriminationLabel(discBand)})
+                              </Badge>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    </div>
+                    {isExpanded && allOptLabels.length > 0 && (
+                      <div className="grid gap-1 border-t border-[var(--border-color)]/60 pt-2 text-[11px]">
+                        <div className="grid grid-cols-3 font-semibold text-[var(--text-secondary)]">
+                          <span>Option</span>
+                          <span className="text-right">Class %</span>
+                          <span className="text-right">Global %</span>
+                        </div>
+                        {allOptLabels.map((opt) => (
+                          <div key={opt} className="grid grid-cols-3 font-mono tabular-nums">
+                            <span className="font-bold text-[var(--text-primary)]">{opt}</span>
+                            <span className="text-right text-[var(--text-primary)]">
+                              {row.optionPcts[opt] ?? 0}%
+                            </span>
+                            <span className="text-right text-[var(--text-secondary)]">
+                              {hasGlobal && bench?.optionPcts
+                                ? `${bench.optionPcts[opt] ?? 0}%`
+                                : '—'}
+                            </span>
                           </div>
                         ))}
                       </div>
-                    </Card>
-                  )}
-                </>
-              )}
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </Card>
+        )}
+
+        {assignments.length > 0 && (
+          <Card className="p-4">
+            <h3 className="mb-3 text-sm font-bold text-[var(--text-primary)]">
+              Assigned Quizzes ({assignments.length})
+            </h3>
+            <div className="space-y-2">
+              {assignments.map((asg) => (
+                <div
+                  key={asg.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-color)] px-3 py-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <div className="font-semibold text-[var(--text-primary)]">{asg.title}</div>
+                    <div className="text-[11px] text-[var(--text-secondary)]">
+                      {asg.mode === 'exam' ? 'Exam' : 'Tutor'} • {asg.feedbackPolicy}
+                      {asg.dueAt ? ` • Due ${new Date(asg.dueAt).toLocaleString()}` : ''}
+                      {asg.maxAttempts ? ` • Max ${asg.maxAttempts} attempt(s)` : ''}
+                    </div>
+                  </div>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="h-7 text-xs text-rose-600 hover:bg-rose-50 dark:text-rose-400"
+                    onClick={async () => {
+                      if (!githubToken) return;
+                      await deleteCourseAssignment(githubToken, asg.id);
+                      await loadCourseDetail();
+                      await loadCourses();
+                      onNotice?.(`Removed assignment "${asg.title}".`);
+                    }}
+                  >
+                    Delete
+                  </Button>
+                </div>
+              ))}
+            </div>
+          </Card>
+        )}
+        </div>
+      </div>
+    ) : undefined;
+
+  const myCoursesContent = (
+    <div className="space-y-6">
+      <div className="space-y-2.5 text-center">
+        <h2 className="text-xl font-bold tracking-tight text-[var(--text-primary)] sm:text-2xl">
+          My Courses
+        </h2>
+        <hr className="border-[var(--border-color)]" />
+      </div>
+
+      {/* Joined Pre-Built Courses */}
+      <div className="space-y-3">
+        <div className="flex items-center justify-between">
+          <h3 className="text-sm font-bold text-[var(--text-primary)]">
+            Pre-Built Courses ({joinedPrebuiltCourses.length})
+          </h3>
+        </div>
+
+        {joinedPrebuiltCourses.length === 0 ? (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)]/60 p-4 text-xs text-[var(--text-secondary)]">
+            <div className="flex items-center gap-2">
+              <BookOpen className="h-4 w-4 shrink-0 text-indigo-600 dark:text-indigo-400" />
+              <span>
+                Join a pre-built certification course to preview, practice, adopt, or assign topic-to-leaf assessments.
+              </span>
             </div>
           </div>
-        </>
-      )}
-        </>
+        ) : (
+          <div className="grid gap-4 sm:grid-cols-2">
+            {joinedPrebuiltCourses.map((course) => {
+              const prog = progressByCourseId[course.id];
+              const attempted = prog?.attemptedCount ?? 0;
+              const total = prog?.totalCount ?? course.topicCount;
+              const pct = prog?.pct ?? 0;
+              return (
+                <Card key={course.id} className="flex flex-col justify-between space-y-3 p-4">
+                  <div className="flex items-start justify-between gap-2">
+                    <h4 className="text-sm font-bold text-[var(--text-primary)]">
+                      {course.title}
+                    </h4>
+                    <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                      <CheckCircle2 className="h-3.5 w-3.5" /> Joined
+                    </span>
+                  </div>
+
+                  <div className="space-y-2.5">
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[10px] text-[var(--text-secondary)]">
+                        <span>
+                          {attempted} / {total} topics attempted
+                        </span>
+                        <span className="font-mono font-semibold">{pct}%</span>
+                      </div>
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-primary)]">
+                        <div
+                          className="h-full rounded-full bg-emerald-500 transition-all"
+                          style={{ width: `${Math.min(100, Math.max(0, pct))}%` }}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        className="flex-1 text-xs"
+                        onClick={() => setSelectedPrebuiltCourseId(course.id)}
+                      >
+                        Open Course
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        aria-label={`Leave ${course.title}`}
+                        className="text-rose-600 hover:bg-rose-50 dark:text-rose-400"
+                        onClick={() => void handleLeavePrebuilt(course.id)}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                  </div>
+                </Card>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      <hr className="border-[var(--border-color)]" />
+
+      {/* Educator Courses */}
+      <div className="space-y-4">
+        <h3 className="text-sm font-bold text-[var(--text-primary)]">
+          Educator Courses{canEducatorApi ? ` (${courses.length})` : ''}
+        </h3>
+
+        {!githubToken ? (
+          <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)]/60 p-5 text-center text-sm text-[var(--text-secondary)]">
+            Sign in with GitHub using a verified <code>.edu</code> or allowlisted email to create courses and view linked learners.
+          </div>
+        ) : !isLearnerApiConfigured() ? (
+          <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)]/60 p-5 text-center text-sm text-[var(--text-secondary)]">
+            Learner API backend is not configured in this build. Set <code>VITE_LEARNER_API_URL</code> to enable live courses and assignments.
+          </div>
+        ) : (
+          <div className="space-y-4">
+            {error && (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-700 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-300">
+                {error}
+              </div>
+            )}
+
+            {courses.length > 0 && (
+              <div className="grid gap-3 sm:grid-cols-2">
+                {courses.map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => setActiveCourseId(c.id)}
+                    className="group flex flex-col justify-between gap-2 rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-4 text-left transition-all hover:border-indigo-400 hover:shadow-sm cursor-pointer"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="truncate text-sm font-bold text-[var(--text-primary)] group-hover:text-indigo-600 dark:group-hover:text-indigo-400">
+                          {c.title}
+                        </div>
+                        {c.term && (
+                          <div className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
+                            {c.term}
+                          </div>
+                        )}
+                      </div>
+                      <ChevronRight className="mt-0.5 h-4 w-4 shrink-0 text-[var(--text-secondary)] transition-transform group-hover:translate-x-0.5 group-hover:text-indigo-600 dark:group-hover:text-indigo-400" />
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-secondary)]">
+                      <span>
+                        {c.learnerCount} learners • {c.assignmentCount} assigned
+                      </span>
+                      <Badge variant="outline" className="font-mono text-[10px]">
+                        {c.inviteCode}
+                      </Badge>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)]/60 p-4">
+              <form onSubmit={handleCreateCourse} className="space-y-3">
+                <div className="text-xs font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
+                  Create a Course
+                </div>
+                <div className="grid gap-3 sm:grid-cols-[1fr_180px_auto]">
+                  <Input
+                    value={newTitle}
+                    onChange={(e) => setNewTitle(e.target.value)}
+                    placeholder="Course title (e.g., Hematology 401)"
+                    required
+                  />
+                  <Input
+                    value={newTerm}
+                    onChange={(e) => setNewTerm(e.target.value)}
+                    placeholder="Term (e.g., Fall 2026)"
+                  />
+                  <Button type="submit" size="sm" className="h-9 gap-1 whitespace-nowrap">
+                    <Plus className="h-3.5 w-3.5" /> Create Course
+                  </Button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+
+  const prebuiltsContent = (
+    <PrebuiltCoursesCatalog
+      courses={courseCatalog}
+      joinedCourseIds={joinedPrebuiltSet}
+      progressByCourseId={progressByCourseId}
+      onSelectCourse={(course) => setSelectedPrebuiltCourseId(course.id)}
+    />
+  );
+
+  return (
+    <div className="flex flex-1 min-h-0 flex-col overflow-hidden px-4 pb-4 pt-1 sm:px-6">
+      <CoursesHubLayout
+        activeTab={subTab}
+        onSelectTab={(next) => {
+          setSubTab(next);
+          setSelectedPrebuiltCourseId(null);
+          setActiveCourseId(null);
+        }}
+        ariaLabel="Educator Courses View Switcher"
+        variant="educator"
+        detailView={detailView}
+        myCoursesContent={myCoursesContent}
+        prebuiltsContent={prebuiltsContent}
+      />
+
+      {!githubToken && (
+        <div
+          data-testid="educator-login-banner"
+          className="mt-3 flex shrink-0 justify-center print:hidden"
+        >
+          <div className="inline-flex flex-wrap items-center justify-center gap-2.5 rounded-2xl border border-amber-200 bg-amber-50/95 px-4 py-2 text-xs text-amber-900 shadow-xs dark:border-amber-900 dark:bg-amber-950/90 dark:text-amber-200">
+            <span>
+              Not signed in — sign in with a verified <code>.edu</code> or allowlisted email to create courses and view linked learners.
+            </span>
+            {onOpenSignIn && (
+              <LocalOnlyGitHubButton
+                onClick={onOpenSignIn}
+                githubAuthBusy={githubAuthBusy}
+              />
+            )}
+          </div>
+        </div>
       )}
 
       {assignModalPayload && (
@@ -1081,7 +1097,6 @@ export function CoursesLearnersView({
           }}
         />
       )}
-    </div>
     </div>
   );
 }

@@ -3386,6 +3386,8 @@ export function App(): React.ReactElement {
         >
           <CoursesLearnersView
             githubToken={githubSession?.accessToken ?? null}
+            githubAuthBusy={githubAuthBusy}
+            onOpenSignIn={() => setLocalOnlyModalOpen(true)}
             manifest={manifest}
             onStartAdaptivePreview={(quiz, options) => {
               setAdaptiveSession({

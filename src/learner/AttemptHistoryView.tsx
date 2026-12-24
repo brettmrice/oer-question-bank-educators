@@ -25,6 +25,7 @@ export interface AttemptHistoryViewProps {
   enrollments: LearnerEnrollment[];
   isSignedIn: boolean;
   hideLoginBanner?: boolean;
+  hasBottomBanner?: boolean;
   githubAuthBusy?: boolean;
   onOpenSignIn?: () => void;
   onShareAttempts: (attemptIds: string[], courseIds: string[]) => Promise<void>;
@@ -62,6 +63,7 @@ export function AttemptHistoryView({
   enrollments,
   isSignedIn,
   hideLoginBanner = false,
+  hasBottomBanner,
   githubAuthBusy = false,
   onOpenSignIn,
   onShareAttempts,
@@ -236,8 +238,15 @@ export function AttemptHistoryView({
         </div>
       </div>
 
-      {/* Constant-height centered card matching AssessmentsHubView */}
-      <div className="relative mt-1 flex h-[min(680px,calc(100vh-16rem))] min-h-[520px] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] shadow-sm">
+      {/* Viewport-fitted centered card matching AssessmentsHubView */}
+      <div
+        className={cn(
+          'relative mt-1 flex w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] shadow-sm',
+          (hasBottomBanner ?? (!isSignedIn && !hideLoginBanner))
+            ? 'h-[calc(100vh-16.5rem)] min-h-[480px]'
+            : 'h-[calc(100vh-12.5rem)] min-h-[520px]',
+        )}
+      >
         <div
           className="flex h-full transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]"
           style={{

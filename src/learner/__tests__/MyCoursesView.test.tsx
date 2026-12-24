@@ -47,9 +47,22 @@ describe('MyCoursesView', () => {
       />,
     );
 
-    expect(screen.getByRole('heading', { name: 'Courses' })).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: /My Courses/i })).toHaveAttribute('aria-selected', 'true');
-    expect(screen.getByRole('tab', { name: /Pre-builts/i })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'My Courses' })).toBeInTheDocument();
+    const myCoursesTab = screen.getByRole('tab', { name: 'My Courses' });
+    const prebuiltsTab = screen.getByRole('tab', { name: 'Pre-builts' });
+    expect(myCoursesTab).toHaveAttribute('aria-selected', 'true');
+    expect(prebuiltsTab).toHaveAttribute('aria-selected', 'false');
+    expect(screen.getByTestId('my-courses-panel')).toHaveAttribute('aria-hidden', 'false');
+    expect(screen.getByTestId('prebuilts-courses-panel')).toHaveAttribute('aria-hidden', 'true');
+
+    fireEvent.click(prebuiltsTab);
+    expect(myCoursesTab).toHaveAttribute('aria-selected', 'false');
+    expect(prebuiltsTab).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByTestId('my-courses-panel')).toHaveAttribute('aria-hidden', 'true');
+    expect(screen.getByTestId('prebuilts-courses-panel')).toHaveAttribute('aria-hidden', 'false');
+
+    fireEvent.click(myCoursesTab);
+    expect(screen.getByTestId('my-courses-panel')).toHaveAttribute('aria-hidden', 'false');
     expect(screen.getByText(/requested by your educator/i)).toBeInTheDocument();
     expect(screen.getByText('Week 2 Hematology Quiz')).toBeInTheDocument();
     expect(screen.getByText(/Attempts: 0 \/ 2/)).toBeInTheDocument();

@@ -773,4 +773,78 @@ describe('Cross-subdomain SSO & scope upgrade helpers', () => {
       screen.queryByRole('button', { name: /Grant Gist & Contribution Access/i }),
     ).not.toBeInTheDocument();
   });
+
+  it('renders Explore and Courses toggle to the left of the login button and switches views', async () => {
+    const user = userEvent.setup();
+    const onSelectView = vi.fn();
+    const onOpenCourses = vi.fn();
+
+    const minimalManifest = {
+      totalQuestions: 10,
+      shards: [],
+      license: 'CC0-1.0',
+    } as unknown as ManifestData;
+
+    const { rerender } = render(
+      <Navbar
+        manifest={minimalManifest}
+        activeView="explore"
+        activeSemanticShardCount={0}
+        quizCount={0}
+        activeQuizQuestionCount={0}
+        backupStatus={null}
+        githubSession={SAMPLE_SESSION}
+        onSelectView={onSelectView}
+        onOpenSemanticModal={vi.fn()}
+        onOpenSyncBackup={vi.fn()}
+        onOpenCourses={onOpenCourses}
+        onOpenFeedback={vi.fn()}
+        onGitHubLogin={vi.fn()}
+        onGitHubLogout={vi.fn()}
+      />,
+    );
+
+    const tablist = screen.getByRole('tablist', { name: 'Educator view' });
+    const exploreTab = within(tablist).getByRole('tab', { name: 'Explore' });
+    const coursesTab = within(tablist).getByRole('tab', { name: 'Courses' });
+    const profileTrigger = screen.getByRole('button', { name: /@dr_mls/i });
+
+    expect(exploreTab).toHaveAttribute('aria-selected', 'true');
+    expect(coursesTab).toHaveAttribute('aria-selected', 'false');
+    expect(
+      tablist.compareDocumentPosition(profileTrigger) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    await user.click(exploreTab);
+    expect(onSelectView).not.toHaveBeenCalled();
+
+    await user.click(coursesTab);
+    expect(onOpenCourses).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <Navbar
+        manifest={minimalManifest}
+        activeView="courses"
+        activeSemanticShardCount={0}
+        quizCount={0}
+        activeQuizQuestionCount={0}
+        backupStatus={null}
+        githubSession={SAMPLE_SESSION}
+        onSelectView={onSelectView}
+        onOpenSemanticModal={vi.fn()}
+        onOpenSyncBackup={vi.fn()}
+        onOpenCourses={onOpenCourses}
+        onOpenFeedback={vi.fn()}
+        onGitHubLogin={vi.fn()}
+        onGitHubLogout={vi.fn()}
+      />,
+    );
+
+    expect(exploreTab).toHaveAttribute('aria-selected', 'false');
+    expect(coursesTab).toHaveAttribute('aria-selected', 'true');
+
+    await user.click(exploreTab);
+    expect(onSelectView).toHaveBeenCalledTimes(1);
+    expect(onSelectView).toHaveBeenCalledWith('explore');
+  });
 });

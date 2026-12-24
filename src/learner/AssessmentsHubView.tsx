@@ -49,6 +49,7 @@ export interface AssessmentsHubViewProps {
   isLaunching?: boolean;
   isSignedIn?: boolean;
   hideLoginBanner?: boolean;
+  hasBottomBanner?: boolean;
   githubAuthBusy?: boolean;
   onOpenSignIn?: () => void;
   onStartAdaptive: (quiz: PreBuiltQuizSummary, options: AdaptiveLaunchOptions) => void;
@@ -118,6 +119,7 @@ export function AssessmentsHubView({
   isLaunching = false,
   isSignedIn = false,
   hideLoginBanner = false,
+  hasBottomBanner,
   githubAuthBusy = false,
   onOpenSignIn,
   onStartAdaptive,
@@ -378,6 +380,8 @@ export function AssessmentsHubView({
     });
   };
 
+  const effectiveHasBottomBanner = hasBottomBanner ?? (!isSignedIn && !hideLoginBanner);
+
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col items-center">
       {/* Pinned top segmented pill switcher: Pre-Builts | Custom Build */}
@@ -432,8 +436,15 @@ export function AssessmentsHubView({
         </div>
       </div>
 
-      {/* Constant-height centered config card */}
-      <div className="relative mt-1 flex h-[min(680px,calc(100vh-16rem))] min-h-[520px] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] shadow-sm">
+      {/* Viewport-fitted centered config card */}
+      <div
+        className={cn(
+          'relative mt-1 flex w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] shadow-sm',
+          effectiveHasBottomBanner
+            ? 'h-[calc(100vh-16.5rem)] min-h-[480px]'
+            : 'h-[calc(100vh-12.5rem)] min-h-[520px]',
+        )}
+      >
         <div
           className={cn(
             'flex h-full w-[200%] transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]',

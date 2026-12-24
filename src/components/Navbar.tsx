@@ -15,6 +15,10 @@ import {
   User,
   X,
 } from 'lucide-react';
+import {
+  CoursesTabSwitcher,
+  type CoursesTabOption,
+} from '@/components/courses/CoursesTabSwitcher';
 import { LocalOnlyGitHubButton } from '@/components/LocalOnlyGitHubButton';
 import { LocalOnlyModal } from '@/components/LocalOnlyModal';
 import { GitHubIcon } from '@/components/ui/GitHubIcon';
@@ -28,6 +32,11 @@ import {
 } from '@/lib/githubAuth';
 import type { BackupStatus } from '@/lib/quizStore';
 import type { ManifestData } from '@/types/question';
+
+const EDUCATOR_VIEW_OPTIONS: ReadonlyArray<CoursesTabOption<'explore' | 'courses'>> = [
+  { id: 'explore', label: 'Explore' },
+  { id: 'courses', label: 'Courses' },
+];
 
 export interface NavbarProps {
   manifest: ManifestData | null;
@@ -60,12 +69,14 @@ export interface NavbarProps {
 
 export function Navbar({
   manifest,
+  activeView,
   backupStatus,
   githubSession = null,
   githubAuthBusy = false,
   githubUsername = null,
   theme = 'light',
   onToggleTheme,
+  onSelectView,
   onOpenSyncBackup,
   onOpenCourses,
   onOpenFeedback,
@@ -110,6 +121,7 @@ export function Navbar({
   };
   const profileMenuRef = useRef<HTMLDivElement | null>(null);
   const effectiveUsername = githubSession?.username ?? githubUsername ?? null;
+  const activeNavTab: 'explore' | 'courses' = activeView === 'courses' ? 'courses' : 'explore';
   const unsyncedCount =
     (backupStatus?.unsyncedQuizCount ?? 0) + (backupStatus?.unsyncedBookmarkCount ?? 0);
   const unsyncedTooltip =
@@ -202,6 +214,23 @@ export function Navbar({
                 />
               )}
             </Button>
+          )}
+          {onOpenCourses && (
+            <CoursesTabSwitcher
+              options={EDUCATOR_VIEW_OPTIONS}
+              value={activeNavTab}
+              onChange={(next) => {
+                if (next === activeNavTab) return;
+                if (next === 'courses') {
+                  onOpenCourses();
+                } else {
+                  onSelectView('explore');
+                }
+              }}
+              ariaLabel="Educator view"
+              size="sm"
+              className="flex-nowrap"
+            />
           )}
           {onGitHubLogin && (
             <div className="relative flex items-center gap-1.5" ref={profileMenuRef}>

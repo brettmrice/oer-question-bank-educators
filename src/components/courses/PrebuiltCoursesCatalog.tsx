@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { BookOpen, CheckCircle2, ChevronRight, Layers } from 'lucide-react';
 import { CoursesTabSwitcher } from '@/components/courses/CoursesTabSwitcher';
-import { Badge, Card } from '@/components/ui/primitives';
+import { Card } from '@/components/ui/primitives';
 import {
   PREBUILT_COURSE_CATEGORIES,
   type CourseProgressSummary,
@@ -62,26 +62,20 @@ export function PrebuiltCoursesCatalog({
   }
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-base font-bold text-[var(--text-primary)]">
-            Certification Course Catalog
-          </h2>
-          <p className="text-xs text-[var(--text-secondary)]">
-            Select a certification to preview its topic-to-leaf adaptive curriculum and join the course.
-          </p>
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="shrink-0 border-b border-[var(--border-color)] bg-[var(--bg-surface)] px-6 py-3.5 sm:px-8">
+        <div className="flex justify-center">
+          <CoursesTabSwitcher
+            options={tabOptions}
+            value={category}
+            onChange={setCategory}
+            ariaLabel="Pre-Built Course Category"
+            size="sm"
+          />
         </div>
-        <CoursesTabSwitcher
-          options={tabOptions}
-          value={category}
-          onChange={setCategory}
-          ariaLabel="Pre-Built Course Category"
-          size="sm"
-        />
       </div>
 
-      <div className="space-y-8">
+      <div className="min-h-0 flex-1 space-y-8 overflow-y-auto px-6 py-5 sm:px-8">
         {groupedSections.map((group) => (
           <section key={group.category} className="space-y-3">
             {category === 'All' && (
@@ -96,7 +90,7 @@ export function PrebuiltCoursesCatalog({
               </div>
             )}
 
-            <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+            <div className="grid gap-4 sm:grid-cols-2">
               {group.items.map((course) => {
                 const isJoined = joinedCourseIds.has(course.id);
                 const progress = progressByCourseId[course.id];
@@ -116,31 +110,15 @@ export function PrebuiltCoursesCatalog({
                         : 'border-[var(--border-color)]',
                     )}
                   >
-                    <div className="space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <Badge variant="accent" className="font-mono text-[11px] font-bold">
-                            {course.guidelineCode}
-                          </Badge>
-                          <Badge variant="outline" className="text-[10px]">
-                            {course.category}
-                          </Badge>
-                        </div>
-                        {isJoined && (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
-                            <CheckCircle2 className="h-3 w-3" /> Joined
-                          </span>
-                        )}
-                      </div>
-
-                      <div>
-                        <h4 className="text-sm font-bold text-[var(--text-primary)] group-hover:text-indigo-600 dark:group-hover:text-indigo-400">
-                          {course.title}
-                        </h4>
-                        <p className="mt-1 line-clamp-2 text-xs text-[var(--text-secondary)]">
-                          {course.description}
-                        </p>
-                      </div>
+                    <div className="flex items-start justify-between gap-2">
+                      <h4 className="text-sm font-bold text-[var(--text-primary)] group-hover:text-indigo-600 dark:group-hover:text-indigo-400">
+                        {course.title}
+                      </h4>
+                      {isJoined && (
+                        <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                          <CheckCircle2 className="h-3.5 w-3.5" /> Joined
+                        </span>
+                      )}
                     </div>
 
                     <div className="mt-4 space-y-2.5 border-t border-[var(--border-color)]/70 pt-3">

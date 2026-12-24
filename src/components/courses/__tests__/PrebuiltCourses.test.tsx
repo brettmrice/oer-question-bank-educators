@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { CoursesLearnersView } from '@/components/courses/CoursesLearnersView';
 import { MyCoursesView } from '@/learner/MyCoursesView';
 import type { ManifestData, ShardManifest } from '@/types/question';
 
@@ -116,8 +117,10 @@ describe('Pre-Built Courses UI flow', () => {
     expect(screen.getByText(/Join a Course with an Invite Code/i)).toBeInTheDocument();
 
     // Switch to Pre-builts tab
-    fireEvent.click(screen.getByRole('tab', { name: /Pre-builts/i }));
-    expect(screen.getByText(/Certification Course Catalog/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: 'Pre-builts' }));
+    expect(screen.queryByRole('heading', { name: 'Pre-Built Courses' })).not.toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'All' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.queryByText(/Computerized Adaptive Testing/i)).not.toBeInTheDocument();
 
     // Filter by Qualification category
     fireEvent.click(screen.getByRole('tab', { name: 'Qualification' }));
@@ -127,27 +130,80 @@ describe('Pre-Built Courses UI flow', () => {
     // Filter back to Generalist and open MLS
     fireEvent.click(screen.getByRole('tab', { name: 'Generalist' }));
     fireEvent.click(screen.getByText(/MLS \| Medical Laboratory Scientist/i));
+    expect(screen.queryByText(/Computerized Adaptive Testing/i)).not.toBeInTheDocument();
 
     // Join course
     fireEvent.click(screen.getByRole('button', { name: /Join Course/i }));
     expect(onJoinPrebuiltCourse).toHaveBeenCalledWith('ascp_mls_adaptive_cat');
 
-    // Expand Blood Banking -> Blood Products -> Donors -> Qualification
-    fireEvent.click(screen.getByRole('button', { name: /Expand Blood Banking/i }));
-    fireEvent.click(screen.getByRole('button', { name: /Expand Blood Products/i }));
+    // Expand Blood Banking by clicking anywhere on the row
+    fireEvent.click(screen.getByText('Blood Banking'));
+    fireEvent.click(screen.getByText('Blood Products'));
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: /Expand Donors/i })).toBeInTheDocument();
+      expect(screen.getByText('Donors')).toBeInTheDocument();
     });
-    fireEvent.click(screen.getByRole('button', { name: /Expand Donors/i }));
+    fireEvent.click(screen.getByText('Donors'));
     expect(screen.getByText('Qualification')).toBeInTheDocument();
 
-    // Click Practice on the leaf topic row (10 Qs)
+    // Click Practice on the leaf topic row (10 Qs) -> opens slide-up config drawer
     fireEvent.click(screen.getByRole('button', { name: /Practice \(10 Qs\)/i }));
+    const drawer = screen.getByTestId('node-launch-config-drawer');
+    expect(drawer).toHaveAttribute('aria-hidden', 'false');
+    expect(screen.getByRole('radio', { name: 'Review' })).toHaveAttribute('aria-checked', 'true');
+
+    // Switch mode to Exam Sim and click Begin
+    fireEvent.click(screen.getByRole('radio', { name: 'Exam Sim' }));
+    expect(screen.getByRole('radio', { name: 'Exam Sim' })).toHaveAttribute('aria-checked', 'true');
+    fireEvent.click(screen.getByRole('button', { name: 'Begin' }));
 
     expect(onStartPrebuiltCourseNode).toHaveBeenCalledTimes(1);
-    const [, launchedNode] = onStartPrebuiltCourseNode.mock.calls[0];
+    const [, launchedNode, launchOptions] = onStartPrebuiltCourseNode.mock.calls[0];
     expect(launchedNode.level).toBe('leaf');
     expect(launchedNode.label).toBe('Qualification');
     expect(launchedNode.targetQuestionCount).toBe(10);
+    expect(launchOptions).toEqual({ mode: 'exam', questionCount: 10, endless: false });
+  });
+
+  it('renders Educator CoursesLearnersView with floating text-only switcher, sliding panels, and tab exit from detail', () => {
+    const onOpenSignIn = vi.fn();
+    render(
+      <CoursesLearnersView
+        githubToken={null}
+        onOpenSignIn={onOpenSignIn}
+        manifest={mockManifest}
+        prebuilts={[]}
+        onExit={vi.fn()}
+      />,
+    );
+
+    const loginBanner = screen.getByTestId('educator-login-banner');
+    expect(loginBanner).toBeInTheDocument();
+    fireEvent.click(loginBanner.querySelector('button')!);
+    expect(onOpenSignIn).toHaveBeenCalledTimes(1);
+
+    expect(screen.queryByRole('button', { name: /Back to Explorer/i })).not.toBeInTheDocument();
+    const myCoursesTab = screen.getByRole('tab', { name: 'My Courses' });
+    const prebuiltsTab = screen.getByRole('tab', { name: 'Pre-builts' });
+    expect(myCoursesTab).toHaveAttribute('aria-selected', 'true');
+    expect(prebuiltsTab).toHaveAttribute('aria-selected', 'false');
+    expect(screen.getByTestId('my-courses-panel')).toHaveAttribute('aria-hidden', 'false');
+    expect(screen.getByTestId('prebuilts-courses-panel')).toHaveAttribute('aria-hidden', 'true');
+
+    // Slide to Pre-builts panel
+    fireEvent.click(prebuiltsTab);
+    expect(screen.getByTestId('my-courses-panel')).toHaveAttribute('aria-hidden', 'true');
+    expect(screen.getByTestId('prebuilts-courses-panel')).toHaveAttribute('aria-hidden', 'false');
+    expect(screen.queryByRole('heading', { name: 'Pre-Built Courses' })).not.toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'All' })).toHaveAttribute('aria-selected', 'true');
+
+    // Open a course detail view inside the card
+    fireEvent.click(screen.getByText(/QLS \| Qualification in Laboratory Safety/i));
+    expect(screen.getByTestId('course-detail-panel')).toBeInTheDocument();
+    expect(screen.queryByText(/^I\.$/)).not.toBeInTheDocument();
+
+    // Clicking My Courses tab exits detail view back to My Courses sliding panel
+    fireEvent.click(myCoursesTab);
+    expect(screen.queryByTestId('course-detail-panel')).not.toBeInTheDocument();
+    expect(screen.getByTestId('my-courses-panel')).toHaveAttribute('aria-hidden', 'false');
   });
 });
