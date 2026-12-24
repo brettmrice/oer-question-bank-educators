@@ -744,15 +744,27 @@ export default {
       const retryAfter = /^\d+$/.test(rawRetryAfter) && Number(rawRetryAfter) > 0
         ? rawRetryAfter
         : '5';
+      console.warn(
+        JSON.stringify({
+          event: 'upstream_rate_limited',
+          path: url.pathname,
+          status: upstream.status,
+          retryAfter,
+        }),
+      );
       return jsonResponse(
         {
           error: 'github_rate_limited',
           error_description:
             'GitHub temporarily rate-limited sign-in. Please wait a few seconds and try again.',
+          retry_after: Number(retryAfter),
         },
         429,
         corsHeaders,
-        { 'Retry-After': retryAfter },
+        {
+          'Retry-After': retryAfter,
+          'Access-Control-Expose-Headers': 'Retry-After',
+        },
       );
     }
 

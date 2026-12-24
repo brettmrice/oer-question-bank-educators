@@ -3,6 +3,7 @@ import worker, {
   clearRelayRateLimitsForTests,
   type Env,
 } from '../../../workers/github-oauth-relay/worker';
+import { handleLambdaEvent as lambdaHandler } from '../../../workers/github-oauth-relay/lambda';
 
 const BASE_ENV: Env = {
   GITHUB_CLIENT_ID: 'client-id-123',
@@ -873,10 +874,12 @@ describe('github-oauth-relay worker', () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(res.status).toBe(429);
     expect(res.headers.get('Retry-After')).toBe('12');
+    expect(res.headers.get('Access-Control-Expose-Headers')).toBe('Retry-After');
     await expect(res.json()).resolves.toEqual({
       error: 'github_rate_limited',
       error_description:
         'GitHub temporarily rate-limited sign-in. Please wait a few seconds and try again.',
+      retry_after: 12,
     });
   });
 
@@ -948,5 +951,158 @@ describe('github-oauth-relay worker', () => {
       secretEnv,
     );
     expect(badSecond.status).toBe(429);
+  });
+});
+
+describe('lambda Function URL adapter', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    clearRelayRateLimitsForTests();
+  });
+
+  const LAMBDA_ENV: Env = {
+    GITHUB_CLIENT_ID: 'client-id-123',
+    GITHUB_CLIENT_SECRET: 'client-secret-456',
+    ALLOWED_ORIGINS: 'https://educators.mlsascp.prof,https://learners.mlsascp.prof',
+    SESSION_COOKIE_SECRET: 'super-secret-32-byte-encryption-key!',
+    REQUIRE_REDIRECT_URI: 'true',
+    TRUST_CLOUDFRONT_VIEWER_IP: 'true',
+    CLOUDFRONT_ORIGIN_SECRET: 'test-origin-verify-secret',
+    RELAY_SESSION_RATE_LIMIT: '1',
+  };
+
+  it('handles GET /health with 200 JSON response', async () => {
+    const result = await lambdaHandler(
+      {
+        rawPath: '/health',
+        rawQueryString: '',
+        headers: { host: 'auth.mlsascp.prof' },
+        requestContext: { http: { method: 'GET', path: '/health', sourceIp: '203.0.113.1' } },
+      },
+      LAMBDA_ENV,
+    );
+
+    expect(result.statusCode).toBe(200);
+    expect(result.isBase64Encoded).toBe(false);
+    expect(JSON.parse(result.body)).toEqual({
+      ok: true,
+      service: 'mls-oer-github-oauth-relay',
+    });
+  });
+
+  it('forwards POST /oauth/exchange and emits Set-Cookie via result.cookies (and reads event.cookies on /oauth/session)', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            access_token: 'gho_lambda_token_abc',
+            token_type: 'bearer',
+            scope: 'read:user user:email',
+          }),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'application/json; charset=utf-8' },
+          },
+        ),
+      ),
+    );
+
+    const exchangeRes = await lambdaHandler(
+      {
+        rawPath: '/oauth/exchange',
+        rawQueryString: '',
+        headers: {
+          host: 'auth.mlsascp.prof',
+          origin: 'https://educators.mlsascp.prof',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          code: 'valid_code_123',
+          redirect_uri: 'https://educators.mlsascp.prof/',
+          app: 'educator',
+        }),
+        requestContext: { http: { method: 'POST', path: '/oauth/exchange', sourceIp: '203.0.113.2' } },
+      },
+      LAMBDA_ENV,
+    );
+
+    expect(exchangeRes.statusCode).toBe(200);
+    expect(JSON.parse(exchangeRes.body)).toMatchObject({ access_token: 'gho_lambda_token_abc' });
+    expect(exchangeRes.headers['set-cookie']).toBeUndefined();
+    expect(Array.isArray(exchangeRes.cookies)).toBe(true);
+    expect(exchangeRes.cookies?.[0]).toContain('__Host-mls_oer_sso=');
+
+    const cookiePair = exchangeRes.cookies![0].split(';')[0];
+    const sessionRes = await lambdaHandler(
+      {
+        rawPath: '/oauth/session',
+        rawQueryString: 'app=educator',
+        headers: {
+          host: 'auth.mlsascp.prof',
+          origin: 'https://educators.mlsascp.prof',
+        },
+        cookies: [cookiePair],
+        requestContext: { http: { method: 'GET', path: '/oauth/session', sourceIp: '203.0.113.2' } },
+      },
+      LAMBDA_ENV,
+    );
+
+    expect(sessionRes.statusCode).toBe(200);
+    expect(JSON.parse(sessionRes.body)).toMatchObject({
+      access_token: 'gho_lambda_token_abc',
+      app: 'educator',
+      sso_configured: true,
+    });
+  });
+
+  it('respects X-Origin-Verify and X-CF-Viewer-IP rate-limit buckets through the Lambda adapter', async () => {
+    const okA = await lambdaHandler(
+      {
+        rawPath: '/oauth/session',
+        headers: {
+          host: 'auth.mlsascp.prof',
+          origin: 'https://learners.mlsascp.prof',
+          'cf-connecting-ip': '198.51.100.1',
+          'x-origin-verify': 'test-origin-verify-secret',
+          'x-cf-viewer-ip': '203.0.113.10',
+        },
+        requestContext: { http: { method: 'GET', path: '/oauth/session', sourceIp: '198.51.100.1' } },
+      },
+      LAMBDA_ENV,
+    );
+    expect(okA.statusCode).toBe(200);
+
+    const okB = await lambdaHandler(
+      {
+        rawPath: '/oauth/session',
+        headers: {
+          host: 'auth.mlsascp.prof',
+          origin: 'https://learners.mlsascp.prof',
+          'cf-connecting-ip': '198.51.100.1',
+          'x-origin-verify': 'test-origin-verify-secret',
+          'x-cf-viewer-ip': '203.0.113.11',
+        },
+        requestContext: { http: { method: 'GET', path: '/oauth/session', sourceIp: '198.51.100.1' } },
+      },
+      LAMBDA_ENV,
+    );
+    expect(okB.statusCode).toBe(200);
+
+    const limitedA = await lambdaHandler(
+      {
+        rawPath: '/oauth/session',
+        headers: {
+          host: 'auth.mlsascp.prof',
+          origin: 'https://learners.mlsascp.prof',
+          'cf-connecting-ip': '198.51.100.1',
+          'x-origin-verify': 'test-origin-verify-secret',
+          'x-cf-viewer-ip': '203.0.113.10',
+        },
+        requestContext: { http: { method: 'GET', path: '/oauth/session', sourceIp: '198.51.100.1' } },
+      },
+      LAMBDA_ENV,
+    );
+    expect(limitedA.statusCode).toBe(429);
   });
 });
