@@ -92,6 +92,10 @@ import {
   type QuizStructure,
 } from '@/lib/quizStructure';
 import {
+  reconcileTelemetryConsentFromRemote,
+  subscribeTelemetryPrefs,
+} from '@/lib/telemetryStore';
+import {
   deleteLearnerAccount,
   fetchBenchmarkSummary,
   fetchEnrollments,
@@ -240,6 +244,7 @@ export function LearnerApp(): React.ReactElement {
   const [dailyGoalQuestions, setDailyGoalQuestions] = useState(20);
   const [syncStatusLabel, setSyncStatusLabel] = useState<string | null>(null);
   const [guestImportCount, setGuestImportCount] = useState(0);
+  const lastPushedConsentTsRef = useRef<string | null>(null);
 
   const [attempts, setAttempts] = useState<LearnerAttemptRecord[]>([]);
   const [joinedPrebuiltCourseIds, setJoinedPrebuiltCourseIds] = useState<string[]>([]);
@@ -357,6 +362,19 @@ export function LearnerApp(): React.ReactElement {
         );
         setContributeBenchmarks(profile.contributeBenchmarks);
         setDailyGoalQuestions(profile.dailyGoal?.questionsPerDay ?? 20);
+        const reconciled = reconcileTelemetryConsentFromRemote({
+          cloudConsent: profile.telemetryConsent,
+          consentUpdatedAt: profile.telemetryConsentUpdatedAt,
+        });
+        if (reconciled.winner === 'remote') {
+          lastPushedConsentTsRef.current = reconciled.prefs.consentUpdatedAt;
+        } else if (reconciled.winner === 'local' && reconciled.prefs.consentUpdatedAt) {
+          lastPushedConsentTsRef.current = reconciled.prefs.consentUpdatedAt;
+          void updateLearnerSettings(session.accessToken, {
+            telemetryConsent: reconciled.prefs.cloudConsent,
+            telemetryConsentUpdatedAt: reconciled.prefs.consentUpdatedAt,
+          }).catch(() => undefined);
+        }
         setEnrollments(enrRes.enrollments);
         setAttempts(syncedAttempts);
         setSyncStatusLabel('Synced');
@@ -366,6 +384,23 @@ export function LearnerApp(): React.ReactElement {
     },
     [],
   );
+
+  useEffect(() => {
+    if (!githubSession || !isLearnerApiConfigured()) return;
+    return subscribeTelemetryPrefs((prefs) => {
+      if (prefs.cloudConsent === 'undecided' || !prefs.consentUpdatedAt) return;
+      if (prefs.consentUpdatedAt === lastPushedConsentTsRef.current) return;
+      lastPushedConsentTsRef.current = prefs.consentUpdatedAt;
+      void updateLearnerSettings(githubSession.accessToken, {
+        telemetryConsent: prefs.cloudConsent,
+        telemetryConsentUpdatedAt: prefs.consentUpdatedAt,
+      }).catch(() => {
+        if (lastPushedConsentTsRef.current === prefs.consentUpdatedAt) {
+          lastPushedConsentTsRef.current = null;
+        }
+      });
+    });
+  }, [githubSession]);
 
   useEffect(() => {
     let cancelled = false;

@@ -8,6 +8,8 @@ export interface LearnerProfileResponse {
   displayName: string | null;
   contributeBenchmarks: boolean;
   dailyGoal: { questionsPerDay: number };
+  telemetryConsent?: 'opted_in' | 'opted_out' | 'undecided' | null;
+  telemetryConsentUpdatedAt?: string | null;
   isInstitutionalLearner?: boolean;
   isVerifiedEducator: boolean;
   educatorEmail: string | null;
@@ -322,8 +324,16 @@ export async function updateLearnerSettings(
     contributeBenchmarks?: boolean;
     displayName?: string | null;
     dailyGoal?: { questionsPerDay: number };
+    telemetryConsent?: 'opted_in' | 'opted_out' | 'undecided';
+    telemetryConsentUpdatedAt?: string | null;
   },
-): Promise<{ contributeBenchmarks: boolean; displayName: string | null; dailyGoal: { questionsPerDay: number } }> {
+): Promise<{
+  contributeBenchmarks: boolean;
+  displayName: string | null;
+  dailyGoal: { questionsPerDay: number };
+  telemetryConsent?: 'opted_in' | 'opted_out' | null;
+  telemetryConsentUpdatedAt?: string | null;
+}> {
   return apiFetch('/api/me/settings', { method: 'PATCH', token, body: settings });
 }
 

@@ -42,23 +42,102 @@ export interface TelemetryPreferences {
   localEnabled: boolean;
   cloudConsent: CloudConsentState;
   consentVersion: string | null;
+  consentUpdatedAt: string | null;
   linkAcrossCycles: boolean;
   participantId: string | null;
 }
 
 const PREFS_STORAGE_KEY = 'oer_telemetry_prefs_v1';
+const CONSENT_COOKIE_NAME = 'oer_telemetry_consent_v1';
 const SESSION_STORAGE_KEY = 'oer_telemetry_session_id';
 
 const DEFAULT_PREFS: TelemetryPreferences = {
   localEnabled: true,
   cloudConsent: 'undecided',
   consentVersion: null,
+  consentUpdatedAt: null,
   linkAcrossCycles: false,
   participantId: null,
 };
 
 type PrefListener = (prefs: TelemetryPreferences) => void;
 const prefListeners = new Set<PrefListener>();
+let crossTabListenersAttached = false;
+
+function getSharedTelemetryCookieDomain(): string | null {
+  if (typeof window === 'undefined') return null;
+  const host = window.location.hostname.toLowerCase();
+  if (host === 'mlsascp.prof' || host.endsWith('.mlsascp.prof')) {
+    return '.mlsascp.prof';
+  }
+  return null;
+}
+
+function readSharedConsentCookie(): {
+  cloudConsent: CloudConsentState;
+  consentUpdatedAt: string;
+  consentVersion?: string | null;
+} | null {
+  if (typeof document === 'undefined' || !document.cookie) return null;
+  try {
+    const parts = document.cookie.split(';');
+    const prefix = `${CONSENT_COOKIE_NAME}=`;
+    let rawValue: string | null = null;
+    for (const part of parts) {
+      const trimmed = part.trim();
+      if (trimmed.startsWith(prefix)) {
+        rawValue = trimmed.slice(prefix.length);
+        break;
+      }
+    }
+    if (!rawValue) return null;
+    const parsed = JSON.parse(decodeURIComponent(rawValue)) as {
+      c?: unknown;
+      t?: unknown;
+      v?: unknown;
+    };
+    const c = parsed?.c;
+    const t = parsed?.t;
+    if (c !== 'opted_in' && c !== 'opted_out' && c !== 'undecided') return null;
+    if (typeof t !== 'string' || !Number.isFinite(Date.parse(t))) return null;
+    return {
+      cloudConsent: c,
+      consentUpdatedAt: t,
+      consentVersion: typeof parsed?.v === 'string' ? parsed.v : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeSharedConsentCookie(
+  cloudConsent: CloudConsentState,
+  consentUpdatedAt: string,
+  consentVersion: string | null,
+): void {
+  if (typeof document === 'undefined') return;
+  try {
+    const payload: { c: CloudConsentState; t: string; v?: string } = {
+      c: cloudConsent,
+      t: consentUpdatedAt,
+    };
+    if (consentVersion) payload.v = consentVersion;
+    const encoded = encodeURIComponent(JSON.stringify(payload));
+    const domain = getSharedTelemetryCookieDomain();
+    const isHttps = typeof window !== 'undefined' && window.location.protocol === 'https:';
+    const attrs = [
+      `${CONSENT_COOKIE_NAME}=${encoded}`,
+      'Path=/',
+      'Max-Age=31536000',
+      'SameSite=Lax',
+    ];
+    if (domain) attrs.push(`Domain=${domain}`);
+    if (isHttps) attrs.push('Secure');
+    document.cookie = attrs.join('; ');
+  } catch {
+    // Ignore cookie errors in restricted contexts
+  }
+}
 
 function createUuid(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -82,29 +161,64 @@ export function generateTelemetryId(prefix: string): string {
   return `${prefix}_${createUuid().replace(/-/g, '')}`;
 }
 
+function notifyPrefListeners(prefs: TelemetryPreferences): void {
+  for (const listener of prefListeners) {
+    listener(prefs);
+  }
+}
+
+function handleCrossTabRefresh(): void {
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+  notifyPrefListeners(readTelemetryPrefs());
+}
+
 export function readTelemetryPrefs(): TelemetryPreferences {
   if (typeof window === 'undefined') return { ...DEFAULT_PREFS };
+  let local: TelemetryPreferences = { ...DEFAULT_PREFS };
   try {
     const raw = window.localStorage.getItem(PREFS_STORAGE_KEY);
-    if (!raw) return { ...DEFAULT_PREFS };
-    const parsed = JSON.parse(raw) as Partial<TelemetryPreferences>;
-    const cloudConsent: CloudConsentState =
-      parsed.cloudConsent === 'opted_in' || parsed.cloudConsent === 'opted_out'
-        ? parsed.cloudConsent
-        : 'undecided';
-    return {
-      localEnabled: typeof parsed.localEnabled === 'boolean' ? parsed.localEnabled : true,
-      cloudConsent,
-      consentVersion: typeof parsed.consentVersion === 'string' ? parsed.consentVersion : null,
-      linkAcrossCycles: Boolean(parsed.linkAcrossCycles),
-      participantId:
-        typeof parsed.participantId === 'string' && parsed.participantId.trim()
-          ? parsed.participantId.trim()
-          : null,
-    };
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<TelemetryPreferences>;
+      const cloudConsent: CloudConsentState =
+        parsed.cloudConsent === 'opted_in' || parsed.cloudConsent === 'opted_out'
+          ? parsed.cloudConsent
+          : 'undecided';
+      const consentUpdatedAt =
+        typeof parsed.consentUpdatedAt === 'string' &&
+        Number.isFinite(Date.parse(parsed.consentUpdatedAt))
+          ? parsed.consentUpdatedAt
+          : null;
+      local = {
+        localEnabled: typeof parsed.localEnabled === 'boolean' ? parsed.localEnabled : true,
+        cloudConsent,
+        consentVersion: typeof parsed.consentVersion === 'string' ? parsed.consentVersion : null,
+        consentUpdatedAt,
+        linkAcrossCycles: Boolean(parsed.linkAcrossCycles),
+        participantId:
+          typeof parsed.participantId === 'string' && parsed.participantId.trim()
+            ? parsed.participantId.trim()
+            : null,
+      };
+    }
   } catch {
-    return { ...DEFAULT_PREFS };
+    local = { ...DEFAULT_PREFS };
   }
+
+  const cookie = readSharedConsentCookie();
+  if (cookie) {
+    const localTs = local.consentUpdatedAt ? Date.parse(local.consentUpdatedAt) : NaN;
+    const cookieTs = Date.parse(cookie.consentUpdatedAt);
+    if (!Number.isFinite(localTs) || cookieTs > localTs) {
+      local = {
+        ...local,
+        cloudConsent: cookie.cloudConsent,
+        consentUpdatedAt: cookie.consentUpdatedAt,
+        ...(cookie.consentVersion !== undefined ? { consentVersion: cookie.consentVersion } : {}),
+      };
+    }
+  }
+
+  return local;
 }
 
 export function writeTelemetryPrefs(next: TelemetryPreferences): TelemetryPreferences {
@@ -114,10 +228,15 @@ export function writeTelemetryPrefs(next: TelemetryPreferences): TelemetryPrefer
     } catch {
       // Ignore storage quota or private-mode failures
     }
+    if (next.consentUpdatedAt || next.cloudConsent !== 'undecided') {
+      writeSharedConsentCookie(
+        next.cloudConsent,
+        next.consentUpdatedAt ?? new Date().toISOString(),
+        next.consentVersion,
+      );
+    }
   }
-  for (const listener of prefListeners) {
-    listener(next);
-  }
+  notifyPrefListeners(next);
   return next;
 }
 
@@ -125,13 +244,62 @@ export function updateTelemetryPrefs(
   patch: Partial<TelemetryPreferences>,
 ): TelemetryPreferences {
   const current = readTelemetryPrefs();
-  return writeTelemetryPrefs({ ...current, ...patch });
+  const next: TelemetryPreferences = {
+    ...current,
+    ...patch,
+    ...(patch.cloudConsent !== undefined && patch.consentUpdatedAt === undefined
+      ? { consentUpdatedAt: new Date().toISOString() }
+      : {}),
+  };
+  return writeTelemetryPrefs(next);
+}
+
+export function reconcileTelemetryConsentFromRemote(remote: {
+  cloudConsent?: CloudConsentState | null;
+  consentUpdatedAt?: string | null;
+}): { winner: 'remote' | 'local' | 'equal'; prefs: TelemetryPreferences } {
+  const current = readTelemetryPrefs();
+  const remoteTs = remote.consentUpdatedAt ? Date.parse(remote.consentUpdatedAt) : NaN;
+  const localTs = current.consentUpdatedAt ? Date.parse(current.consentUpdatedAt) : NaN;
+
+  if (
+    (remote.cloudConsent === 'opted_in' || remote.cloudConsent === 'opted_out') &&
+    Number.isFinite(remoteTs) &&
+    (!Number.isFinite(localTs) || remoteTs > localTs)
+  ) {
+    const updated = writeTelemetryPrefs({
+      ...current,
+      cloudConsent: remote.cloudConsent,
+      consentUpdatedAt: remote.consentUpdatedAt!,
+    });
+    return { winner: 'remote', prefs: updated };
+  }
+
+  if (
+    current.cloudConsent !== 'undecided' &&
+    Number.isFinite(localTs) &&
+    (!Number.isFinite(remoteTs) || localTs > remoteTs)
+  ) {
+    return { winner: 'local', prefs: current };
+  }
+
+  return { winner: 'equal', prefs: current };
 }
 
 export function subscribeTelemetryPrefs(listener: PrefListener): () => void {
   prefListeners.add(listener);
+  if (typeof window !== 'undefined' && !crossTabListenersAttached) {
+    crossTabListenersAttached = true;
+    window.addEventListener('focus', handleCrossTabRefresh);
+    document.addEventListener('visibilitychange', handleCrossTabRefresh);
+  }
   return () => {
     prefListeners.delete(listener);
+    if (typeof window !== 'undefined' && prefListeners.size === 0 && crossTabListenersAttached) {
+      crossTabListenersAttached = false;
+      window.removeEventListener('focus', handleCrossTabRefresh);
+      document.removeEventListener('visibilitychange', handleCrossTabRefresh);
+    }
   };
 }
 

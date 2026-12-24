@@ -3,7 +3,11 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { Navbar, type NavbarProps } from '../Navbar';
 import { LearnerNavbar, type LearnerNavbarProps } from '@/learner/LearnerNavbar';
 import { TelemetrySettingsModal } from '../TelemetrySettingsModal';
-import { updateTelemetryPrefs } from '@/lib/telemetryStore';
+import {
+  readTelemetryPrefs,
+  reconcileTelemetryConsentFromRemote,
+  updateTelemetryPrefs,
+} from '@/lib/telemetryStore';
 
 const makeNavbarProps = (overrides: Partial<NavbarProps> = {}): NavbarProps => ({
   manifest: null,
@@ -46,7 +50,7 @@ describe('Navbar flask icon and opt-out toggle', () => {
     updateTelemetryPrefs({ cloudConsent: 'undecided' });
   });
 
-  it('shows flask button without toggle when undecided or opted in (signed out)', () => {
+  it('always shows toggle: OFF when undecided or opted out, ON when opted in (signed out)', () => {
     const onOpenSettings = vi.fn();
     const { rerender } = render(<Navbar {...makeNavbarProps({ onOpenSettings })} />);
 
@@ -54,13 +58,19 @@ describe('Navbar flask icon and opt-out toggle', () => {
       'data-telemetry-settings-target',
       'true',
     );
-    expect(screen.queryByTestId('study-opt-out-toggle')).not.toBeInTheDocument();
+    expect(screen.getByTestId('study-opt-out-toggle')).toHaveAttribute('data-checked', 'false');
 
     act(() => {
       updateTelemetryPrefs({ cloudConsent: 'opted_in' });
     });
     rerender(<Navbar {...makeNavbarProps({ onOpenSettings })} />);
-    expect(screen.queryByTestId('study-opt-out-toggle')).not.toBeInTheDocument();
+    expect(screen.getByTestId('study-opt-out-toggle')).toHaveAttribute('data-checked', 'true');
+
+    act(() => {
+      updateTelemetryPrefs({ cloudConsent: 'opted_out' });
+    });
+    rerender(<Navbar {...makeNavbarProps({ onOpenSettings })} />);
+    expect(screen.getByTestId('study-opt-out-toggle')).toHaveAttribute('data-checked', 'false');
   });
 
   it('shows OFF toggle when opted out, flips ON while modal awaits confirmation, and reverts on close', () => {
@@ -129,7 +139,7 @@ describe('LearnerNavbar flask icon and opt-out toggle', () => {
     updateTelemetryPrefs({ cloudConsent: 'undecided' });
   });
 
-  it('shows flask button without toggle when undecided or opted in (signed out)', () => {
+  it('always shows toggle: OFF when undecided or opted out, ON when opted in (signed out)', () => {
     const onOpenSettings = vi.fn();
     const { rerender } = render(
       <LearnerNavbar {...makeLearnerNavbarProps({ onOpenSettings })} />,
@@ -139,13 +149,19 @@ describe('LearnerNavbar flask icon and opt-out toggle', () => {
       'data-telemetry-settings-target',
       'true',
     );
-    expect(screen.queryByTestId('study-opt-out-toggle')).not.toBeInTheDocument();
+    expect(screen.getByTestId('study-opt-out-toggle')).toHaveAttribute('data-checked', 'false');
 
     act(() => {
       updateTelemetryPrefs({ cloudConsent: 'opted_in' });
     });
     rerender(<LearnerNavbar {...makeLearnerNavbarProps({ onOpenSettings })} />);
-    expect(screen.queryByTestId('study-opt-out-toggle')).not.toBeInTheDocument();
+    expect(screen.getByTestId('study-opt-out-toggle')).toHaveAttribute('data-checked', 'true');
+
+    act(() => {
+      updateTelemetryPrefs({ cloudConsent: 'opted_out' });
+    });
+    rerender(<LearnerNavbar {...makeLearnerNavbarProps({ onOpenSettings })} />);
+    expect(screen.getByTestId('study-opt-out-toggle')).toHaveAttribute('data-checked', 'false');
   });
 
   it('shows OFF toggle when opted out, flips ON while modal awaits confirmation, and reverts on close', () => {
@@ -197,5 +213,58 @@ describe('LearnerNavbar flask icon and opt-out toggle', () => {
 
     expect(screen.getByRole('menuitem', { name: /Settings & Usage Study/i })).toBeInTheDocument();
     expect(screen.getByTestId('study-opt-out-toggle')).toHaveAttribute('data-checked', 'false');
+  });
+});
+
+describe('telemetry consent cross-view inheritance (cookie + remote)', () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    document.cookie = 'oer_telemetry_consent_v1=; Path=/; Max-Age=0';
+  });
+
+  it('inherits newer shared cookie value when localStorage is older or missing', () => {
+    window.localStorage.setItem(
+      'oer_telemetry_prefs_v1',
+      JSON.stringify({
+        localEnabled: true,
+        cloudConsent: 'opted_out',
+        consentVersion: 'v1',
+        consentUpdatedAt: '2026-12-01T10:00:00.000Z',
+        linkAcrossCycles: false,
+        participantId: null,
+      }),
+    );
+    const cookieVal = encodeURIComponent(
+      JSON.stringify({ c: 'opted_in', t: '2026-12-24T12:00:00.000Z', v: 'v1' }),
+    );
+    document.cookie = `oer_telemetry_consent_v1=${cookieVal}; Path=/`;
+
+    const prefs = readTelemetryPrefs();
+    expect(prefs.cloudConsent).toBe('opted_in');
+    expect(prefs.consentUpdatedAt).toBe('2026-12-24T12:00:00.000Z');
+  });
+
+  it('reconciles with remote D1 profile using newest consentUpdatedAt timestamp', () => {
+    updateTelemetryPrefs({
+      cloudConsent: 'opted_out',
+      consentUpdatedAt: '2026-12-24T10:00:00.000Z',
+    });
+
+    // Older remote loses to local
+    const localWins = reconcileTelemetryConsentFromRemote({
+      cloudConsent: 'opted_in',
+      consentUpdatedAt: '2026-12-24T09:00:00.000Z',
+    });
+    expect(localWins.winner).toBe('local');
+    expect(readTelemetryPrefs().cloudConsent).toBe('opted_out');
+
+    // Newer remote wins over local
+    const remoteWins = reconcileTelemetryConsentFromRemote({
+      cloudConsent: 'opted_in',
+      consentUpdatedAt: '2026-12-24T11:00:00.000Z',
+    });
+    expect(remoteWins.winner).toBe('remote');
+    expect(readTelemetryPrefs().cloudConsent).toBe('opted_in');
+    expect(readTelemetryPrefs().consentUpdatedAt).toBe('2026-12-24T11:00:00.000Z');
   });
 });

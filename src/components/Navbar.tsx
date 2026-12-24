@@ -100,16 +100,16 @@ export function Navbar({
   useEffect(() => subscribeTelemetryPrefs(setTelemetryPrefs), []);
 
   useEffect(() => {
-    if (!settingsModalOpen || telemetryPrefs.cloudConsent !== 'opted_out') {
+    if (!settingsModalOpen || telemetryPrefs.cloudConsent === 'opted_in') {
       setPendingOptIn(false);
     }
   }, [settingsModalOpen, telemetryPrefs.cloudConsent]);
 
-  const showOptOutToggle = telemetryPrefs.cloudConsent === 'opted_out';
-  const toggleChecked = pendingOptIn;
+  const isOptedIn = telemetryPrefs.cloudConsent === 'opted_in';
+  const toggleChecked = isOptedIn || pendingOptIn;
 
   const handleOpenSettingsClick = () => {
-    if (showOptOutToggle) {
+    if (!isOptedIn) {
       setPendingOptIn(true);
     }
     onOpenSettings?.();
@@ -382,24 +382,22 @@ export function Navbar({
                               <FlaskConical className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
                               Settings &amp; Usage Study
                             </span>
-                            {showOptOutToggle && (
+                            <span
+                              role="presentation"
+                              data-testid="study-opt-out-toggle"
+                              data-checked={toggleChecked ? 'true' : 'false'}
+                              className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors ${
+                                toggleChecked
+                                  ? 'bg-indigo-600'
+                                  : 'bg-slate-300 dark:bg-slate-600'
+                              }`}
+                            >
                               <span
-                                role="presentation"
-                                data-testid="study-opt-out-toggle"
-                                data-checked={toggleChecked ? 'true' : 'false'}
-                                className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors ${
-                                  toggleChecked
-                                    ? 'bg-indigo-600'
-                                    : 'bg-slate-300 dark:bg-slate-600'
+                                className={`inline-block h-3 w-3 transform rounded-full bg-white shadow-xs transition-transform ${
+                                  toggleChecked ? 'translate-x-3.5' : 'translate-x-0.5'
                                 }`}
-                              >
-                                <span
-                                  className={`inline-block h-3 w-3 transform rounded-full bg-white shadow-xs transition-transform ${
-                                    toggleChecked ? 'translate-x-3.5' : 'translate-x-0.5'
-                                  }`}
-                                />
-                              </span>
-                            )}
+                              />
+                            </span>
                           </button>
                         )}
                       </div>
@@ -451,34 +449,32 @@ export function Navbar({
           {!effectiveUsername && onOpenSettings && (
             <Button
               variant="outline"
-              size={showOptOutToggle ? 'sm' : 'icon'}
+              size="sm"
               data-telemetry-settings-target="true"
               onClick={handleOpenSettingsClick}
               aria-label="Settings and usage study"
               title={
-                showOptOutToggle
-                  ? 'Usage study opted out — click to review and participate'
-                  : 'Settings & Usage Study'
+                isOptedIn
+                  ? 'Usage study opted in — click to manage settings'
+                  : 'Usage study off — click to review and participate'
               }
-              className={showOptOutToggle ? 'gap-1.5 px-2.5' : undefined}
+              className="gap-1.5 px-2.5"
             >
               <FlaskConical className="h-4 w-4 text-[var(--text-secondary)]" />
-              {showOptOutToggle && (
+              <span
+                role="presentation"
+                data-testid="study-opt-out-toggle"
+                data-checked={toggleChecked ? 'true' : 'false'}
+                className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors ${
+                  toggleChecked ? 'bg-indigo-600' : 'bg-slate-300 dark:bg-slate-600'
+                }`}
+              >
                 <span
-                  role="presentation"
-                  data-testid="study-opt-out-toggle"
-                  data-checked={toggleChecked ? 'true' : 'false'}
-                  className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors ${
-                    toggleChecked ? 'bg-indigo-600' : 'bg-slate-300 dark:bg-slate-600'
+                  className={`inline-block h-3 w-3 transform rounded-full bg-white shadow-xs transition-transform ${
+                    toggleChecked ? 'translate-x-3.5' : 'translate-x-0.5'
                   }`}
-                >
-                  <span
-                    className={`inline-block h-3 w-3 transform rounded-full bg-white shadow-xs transition-transform ${
-                      toggleChecked ? 'translate-x-3.5' : 'translate-x-0.5'
-                    }`}
-                  />
-                </span>
-              )}
+                />
+              </span>
             </Button>
           )}
           {onToggleTheme && (

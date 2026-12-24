@@ -154,13 +154,19 @@ import {
 } from '@/lib/localImport';
 import {
   fetchEducatorWorkspace,
+  fetchLearnerProfile,
   fetchQuestionBenchmarkCatalog,
   fetchQuestionBenchmarks,
   isLearnerApiConfigured,
   saveEducatorWorkspace,
+  updateLearnerSettings,
   type QuestionBenchmark,
   type QuestionBenchmarkCatalogResponse,
 } from '@/lib/learnerApi';
+import {
+  reconcileTelemetryConsentFromRemote,
+  subscribeTelemetryPrefs,
+} from '@/lib/telemetryStore';
 import {
   getEmpiricalDifficultyTier,
   matchesDiscriminationFilter,
@@ -339,6 +345,7 @@ export function App(): React.ReactElement {
   const [adaptiveRevision, setAdaptiveRevision] = useState<number>(0);
   const workspaceHydratedRef = useRef<boolean>(false);
   const lastSyncedWorkspaceSigRef = useRef<string | null>(null);
+  const lastPushedConsentTsRef = useRef<string | null>(null);
   const autoSyncInFlightRef = useRef<boolean>(false);
   const autoSyncFailedSigRef = useRef<string | null>(null);
   const [telemetrySettingsOpen, setTelemetrySettingsOpen] = useState<boolean>(false);
@@ -903,7 +910,25 @@ export function App(): React.ReactElement {
       if (isLearnerApiConfigured()) {
         setSyncStatusLabel('Syncing...');
         try {
-          const remote = await fetchEducatorWorkspace(session.accessToken);
+          const [remote, profile] = await Promise.all([
+            fetchEducatorWorkspace(session.accessToken),
+            fetchLearnerProfile(session.accessToken).catch(() => null),
+          ]);
+          if (profile) {
+            const reconciled = reconcileTelemetryConsentFromRemote({
+              cloudConsent: profile.telemetryConsent,
+              consentUpdatedAt: profile.telemetryConsentUpdatedAt,
+            });
+            if (reconciled.winner === 'remote') {
+              lastPushedConsentTsRef.current = reconciled.prefs.consentUpdatedAt;
+            } else if (reconciled.winner === 'local' && reconciled.prefs.consentUpdatedAt) {
+              lastPushedConsentTsRef.current = reconciled.prefs.consentUpdatedAt;
+              void updateLearnerSettings(session.accessToken, {
+                telemetryConsent: reconciled.prefs.cloudConsent,
+                telemetryConsentUpdatedAt: reconciled.prefs.consentUpdatedAt,
+              }).catch(() => undefined);
+            }
+          }
           const localPayload = await exportWorkspacePayload();
           const hasLocalData =
             localPayload.quizzes.length > 0 ||
@@ -2278,6 +2303,24 @@ export function App(): React.ReactElement {
 
   // Subscribe to adaptive attempt IndexedDB changes so workspace auto-sync picks them up
   useEffect(() => subscribeAdaptiveAttemptsChanged(() => setAdaptiveRevision((r) => r + 1)), []);
+
+  // Push local Usage Study consent changes to D1 profile so Educator/Learner & devices stay synced
+  useEffect(() => {
+    if (!githubSession || !isLearnerApiConfigured()) return;
+    return subscribeTelemetryPrefs((prefs) => {
+      if (prefs.cloudConsent === 'undecided' || !prefs.consentUpdatedAt) return;
+      if (prefs.consentUpdatedAt === lastPushedConsentTsRef.current) return;
+      lastPushedConsentTsRef.current = prefs.consentUpdatedAt;
+      void updateLearnerSettings(githubSession.accessToken, {
+        telemetryConsent: prefs.cloudConsent,
+        telemetryConsentUpdatedAt: prefs.consentUpdatedAt,
+      }).catch(() => {
+        if (lastPushedConsentTsRef.current === prefs.consentUpdatedAt) {
+          lastPushedConsentTsRef.current = null;
+        }
+      });
+    });
+  }, [githubSession]);
 
   // Debounced auto-sync of full Educator workspace to Cloudflare D1 when signed in
   useEffect(() => {

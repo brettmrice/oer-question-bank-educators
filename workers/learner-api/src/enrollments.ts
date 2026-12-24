@@ -116,7 +116,8 @@ export async function handleEnrollmentsAndProfileRoute(
   // GET /api/me
   if (request.method === 'GET' && path === '/api/me') {
     const profile = await env.DB.prepare(
-      `SELECT github_id, github_login, display_name, contribute_benchmarks, daily_goal_json, updated_at
+      `SELECT github_id, github_login, display_name, contribute_benchmarks, daily_goal_json,
+              telemetry_consent, telemetry_consent_updated_at, updated_at
        FROM learners WHERE github_id = ?`,
     )
       .bind(user.githubId)
@@ -126,8 +127,15 @@ export async function handleEnrollmentsAndProfileRoute(
         display_name: string | null;
         contribute_benchmarks: number;
         daily_goal_json: string | null;
+        telemetry_consent: string | null;
+        telemetry_consent_updated_at: string | null;
         updated_at: string;
       }>();
+
+    const telemetryConsent =
+      profile?.telemetry_consent === 'opted_in' || profile?.telemetry_consent === 'opted_out'
+        ? profile.telemetry_consent
+        : null;
 
     return json(
       {
@@ -136,6 +144,8 @@ export async function handleEnrollmentsAndProfileRoute(
         displayName: profile?.display_name ?? user.displayName,
         contributeBenchmarks: (profile?.contribute_benchmarks ?? 1) === 1,
         dailyGoal: safeParseJson(profile?.daily_goal_json, { questionsPerDay: 20 }),
+        telemetryConsent,
+        telemetryConsentUpdatedAt: profile?.telemetry_consent_updated_at ?? null,
         isInstitutionalLearner: user.isInstitutionalLearner,
         isVerifiedEducator: user.isVerifiedEducator,
         educatorEmail: user.educatorEmail,
@@ -202,18 +212,24 @@ export async function handleEnrollmentsAndProfileRoute(
       contributeBenchmarks?: boolean;
       displayName?: string | null;
       dailyGoal?: Record<string, unknown> | null;
+      telemetryConsent?: 'opted_in' | 'opted_out' | 'undecided';
+      telemetryConsentUpdatedAt?: string | null;
     }>(request, corsHeaders, 65_536);
     if (!parsed.ok) return parsed.response;
     const body = parsed.data ?? {};
     const now = new Date().toISOString();
     const current = await env.DB.prepare(
-      `SELECT contribute_benchmarks, display_name, daily_goal_json FROM learners WHERE github_id = ?`,
+      `SELECT contribute_benchmarks, display_name, daily_goal_json,
+              telemetry_consent, telemetry_consent_updated_at
+       FROM learners WHERE github_id = ?`,
     )
       .bind(user.githubId)
       .first<{
         contribute_benchmarks: number;
         display_name: string | null;
         daily_goal_json: string | null;
+        telemetry_consent: string | null;
+        telemetry_consent_updated_at: string | null;
       }>();
 
     const nextContribute =
@@ -235,12 +251,45 @@ export async function handleEnrollmentsAndProfileRoute(
       nextGoal = cleanGoal.value;
     }
 
+    let nextTelemetryConsent = current?.telemetry_consent ?? null;
+    let nextTelemetryUpdatedAt = current?.telemetry_consent_updated_at ?? null;
+    if (body.telemetryConsent !== undefined) {
+      if (
+        body.telemetryConsent !== 'opted_in' &&
+        body.telemetryConsent !== 'opted_out' &&
+        body.telemetryConsent !== 'undecided'
+      ) {
+        return json({ error: 'invalid_telemetry_consent' }, 400, corsHeaders);
+      }
+      const incomingTsRaw =
+        typeof body.telemetryConsentUpdatedAt === 'string' ? body.telemetryConsentUpdatedAt : now;
+      const incomingMs = Date.parse(incomingTsRaw);
+      if (!Number.isFinite(incomingMs)) {
+        return json({ error: 'invalid_telemetry_consent_timestamp' }, 400, corsHeaders);
+      }
+      const currentMs = nextTelemetryUpdatedAt ? Date.parse(nextTelemetryUpdatedAt) : NaN;
+      if (!Number.isFinite(currentMs) || incomingMs >= currentMs) {
+        nextTelemetryConsent =
+          body.telemetryConsent === 'undecided' ? null : body.telemetryConsent;
+        nextTelemetryUpdatedAt = new Date(incomingMs).toISOString();
+      }
+    }
+
     await env.DB.prepare(
       `UPDATE learners
-       SET contribute_benchmarks = ?, display_name = ?, daily_goal_json = ?, updated_at = ?
+       SET contribute_benchmarks = ?, display_name = ?, daily_goal_json = ?,
+           telemetry_consent = ?, telemetry_consent_updated_at = ?, updated_at = ?
        WHERE github_id = ?`,
     )
-      .bind(nextContribute, nextDisplayName, nextGoal, now, user.githubId)
+      .bind(
+        nextContribute,
+        nextDisplayName,
+        nextGoal,
+        nextTelemetryConsent,
+        nextTelemetryUpdatedAt,
+        now,
+        user.githubId,
+      )
       .run();
 
     return json(
@@ -248,6 +297,11 @@ export async function handleEnrollmentsAndProfileRoute(
         contributeBenchmarks: nextContribute === 1,
         displayName: nextDisplayName,
         dailyGoal: safeParseJson(nextGoal, { questionsPerDay: 20 }),
+        telemetryConsent:
+          nextTelemetryConsent === 'opted_in' || nextTelemetryConsent === 'opted_out'
+            ? nextTelemetryConsent
+            : null,
+        telemetryConsentUpdatedAt: nextTelemetryUpdatedAt,
       },
       200,
       corsHeaders,

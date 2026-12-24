@@ -60,6 +60,10 @@ const MIGRATION_0007 = fs.readFileSync(
   path.resolve(process.cwd(), 'workers/learner-api/migrations/0007_educator_workspace.sql'),
   'utf8',
 );
+const MIGRATION_0008 = fs.readFileSync(
+  path.resolve(process.cwd(), 'workers/learner-api/migrations/0008_telemetry_consent.sql'),
+  'utf8',
+);
 
 function createSqliteD1(): D1DatabaseLike {
   const sqlite = new DatabaseSync(':memory:');
@@ -71,6 +75,7 @@ function createSqliteD1(): D1DatabaseLike {
   sqlite.exec(MIGRATION_0005);
   sqlite.exec(MIGRATION_0006);
   sqlite.exec(MIGRATION_0007);
+  sqlite.exec(MIGRATION_0008);
 
   const makeStmt = (sql: string, values: unknown[] = []): D1PreparedStatementLike => ({
     bind(...nextValues: unknown[]) {
@@ -2247,5 +2252,95 @@ describe('learner-api worker (real SQLite + migrations)', () => {
       .bind(777)
       .first();
     expect(afterDeleteRow).toBeNull();
+  });
+
+  it('persists telemetryConsent on PATCH /api/me/settings with last-write-wins timestamp semantics', async () => {
+    const db = createSqliteD1();
+    const env: LearnerApiEnv = {
+      DB: db,
+      ALLOWED_ORIGINS: 'https://educators.mlsascp.prof,https://learners.mlsascp.prof',
+    };
+    const customFetch = vi.fn(async (url: RequestInfo | URL) => {
+      const target = String(url);
+      if (target === 'https://api.github.com/user') {
+        return new Response(JSON.stringify({ id: 888, login: 'sync_user', name: 'Sync User' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (target === 'https://api.github.com/user/emails') {
+        return new Response(JSON.stringify([{ email: 'sync@augusta.edu', verified: true }]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('not found', { status: 404 });
+    });
+
+    // Save newer opted_out
+    const patchNewer = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/me/settings', {
+        method: 'PATCH',
+        headers: {
+          Origin: 'https://educators.mlsascp.prof',
+          Authorization: 'Bearer tok_sync',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          telemetryConsent: 'opted_out',
+          telemetryConsentUpdatedAt: '2026-12-24T12:00:00.000Z',
+        }),
+      }),
+      env,
+      customFetch,
+    );
+    expect(patchNewer.status).toBe(200);
+    const newerData = (await patchNewer.json()) as {
+      telemetryConsent: string;
+      telemetryConsentUpdatedAt: string;
+    };
+    expect(newerData.telemetryConsent).toBe('opted_out');
+    expect(newerData.telemetryConsentUpdatedAt).toBe('2026-12-24T12:00:00.000Z');
+
+    // Attempt stale overwrite (should be ignored)
+    const patchStale = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/me/settings', {
+        method: 'PATCH',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          Authorization: 'Bearer tok_sync',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          telemetryConsent: 'opted_in',
+          telemetryConsentUpdatedAt: '2026-12-24T11:00:00.000Z',
+        }),
+      }),
+      env,
+      customFetch,
+    );
+    expect(patchStale.status).toBe(200);
+    const staleData = (await patchStale.json()) as {
+      telemetryConsent: string;
+      telemetryConsentUpdatedAt: string;
+    };
+    expect(staleData.telemetryConsent).toBe('opted_out');
+    expect(staleData.telemetryConsentUpdatedAt).toBe('2026-12-24T12:00:00.000Z');
+
+    // GET /api/me reflects winning state
+    const getMe = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/me', {
+        method: 'GET',
+        headers: { Origin: 'https://learners.mlsascp.prof', Authorization: 'Bearer tok_sync' },
+      }),
+      env,
+      customFetch,
+    );
+    const meData = (await getMe.json()) as {
+      telemetryConsent: string;
+      telemetryConsentUpdatedAt: string;
+    };
+    expect(meData.telemetryConsent).toBe('opted_out');
+    expect(meData.telemetryConsentUpdatedAt).toBe('2026-12-24T12:00:00.000Z');
   });
 });
