@@ -11,7 +11,7 @@ const EMAIL_VERIFICATION_ERROR_CODES = new Set([
   'invite_email_mismatch',
 ]);
 
-export interface MyEducatorsViewProps {
+export interface MyCoursesViewProps {
   isSignedIn: boolean;
   enrollments: LearnerEnrollment[];
   attempts?: LearnerAttemptRecord[];
@@ -44,7 +44,7 @@ export interface MyEducatorsViewProps {
   onDeleteAccount?: () => Promise<void>;
 }
 
-export function MyEducatorsView({
+export function MyCoursesView({
   isSignedIn,
   enrollments,
   attempts = [],
@@ -59,7 +59,7 @@ export function MyEducatorsView({
   onResumeAttempt,
   onReviewAttempt,
   onDeleteAccount,
-}: MyEducatorsViewProps): React.ReactElement {
+}: MyCoursesViewProps): React.ReactElement {
   const [inviteCode, setInviteCode] = useState(initialInviteCode);
   const [displayName, setDisplayName] = useState('');
   const [studentId, setStudentId] = useState('');
@@ -85,7 +85,7 @@ export function MyEducatorsView({
     return (
       <Card className="mx-auto max-w-xl space-y-4 p-8 text-center">
         <GraduationCap className="mx-auto h-10 w-10 text-indigo-600 dark:text-indigo-400" />
-        <h1 className="text-xl font-bold text-[var(--text-primary)]">Link with Your Educators</h1>
+        <h1 className="text-xl font-bold text-[var(--text-primary)]">Join Your Courses</h1>
         <p className="text-sm text-[var(--text-secondary)]">
           Sign in with GitHub to join an educator&apos;s course with an invite code, receive assigned quizzes, and selectively share your practice attempts.
         </p>
@@ -126,7 +126,7 @@ export function MyEducatorsView({
     <div className="space-y-6">
       <div>
         <h1 className="text-xl font-bold tracking-tight text-[var(--text-primary)] sm:text-2xl">
-          My Educators &amp; Courses
+          My Courses
         </h1>
         <p className="text-sm text-[var(--text-secondary)]">
           Join one or more courses with an invite code. Your private practice history always stays hidden unless you explicitly share an attempt.
@@ -201,7 +201,7 @@ export function MyEducatorsView({
                   {coursePreview.term ? ` (${coursePreview.term})` : ''}
                 </div>
                 <div className="text-[11px] opacity-90">
-                  Instructor: @{coursePreview.educatorLogin}
+                  Educator: @{coursePreview.educatorLogin}
                   {coursePreview.educatorDomain ? ` • Verified domain: ${coursePreview.educatorDomain}` : ''}
                 </div>
               </div>
@@ -232,7 +232,7 @@ export function MyEducatorsView({
             </div>
           )}
           <p className="text-[11px] text-[var(--text-secondary)]">
-            Privacy note: Enter only the course alias or student identifier requested by your instructor. Never enter sensitive government IDs (e.g., SSNs).
+            Privacy note: Enter only the course alias or student identifier requested by your educator. Never enter sensitive government IDs (e.g., SSNs).
           </p>
           {error && (
             <div className="space-y-1 text-xs text-rose-600 dark:text-rose-400">
@@ -262,7 +262,7 @@ export function MyEducatorsView({
       <div className="space-y-4">
         {enrollments.length === 0 ? (
           <Card className="p-6 text-sm text-[var(--text-secondary)]">
-            You aren&apos;t linked to any educator courses yet.
+            You aren&apos;t linked to any courses yet.
           </Card>
         ) : (
           enrollments.map((enr) => (

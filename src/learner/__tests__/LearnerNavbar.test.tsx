@@ -97,14 +97,14 @@ describe('LearnerNavbar', () => {
     expect(within(nav).getByRole('button', { name: /History/i })).toBeInTheDocument();
     expect(within(nav).getByRole('button', { name: /Statistics/i })).toBeInTheDocument();
 
-    const educatorsTab = within(nav).getByRole('button', { name: /My Educators/i });
-    expect(within(educatorsTab).getByText('3')).toBeInTheDocument();
+    const coursesTab = within(nav).getByRole('button', { name: /Courses/i });
+    expect(within(coursesTab).getByText('3')).toBeInTheDocument();
 
-    await user.click(educatorsTab);
-    expect(onSelectTab).toHaveBeenCalledWith('educators');
+    await user.click(coursesTab);
+    expect(onSelectTab).toHaveBeenCalledWith('courses');
   });
 
-  it('hides My Educators tab when signed out or signed in without a whitelisted verified email', () => {
+  it('hides Courses tab when signed out or signed in without a whitelisted verified email', () => {
     const { rerender } = render(
       <LearnerNavbar
         manifest={SAMPLE_MANIFEST}
@@ -126,7 +126,7 @@ describe('LearnerNavbar', () => {
     expect(within(nav).getByRole('button', { name: /Assessments/i })).toBeInTheDocument();
     expect(within(nav).getByRole('button', { name: /History/i })).toBeInTheDocument();
     expect(within(nav).getByRole('button', { name: /Statistics/i })).toBeInTheDocument();
-    expect(within(nav).queryByRole('button', { name: /My Educators/i })).not.toBeInTheDocument();
+    expect(within(nav).queryByRole('button', { name: /Courses/i })).not.toBeInTheDocument();
 
     rerender(
       <LearnerNavbar
@@ -145,7 +145,7 @@ describe('LearnerNavbar', () => {
       />,
     );
 
-    expect(within(nav).queryByRole('button', { name: /My Educators/i })).not.toBeInTheDocument();
+    expect(within(nav).queryByRole('button', { name: /Courses/i })).not.toBeInTheDocument();
 
     rerender(
       <LearnerNavbar
@@ -164,7 +164,7 @@ describe('LearnerNavbar', () => {
       />,
     );
 
-    expect(within(nav).getByRole('button', { name: /My Educators/i })).toBeInTheDocument();
+    expect(within(nav).getByRole('button', { name: /Courses/i })).toBeInTheDocument();
   });
 
   it('hides the floating bottom navigation dock when hideNavigation is true', () => {

@@ -31,7 +31,7 @@ import { readTelemetryPrefs, subscribeTelemetryPrefs } from '@/lib/telemetryStor
 import { cn } from '@/lib/utils';
 import type { ManifestData } from '@/types/question';
 
-export type LearnerTab = 'assessments' | 'history' | 'stats' | 'educators';
+export type LearnerTab = 'assessments' | 'history' | 'stats' | 'courses';
 
 export interface LearnerNavbarProps {
   manifest?: ManifestData | null;
@@ -62,7 +62,7 @@ const NAV_ITEMS: Array<{ id: LearnerTab; label: string; icon: React.ComponentTyp
   { id: 'assessments', label: 'Assessments', icon: ClipboardCheck },
   { id: 'history', label: 'History', icon: History },
   { id: 'stats', label: 'Statistics', icon: BarChart3 },
-  { id: 'educators', label: 'My Educators', icon: GraduationCap },
+  { id: 'courses', label: 'Courses', icon: GraduationCap },
 ];
 
 export function LearnerNavbar({
@@ -117,13 +117,13 @@ export function LearnerNavbar({
     }
     onOpenSettings?.();
   };
-  const canAccessEducators = isInstitutionalLearnerSession(githubSession);
-  const visibleNavItems = canAccessEducators
+  const canAccessCourses = isInstitutionalLearnerSession(githubSession);
+  const visibleNavItems = canAccessCourses
     ? NAV_ITEMS
-    : NAV_ITEMS.filter((item) => item.id !== 'educators');
+    : NAV_ITEMS.filter((item) => item.id !== 'courses');
   const navSlider = useSlidingIndicator<HTMLElement>(hideNavigation ? null : activeTab, [
     pendingAssignmentCount,
-    canAccessEducators,
+    canAccessCourses,
   ]);
 
   const localOnlyOpen = controlledLocalOnlyOpen ?? internalLocalOnlyOpen;
@@ -505,7 +505,7 @@ export function LearnerNavbar({
               >
                 <Icon className="h-3.5 w-3.5" />
                 <span>{label}</span>
-                {id === 'educators' && pendingAssignmentCount > 0 && (
+                {id === 'courses' && pendingAssignmentCount > 0 && (
                   <span className="ml-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-indigo-600 px-1 text-[10px] font-bold text-white">
                     {pendingAssignmentCount}
                   </span>
@@ -782,10 +782,10 @@ export function LearnerNavbar({
                     />
                     <span>
                       <strong className="text-[var(--text-primary)]">
-                        Educator Courses &amp; Assignments:
+                        Courses &amp; Assignments:
                       </strong>{' '}
                       Join courses with an invite code, complete assigned quizzes, and share
-                      selected attempts with your instructor.
+                      selected attempts with your educator.
                     </span>
                   </li>
                   <li className="flex items-start gap-2.5">

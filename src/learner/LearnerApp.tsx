@@ -29,7 +29,7 @@ import {
 } from '@/learner/LearnerHeaderNoticeOverlay';
 import { LearnerNavbar, type LearnerTab } from '@/learner/LearnerNavbar';
 import { LearnerStatsView } from '@/learner/LearnerStatsView';
-import { MyEducatorsView } from '@/learner/MyEducatorsView';
+import { MyCoursesView } from '@/learner/MyCoursesView';
 import {
   db,
   getActiveDb,
@@ -277,7 +277,7 @@ export function LearnerApp(): React.ReactElement {
     return consumePendingJoinCode();
   });
 
-  const canAccessEducators = useMemo(
+  const canAccessCourses = useMemo(
     () =>
       isInstitutionalLearnerSession(githubSession) ||
       remoteInstitutionalAllowed ||
@@ -319,10 +319,10 @@ export function LearnerApp(): React.ReactElement {
 
   useEffect(() => {
     if (loadingInit || !remoteProfileResolved) return;
-    if (activeTab === 'educators' && !canAccessEducators) {
+    if (activeTab === 'courses' && !canAccessCourses) {
       setActiveTab('assessments');
     }
-  }, [activeTab, canAccessEducators, loadingInit, remoteProfileResolved]);
+  }, [activeTab, canAccessCourses, loadingInit, remoteProfileResolved]);
 
   const refreshLocalState = useCallback(async () => {
     const scopeAtStart = getActiveWorkspaceScope();
@@ -556,8 +556,8 @@ export function LearnerApp(): React.ReactElement {
 
   useEffect(() => {
     if (loadingInit || !initialInviteCode) return;
-    if (canAccessEducators) {
-      setActiveTab('educators');
+    if (canAccessCourses) {
+      setActiveTab('courses');
       return;
     }
     showNotice(
@@ -566,7 +566,7 @@ export function LearnerApp(): React.ReactElement {
         : 'Sign in with a GitHub account that has a verified institutional email to join a course.',
       'info',
     );
-  }, [loadingInit, initialInviteCode, canAccessEducators, githubSession, showNotice]);
+  }, [loadingInit, initialInviteCode, canAccessCourses, githubSession, showNotice]);
 
   const loadQuestionsWithBenchmarks = useCallback(
     async (questionIds: string[], overrides?: Record<string, QuestionRecord>): Promise<QuestionRecord[]> => {
@@ -1525,8 +1525,8 @@ export function LearnerApp(): React.ReactElement {
               void handlePracticeWeakTopic(disciplineCode, topicCode);
             }}
           />
-        ) : activeTab === 'educators' && canAccessEducators ? (
-          <MyEducatorsView
+        ) : activeTab === 'courses' && canAccessCourses ? (
+          <MyCoursesView
             isSignedIn={Boolean(githubSession)}
             enrollments={enrollments}
             attempts={attempts}

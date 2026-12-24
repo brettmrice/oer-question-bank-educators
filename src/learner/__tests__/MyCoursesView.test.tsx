@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { MyEducatorsView } from '@/learner/MyEducatorsView';
+import { MyCoursesView } from '@/learner/MyCoursesView';
 import { LearnerApiError, type LearnerEnrollment, type RemoteAssignment } from '@/lib/learnerApi';
 
 const sampleAssignment: RemoteAssignment = {
@@ -30,11 +30,11 @@ const sampleEnrollment: LearnerEnrollment = {
   sharedAttempts: [],
 };
 
-describe('MyEducatorsView', () => {
+describe('MyCoursesView', () => {
   it('renders assigned quizzes and launches onStartAssignment', () => {
     const onStartAssignment = vi.fn();
     render(
-      <MyEducatorsView
+      <MyCoursesView
         isSignedIn
         enrollments={[sampleEnrollment]}
         attempts={[]}
@@ -47,6 +47,8 @@ describe('MyEducatorsView', () => {
       />,
     );
 
+    expect(screen.getByRole('heading', { name: 'My Courses' })).toBeInTheDocument();
+    expect(screen.getByText(/requested by your educator/i)).toBeInTheDocument();
     expect(screen.getByText('Week 2 Hematology Quiz')).toBeInTheDocument();
     expect(screen.getByText(/Attempts: 0 \/ 2/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Start Assignment/i }));
@@ -66,7 +68,7 @@ describe('MyEducatorsView', () => {
     }));
 
     const { rerender } = render(
-      <MyEducatorsView
+      <MyCoursesView
         isSignedIn
         enrollments={[{ ...sampleEnrollment, verifiedEmail: 'jane@student.augusta.edu' }]}
         attempts={[]}
@@ -87,6 +89,7 @@ describe('MyEducatorsView', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Verify$/i }));
 
     const select = await screen.findByRole('combobox');
+    expect(screen.getByText(/Educator: @prof_chem/)).toBeInTheDocument();
     fireEvent.change(select, { target: { value: 'b@student.augusta.edu' } });
     fireEvent.click(screen.getByRole('button', { name: /Join Course/i }));
 
@@ -107,7 +110,7 @@ describe('MyEducatorsView', () => {
       );
     });
     rerender(
-      <MyEducatorsView
+      <MyCoursesView
         isSignedIn
         enrollments={[]}
         attempts={[]}
@@ -119,6 +122,8 @@ describe('MyEducatorsView', () => {
         onUnshareAttempt={vi.fn(async () => {})}
       />,
     );
+
+    expect(screen.getByText("You aren't linked to any courses yet.")).toBeInTheDocument();
 
     fireEvent.change(screen.getByPlaceholderText(/Invite code/i), {
       target: { value: 'CHM-9999' },

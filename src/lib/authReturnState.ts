@@ -3,7 +3,7 @@ import type { AssessmentsSessionState } from '@/learner/assessmentsSessionState'
 import type { FilterState } from '@/types/question';
 
 export type EducatorUrlView = 'explore' | 'courses';
-export type LearnerUrlTab = 'assessments' | 'history' | 'stats' | 'educators';
+export type LearnerUrlTab = 'assessments' | 'history' | 'stats' | 'courses';
 
 export type EducatorOpenModalSnapshot =
   | { type: 'sync' }
@@ -105,7 +105,7 @@ export function readLearnerTabFromUrl(search?: string): LearnerUrlTab {
   const raw = search ?? (typeof window !== 'undefined' ? window.location.search : '');
   if (!raw) return 'assessments';
   const tab = new URLSearchParams(raw).get('tab')?.trim().toLowerCase();
-  if (tab === 'history' || tab === 'stats' || tab === 'educators') {
+  if (tab === 'history' || tab === 'stats' || tab === 'courses') {
     return tab;
   }
   return 'assessments';

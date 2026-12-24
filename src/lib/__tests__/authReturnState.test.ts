@@ -53,8 +53,9 @@ describe('authReturnState', () => {
       expect(window.location.hash).toBe('#prebuilt=cat_2');
       expect(readLearnerTabFromUrl()).toBe('history');
 
-      syncLearnerTabToUrl('educators', { replace: true });
-      expect(readLearnerTabFromUrl()).toBe('educators');
+      syncLearnerTabToUrl('courses', { replace: true });
+      expect(readLearnerTabFromUrl()).toBe('courses');
+      expect(readLearnerTabFromUrl('?tab=educators')).toBe('assessments');
 
       syncLearnerTabToUrl('assessments', { replace: true });
       expect(window.location.search).toBe('?join=ABC');
