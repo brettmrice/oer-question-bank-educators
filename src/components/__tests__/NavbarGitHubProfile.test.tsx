@@ -1,5 +1,5 @@
 import 'fake-indexeddb/auto';
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Navbar } from '@/components/Navbar';
@@ -554,12 +554,16 @@ describe('completeGitHubOAuthCallback', () => {
       expect(snap?.activeView).toBe('courses');
       expect(snap?.managedQuizId).toBe('quiz_123');
       expect(snap?.openModal).toEqual({ type: 'sync' });
+      await waitFor(() => {
+        expect(assignSpy).toHaveBeenCalledTimes(1);
+      });
     } finally {
       Object.defineProperty(window, 'location', {
         configurable: true,
         value: origLocation,
       });
       registerOAuthReturnSnapshotProvider(null);
+      vi.unstubAllEnvs();
     }
   });
 });
