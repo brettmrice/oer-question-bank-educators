@@ -127,6 +127,15 @@ import {
   syncWorkspaceToPrivateGist,
 } from '@/lib/githubApi';
 import {
+  clearOAuthReturnSnapshot,
+  peekOAuthReturnSnapshot,
+  readEducatorViewFromUrl,
+  registerOAuthReturnSnapshotProvider,
+  restoreUrlFromOAuthSnapshot,
+  syncEducatorViewToUrl,
+  type EducatorOpenModalSnapshot,
+} from '@/lib/authReturnState';
+import {
   completeGitHubOAuthCallback,
   getUserScopeKey,
   hasGistScope,
@@ -291,8 +300,36 @@ export function App(): React.ReactElement {
   const [searchVocabulary, setSearchVocabularyState] = useState<VocabularyIndex | null>(null);
 
   const [activeView, setActiveView] = useState<'explore' | 'practice' | 'adaptive' | 'courses'>(
-    'explore',
+    () => readEducatorViewFromUrl(),
   );
+  const urlViewSyncedOnceRef = useRef<boolean>(false);
+  const pendingRestorePrebuiltIdRef = useRef<string | null>(null);
+  const pendingRestoreErrataIdRef = useRef<string | null>(null);
+  const pendingRestoreRemixRef = useRef<{
+    sourceQuestionId: string | null;
+    parentQuestionId: string | null;
+    editingRemixId: string | null;
+  } | null>(null);
+  const [pendingRestoreTick, setPendingRestoreTick] = useState<number>(0);
+
+  useEffect(() => {
+    if (activeView !== 'explore' && activeView !== 'courses') return;
+    if (!urlViewSyncedOnceRef.current) {
+      urlViewSyncedOnceRef.current = true;
+      syncEducatorViewToUrl(activeView, { replace: true });
+      return;
+    }
+    syncEducatorViewToUrl(activeView, { replace: false });
+  }, [activeView]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onPopState = () => {
+      setActiveView(readEducatorViewFromUrl());
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
   const [syncBackupOpen, setSyncBackupOpen] = useState<boolean>(false);
   const autoSyncInFlightRef = useRef<boolean>(false);
   const autoSyncFailedSigRef = useRef<string | null>(null);
@@ -813,7 +850,7 @@ export function App(): React.ReactElement {
   }, []);
 
   const activateAuthenticatedSession = useCallback(
-    async (session: GitHubSession, options: { isFreshLogin: boolean }) => {
+    async (session: GitHubSession, options: { isFreshLogin: boolean }): Promise<number> => {
       setActiveWorkspaceScope(`user:${getUserScopeKey(session)}`);
       setGithubSession(session);
 
@@ -835,6 +872,29 @@ export function App(): React.ReactElement {
         }
       }
 
+      let autoImportedCount = 0;
+      const snapshotBeforeImport = await inspectLocalGuestWorkspace();
+      if (options.isFreshLogin && snapshotBeforeImport.totalCount > 0) {
+        try {
+          const imported = await importSelectedLocalDataToActiveUser({
+            quizIds: snapshotBeforeImport.quizzes.map((q) => q.id),
+            savedQuestionIds: snapshotBeforeImport.savedQuestions.map((b) => b.questionId),
+            remixIds: snapshotBeforeImport.remixedQuestions.map((r) => r.id),
+            searchHistoryIds: snapshotBeforeImport.semanticSearchHistory.map((s) => s.id),
+            adaptiveAttemptIds: snapshotBeforeImport.adaptiveAttempts.map((a) => a.id),
+            clearImportedFromLocal: true,
+          });
+          autoImportedCount =
+            imported.importedQuizzes +
+            imported.importedBookmarks +
+            imported.importedRemixes +
+            imported.importedSearchHistory +
+            imported.importedAdaptiveAttempts;
+        } catch {
+          // Continue signing in even if local auto-import fails
+        }
+      }
+
       await refreshWorkspace();
       const [batch, snapshot] = await Promise.all([
         getLastLocalImportBatch(),
@@ -842,9 +902,7 @@ export function App(): React.ReactElement {
       ]);
       setLastLocalImportBatch(batch);
       setLocalGuestSnapshot(snapshot);
-      if (options.isFreshLogin && snapshot.totalCount > 0) {
-        setLocalImportModalOpen(true);
-      }
+      return autoImportedCount;
     },
     [refreshWorkspace],
   );
@@ -922,6 +980,135 @@ export function App(): React.ReactElement {
     }
   }, [refreshWorkspace, showNotice]);
 
+  const oauthReturnStateRef = useRef({
+    activeView,
+    sidebarMode,
+    filtersByMode,
+    quizBuilderMode,
+    managedQuizId,
+    managedPrebuilt,
+    syncBackupOpen,
+    feedbackDrawerOpen,
+    errataQuestion,
+    remixModalState,
+  });
+  oauthReturnStateRef.current = {
+    activeView,
+    sidebarMode,
+    filtersByMode,
+    quizBuilderMode,
+    managedQuizId,
+    managedPrebuilt,
+    syncBackupOpen,
+    feedbackDrawerOpen,
+    errataQuestion,
+    remixModalState,
+  };
+
+  useEffect(() => {
+    registerOAuthReturnSnapshotProvider(() => {
+      const s = oauthReturnStateRef.current;
+      let openModal: EducatorOpenModalSnapshot = null;
+      if (s.syncBackupOpen) {
+        openModal = { type: 'sync' };
+      } else if (s.feedbackDrawerOpen) {
+        openModal = { type: 'feedback' };
+      } else if (s.errataQuestion) {
+        openModal = { type: 'errata', questionId: s.errataQuestion.id };
+      } else if (s.remixModalState) {
+        openModal = {
+          type: 'remix',
+          sourceQuestionId: s.remixModalState.sourceQuestion.id,
+          parentQuestionId: s.remixModalState.parentQuestionId,
+          editingRemixId: s.remixModalState.editingRemix?.id ?? null,
+        };
+      }
+      return {
+        appMode: 'educator',
+        activeView: s.activeView === 'courses' ? 'courses' : 'explore',
+        sidebarMode: s.sidebarMode,
+        filtersByMode: s.filtersByMode,
+        quizBuilderMode: s.quizBuilderMode,
+        managedQuizId: s.managedQuizId,
+        managedPrebuiltId: s.managedPrebuilt?.id ?? null,
+        openModal,
+      };
+    });
+    return () => {
+      registerOAuthReturnSnapshotProvider(null);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!manifest) return;
+    const prebuiltId = pendingRestorePrebuiltIdRef.current;
+    const errataId = pendingRestoreErrataIdRef.current;
+    const remixPayload = pendingRestoreRemixRef.current;
+    if (!prebuiltId && !errataId && !remixPayload) return;
+
+    let cancelled = false;
+    pendingRestorePrebuiltIdRef.current = null;
+    pendingRestoreErrataIdRef.current = null;
+    pendingRestoreRemixRef.current = null;
+
+    (async () => {
+      if (prebuiltId) {
+        try {
+          const catalog = await fetchPrebuiltCatalog(manifest);
+          if (!cancelled) {
+            const match = catalog.find((p) => p.id === prebuiltId);
+            if (match) {
+              setManagedQuizId(null);
+              setDisplayManagedQuizId(null);
+              setManagedPrebuilt(match);
+              setDisplayManagedPrebuilt(match);
+            }
+          }
+        } catch {
+          // ignore prebuilt restore errors
+        }
+      }
+
+      if (errataId) {
+        try {
+          const found = await fetchQuestionsByIds(manifest, [errataId]);
+          if (!cancelled && found.length > 0) {
+            setErrataQuestion(found[0]);
+          }
+        } catch {
+          // ignore errata restore errors
+        }
+      }
+
+      if (remixPayload) {
+        try {
+          const [sourceQuestions, allRemixes] = await Promise.all([
+            remixPayload.sourceQuestionId
+              ? fetchQuestionsByIds(manifest, [remixPayload.sourceQuestionId])
+              : Promise.resolve([]),
+            remixPayload.editingRemixId ? listAllRemixes() : Promise.resolve([]),
+          ]);
+          if (!cancelled && sourceQuestions.length > 0) {
+            const editingRemix = remixPayload.editingRemixId
+              ? allRemixes.find((r) => r.id === remixPayload.editingRemixId)
+              : undefined;
+            setRemixModalState({
+              sourceQuestion: sourceQuestions[0],
+              parentQuestionId: remixPayload.parentQuestionId ?? sourceQuestions[0].id,
+              editingRemix,
+            });
+          }
+        } catch {
+          // ignore remix restore errors
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [manifest, pendingRestoreTick]);
+
   useEffect(() => {
     let active = true;
     const search = typeof window !== 'undefined' ? window.location.search : '';
@@ -929,24 +1116,80 @@ export function App(): React.ReactElement {
     if (hasOAuthParams) {
       setGithubAuthBusy(true);
     }
+    const applyOAuthReturnSnapshot = async () => {
+      const snap = peekOAuthReturnSnapshot('educator');
+      if (!snap || !active) return;
+      restoreUrlFromOAuthSnapshot(snap);
+      setActiveView(snap.activeView);
+      setSidebarMode(snap.sidebarMode);
+      setFiltersByMode(snap.filtersByMode);
+      setQuizBuilderMode(snap.quizBuilderMode);
+
+      if (snap.managedQuizId) {
+        const availableQuizzes = await listQuizzes();
+        if (active && availableQuizzes.some((q) => q.id === snap.managedQuizId)) {
+          setManagedPrebuilt(null);
+          setDisplayManagedPrebuilt(null);
+          setManagedQuizId(snap.managedQuizId);
+          setDisplayManagedQuizId(snap.managedQuizId);
+        }
+      } else if (snap.managedPrebuiltId) {
+        pendingRestorePrebuiltIdRef.current = snap.managedPrebuiltId;
+        setPendingRestoreTick((n) => n + 1);
+      }
+
+      if (snap.openModal) {
+        if (snap.openModal.type === 'sync') {
+          setSyncBackupOpen(true);
+        } else if (snap.openModal.type === 'feedback') {
+          setFeedbackDrawerOpen(true);
+        } else if (snap.openModal.type === 'errata') {
+          pendingRestoreErrataIdRef.current = snap.openModal.questionId;
+          setPendingRestoreTick((n) => n + 1);
+        } else if (snap.openModal.type === 'remix') {
+          pendingRestoreRemixRef.current = {
+            sourceQuestionId: snap.openModal.sourceQuestionId,
+            parentQuestionId: snap.openModal.parentQuestionId,
+            editingRemixId: snap.openModal.editingRemixId,
+          };
+          setPendingRestoreTick((n) => n + 1);
+        }
+      }
+
+      clearOAuthReturnSnapshot();
+    };
+
     (async () => {
       try {
         const oauthRes = await completeGitHubOAuthCallback();
         if (!active) return;
         if (oauthRes.handled) {
           if (oauthRes.session) {
-            await activateAuthenticatedSession(oauthRes.session, { isFreshLogin: true });
+            const importedCount = await activateAuthenticatedSession(oauthRes.session, {
+              isFreshLogin: true,
+            });
+            await applyOAuthReturnSnapshot();
             if (active) {
-              showNotice(`Signed in with GitHub as @${oauthRes.session.username}.`);
+              showNotice(
+                importedCount > 0
+                  ? `Signed in with GitHub as @${oauthRes.session.username}. Synced ${importedCount} local item(s).`
+                  : `Signed in with GitHub as @${oauthRes.session.username}.`,
+              );
             }
-          } else if (oauthRes.error) {
-            showNotice(oauthRes.error);
+          } else {
+            await applyOAuthReturnSnapshot();
+            if (oauthRes.error) {
+              showNotice(oauthRes.error);
+            }
           }
           return;
         }
         const { session: existing } = await restoreGitHubSession();
         if (active && existing) {
           await activateAuthenticatedSession(existing, { isFreshLogin: false });
+        }
+        if (active) {
+          await applyOAuthReturnSnapshot();
         }
       } finally {
         if (active && hasOAuthParams) {

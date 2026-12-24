@@ -1,6 +1,10 @@
 import { getAppMode } from '@/config/appMode';
 import { isInstitutionalEmail, isVerifiedEducatorEmail } from '@/config/allowedEducatorDomains';
 import { getGitHubConfig } from '@/config/github';
+import {
+  captureOAuthReturnSnapshot,
+  stripOAuthQueryParamsFromSearch,
+} from '@/lib/authReturnState';
 import { sanitizeExternalHttpsUrl } from '@/lib/urlSafety';
 import {
   clearUserWorkspaceDb,
@@ -538,6 +542,7 @@ export function startGitHubOAuthFlow(options: {
     window.location.assign(url);
   };
   if (typeof window !== 'undefined') {
+    captureOAuthReturnSnapshot();
     try {
       if (options.sharedDevice) {
         window.sessionStorage.setItem(OAUTH_SHARED_DEVICE_KEY, '1');
@@ -606,7 +611,8 @@ export async function completeGitHubOAuthCallback(
   }
 
   const run = async (): Promise<OAuthCallbackResult> => {
-    const cleanUrl = `${window.location.pathname}${window.location.hash}`;
+    const remainingSearch = stripOAuthQueryParamsFromSearch(window.location.search);
+    const cleanUrl = `${window.location.pathname}${remainingSearch}${window.location.hash}`;
     const clearQueryParams = () => {
       try {
         window.history.replaceState(null, '', cleanUrl || '/');

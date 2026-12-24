@@ -5,6 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Navbar } from '@/components/Navbar';
 import { db } from '@/lib/db';
 import {
+  peekOAuthReturnSnapshot,
+  registerOAuthReturnSnapshotProvider,
+} from '@/lib/authReturnState';
+import {
   completeGitHubOAuthCallback,
   hasFullEducatorScopes,
   hasGistScope,
@@ -13,10 +17,11 @@ import {
   isEmailAllowed,
   restoreGitHubSession,
   signOutGitHub,
+  startGitHubOAuthFlow,
   type GitHubSession,
 } from '@/lib/githubAuth';
 import type { BackupStatus } from '@/lib/quizStore';
-import type { ManifestData } from '@/types/question';
+import { DEFAULT_FILTERS, type ManifestData } from '@/types/question';
 
 const SAMPLE_SESSION: GitHubSession = {
   accessToken: 'gho_test_token',
@@ -504,6 +509,58 @@ describe('completeGitHubOAuthCallback', () => {
     );
     expect(res.handled).toBe(true);
     expect(res.error).toBe('User cancelled login');
+  });
+
+  it('strips OAuth query params while preserving view/tab and hash on callback', async () => {
+    window.history.replaceState(
+      null,
+      '',
+      '/?view=courses&code=code_xyz&state=state_123#prebuilt=cat_9',
+    );
+    const res = await completeGitHubOAuthCallback();
+    expect(res.handled).toBe(true);
+    expect(window.location.search).toBe('?view=courses');
+    expect(window.location.hash).toBe('#prebuilt=cat_9');
+  });
+
+  it('captures OAuth return snapshot before redirecting in startGitHubOAuthFlow', async () => {
+    vi.stubEnv('VITE_GITHUB_CLIENT_ID', 'test_client_id');
+    vi.stubEnv('VITE_OAUTH_RELAY_URL', 'https://relay.example.com');
+    const provider = vi.fn(() => ({
+      appMode: 'educator' as const,
+      activeView: 'courses' as const,
+      sidebarMode: 'explore' as const,
+      filtersByMode: {
+        explore: DEFAULT_FILTERS,
+        search: DEFAULT_FILTERS,
+      },
+      quizBuilderMode: 'myQuizzes' as const,
+      managedQuizId: 'quiz_123',
+      managedPrebuiltId: null,
+      openModal: { type: 'sync' as const },
+    }));
+    registerOAuthReturnSnapshotProvider(provider);
+    const origLocation = window.location;
+    const assignSpy = vi.fn();
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { ...origLocation, assign: assignSpy },
+    });
+
+    try {
+      startGitHubOAuthFlow({ sharedDevice: false });
+      expect(provider).toHaveBeenCalledTimes(1);
+      const snap = peekOAuthReturnSnapshot('educator');
+      expect(snap?.activeView).toBe('courses');
+      expect(snap?.managedQuizId).toBe('quiz_123');
+      expect(snap?.openModal).toEqual({ type: 'sync' });
+    } finally {
+      Object.defineProperty(window, 'location', {
+        configurable: true,
+        value: origLocation,
+      });
+      registerOAuthReturnSnapshotProvider(null);
+    }
   });
 });
 

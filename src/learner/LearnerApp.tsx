@@ -51,6 +51,14 @@ import {
   resolveCandidateShards,
 } from '@/lib/duckdb';
 import {
+  clearOAuthReturnSnapshot,
+  peekOAuthReturnSnapshot,
+  readLearnerTabFromUrl,
+  registerOAuthReturnSnapshotProvider,
+  restoreUrlFromOAuthSnapshot,
+  syncLearnerTabToUrl,
+} from '@/lib/authReturnState';
+import {
   completeGitHubOAuthCallback,
   consumePendingJoinCode,
   getUserScopeKey,
@@ -185,7 +193,27 @@ export function LearnerApp(): React.ReactElement {
     legacyStorageKey: 'mls_oer_theme',
     preferSystemDark: true,
   });
-  const [activeTab, setActiveTab] = useState<LearnerTab>('assessments');
+  const [activeTab, setActiveTab] = useState<LearnerTab>(() => readLearnerTabFromUrl());
+  const urlTabSyncedOnceRef = useRef(false);
+  const [remoteProfileResolved, setRemoteProfileResolved] = useState(false);
+
+  useEffect(() => {
+    if (!urlTabSyncedOnceRef.current) {
+      urlTabSyncedOnceRef.current = true;
+      syncLearnerTabToUrl(activeTab, { replace: true });
+      return;
+    }
+    syncLearnerTabToUrl(activeTab, { replace: false });
+  }, [activeTab]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onPopState = () => {
+      setActiveTab(readLearnerTabFromUrl());
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
   const [telemetrySettingsOpen, setTelemetrySettingsOpen] = useState(false);
   const [assessmentsSession, setAssessmentsSession] = useState<AssessmentsSessionState>(
     createInitialAssessmentsSessionState,
@@ -257,11 +285,44 @@ export function LearnerApp(): React.ReactElement {
     [githubSession, remoteInstitutionalAllowed, initialInviteCode],
   );
 
+  const oauthReturnStateRef = useRef({
+    activeTab,
+    assessmentsSession,
+  });
+  oauthReturnStateRef.current = {
+    activeTab,
+    assessmentsSession,
+  };
+
   useEffect(() => {
+    registerOAuthReturnSnapshotProvider(() => {
+      const s = oauthReturnStateRef.current;
+      return {
+        appMode: 'learner',
+        activeTab: s.activeTab,
+        assessmentsSession: {
+          ...s.assessmentsSession,
+          customBuild: {
+            ...s.assessmentsSession.customBuild,
+            groups: s.assessmentsSession.customBuild.groups.map((g) => ({
+              ...g,
+              isRefining: false,
+            })),
+          },
+        },
+      };
+    });
+    return () => {
+      registerOAuthReturnSnapshotProvider(null);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (loadingInit || !remoteProfileResolved) return;
     if (activeTab === 'educators' && !canAccessEducators) {
       setActiveTab('assessments');
     }
-  }, [activeTab, canAccessEducators]);
+  }, [activeTab, canAccessEducators, loadingInit, remoteProfileResolved]);
 
   const refreshLocalState = useCallback(async () => {
     const scopeAtStart = getActiveWorkspaceScope();
@@ -273,7 +334,10 @@ export function LearnerApp(): React.ReactElement {
 
   const refreshRemoteState = useCallback(
     async (session: GitHubSession | null) => {
-      if (!session || !isLearnerApiConfigured()) return;
+      if (!session || !isLearnerApiConfigured()) {
+        setRemoteProfileResolved(true);
+        return;
+      }
       try {
         setSyncStatusLabel('Syncing...');
         const [profile, enrRes, syncedAttempts] = await Promise.all([
@@ -291,6 +355,8 @@ export function LearnerApp(): React.ReactElement {
         setSyncStatusLabel('Synced');
       } catch {
         setSyncStatusLabel('Offline (local saved)');
+      } finally {
+        setRemoteProfileResolved(true);
       }
     },
     [],
@@ -311,6 +377,13 @@ export function LearnerApp(): React.ReactElement {
         if (oauthResult.error) {
           showNotice(oauthResult.error, 'error');
         }
+        const returnSnap = peekOAuthReturnSnapshot('learner');
+        if (returnSnap) {
+          restoreUrlFromOAuthSnapshot(returnSnap);
+          setActiveTab(returnSnap.activeTab);
+          setAssessmentsSession(returnSnap.assessmentsSession);
+          clearOAuthReturnSnapshot();
+        }
         const pendingJoin = consumePendingJoinCode();
         if (pendingJoin) {
           setInitialInviteCode(pendingJoin);
@@ -320,9 +393,25 @@ export function LearnerApp(): React.ReactElement {
           setActiveWorkspaceScope(`user:${getUserScopeKey(session)}`);
           setGithubSession(session);
           const pendingGuest = await getLocalGuestLearnerAttemptCount();
-          setGuestImportCount(pendingGuest);
+          if (oauthResult.session && pendingGuest > 0) {
+            try {
+              const { imported } = await importLocalLearnerAttemptsToAccount(session.accessToken);
+              setGuestImportCount(0);
+              if (imported > 0) {
+                showNotice(
+                  `Signed in as @${session.username}. Synced ${imported} local attempt(s).`,
+                  'success',
+                );
+              }
+            } catch {
+              setGuestImportCount(pendingGuest);
+            }
+          } else {
+            setGuestImportCount(pendingGuest);
+          }
         } else {
           setActiveWorkspaceScope('local');
+          setRemoteProfileResolved(true);
         }
 
         // Load fuzzy search vocabulary lazily in background
@@ -431,6 +520,8 @@ export function LearnerApp(): React.ReactElement {
 
         if (session) {
           void refreshRemoteState(session);
+        } else {
+          setRemoteProfileResolved(true);
         }
       } catch (err) {
         if (!cancelled) {
