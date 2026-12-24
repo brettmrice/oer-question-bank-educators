@@ -62,7 +62,6 @@ export interface QuizQuestionsPanelProps {
   activeTopicFilter: QuizTopicFilter | null;
   onClearTopicFilter: () => void;
   onReturnToBank: () => void;
-  onOpenQuizManager?: (quizId: string) => void;
   onReorderQuestion: (quizId: string, fromIndex: number, toIndex: number) => void | Promise<void>;
   scrollToQuestionRequest: { questionId: string; seq: number } | null;
   onActiveGroupChange?: (groupId: string | null) => void;
@@ -507,7 +506,6 @@ export const QuizQuestionsPanel = React.memo(function QuizQuestionsPanel({
   activeTopicFilter,
   onClearTopicFilter,
   onReturnToBank,
-  onOpenQuizManager: _onOpenQuizManager,
   onReorderQuestion,
   scrollToQuestionRequest,
   onActiveGroupChange,

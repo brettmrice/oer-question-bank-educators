@@ -14,7 +14,7 @@ const makeNavbarProps = (overrides: Partial<NavbarProps> = {}): NavbarProps => (
   backupStatus: null,
   onSelectView: vi.fn(),
   onOpenSemanticModal: vi.fn(),
-  onOpenQuizManager: vi.fn(),
+  onOpenSyncBackup: vi.fn(),
   onOpenFeedback: vi.fn(),
   ...overrides,
 });

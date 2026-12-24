@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ClipboardCheck,
   Cloud,
+  Download,
   ExternalLink,
   FlaskConical,
   GraduationCap,
@@ -15,6 +16,7 @@ import {
   LogOut,
   Moon,
   Sun,
+  Upload,
   User,
   X,
 } from 'lucide-react';
@@ -22,7 +24,9 @@ import { LocalOnlyGitHubButton } from '@/components/LocalOnlyGitHubButton';
 import { GitHubIcon } from '@/components/ui/GitHubIcon';
 import { Badge, Button, Separator } from '@/components/ui/primitives';
 import { SlidingPillIndicator, useSlidingIndicator } from '@/components/ui/SlidingIndicator';
+import { triggerTextDownload } from '@/lib/exporters/download';
 import { isInstitutionalLearnerSession, type GitHubSession } from '@/lib/githubAuth';
+import { exportLearnerBackupJson, importLearnerBackupJson } from '@/lib/learnerAttemptStore';
 import { readTelemetryPrefs, subscribeTelemetryPrefs } from '@/lib/telemetryStore';
 import { cn } from '@/lib/utils';
 import type { ManifestData } from '@/types/question';
@@ -50,6 +54,8 @@ export interface LearnerNavbarProps {
   syncStatusLabel?: string | null;
   localOnlyOpen?: boolean;
   onLocalOnlyOpenChange?: (open: boolean) => void;
+  onLocalDataChanged?: () => Promise<void> | void;
+  onNotice?: (msg: string, tone?: 'info' | 'error') => void;
 }
 
 const NAV_ITEMS: Array<{ id: LearnerTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
@@ -80,14 +86,19 @@ export function LearnerNavbar({
   syncStatusLabel,
   localOnlyOpen: controlledLocalOnlyOpen,
   onLocalOnlyOpenChange,
+  onLocalDataChanged,
+  onNotice,
 }: LearnerNavbarProps): React.ReactElement {
   const [aboutOpen, setAboutOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [internalLocalOnlyOpen, setInternalLocalOnlyOpen] = useState(false);
   const [sharedDevice, setSharedDevice] = useState(false);
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
   const [telemetryPrefs, setTelemetryPrefs] = useState(() => readTelemetryPrefs());
   const [pendingOptIn, setPendingOptIn] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const backupFileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => subscribeTelemetryPrefs(setTelemetryPrefs), []);
 
@@ -649,6 +660,99 @@ export function LearnerNavbar({
                 ) : (
                   <p className="font-medium text-[var(--text-primary)]">
                     Stored locally: {localAttemptCount} attempt(s), {localBookmarkCount} bookmark(s).
+                  </p>
+                )}
+              </div>
+
+              {/* Local-Only Sync (JSON Backup & Import) */}
+              <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)] p-3.5 space-y-3">
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
+                  Local-Only Sync
+                </h3>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={backupBusy}
+                      onClick={async () => {
+                        setBackupBusy(true);
+                        setImportError(null);
+                        try {
+                          const json = await exportLearnerBackupJson();
+                          const dateStr = new Date().toISOString().slice(0, 10);
+                          triggerTextDownload(
+                            json,
+                            `mls-oer-learner-backup-${dateStr}.json`,
+                            'application/json',
+                          );
+                          onNotice?.('Downloaded learner backup JSON.');
+                        } catch (err) {
+                          setImportError(
+                            err instanceof Error ? err.message : 'Failed to export backup JSON.',
+                          );
+                        } finally {
+                          setBackupBusy(false);
+                        }
+                      }}
+                      className="w-full justify-center bg-[var(--bg-surface)]"
+                    >
+                      <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                      Backup JSON
+                    </Button>
+                    <p className="text-[11px] leading-snug text-[var(--text-secondary)]">
+                      Download your local attempts, mastery, and bookmarks as a portable JSON file.
+                    </p>
+                  </div>
+                  <div className="space-y-1.5">
+                    <input
+                      ref={backupFileInputRef}
+                      type="file"
+                      accept=".json,application/json"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (!file) return;
+                        setBackupBusy(true);
+                        setImportError(null);
+                        try {
+                          const text = await file.text();
+                          const res = await importLearnerBackupJson(text);
+                          await onLocalDataChanged?.();
+                          onNotice?.(
+                            `Imported ${res.importedAttempts} attempt(s) and ${res.importedMastery} mastery record(s).`,
+                          );
+                        } catch (err) {
+                          setImportError(
+                            err instanceof Error ? err.message : 'Failed to import backup JSON.',
+                          );
+                        } finally {
+                          setBackupBusy(false);
+                        }
+                      }}
+                      className="hidden"
+                      aria-label="Import learner backup JSON file"
+                    />
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={backupBusy}
+                      onClick={() => backupFileInputRef.current?.click()}
+                      className="w-full justify-center bg-[var(--bg-surface)]"
+                    >
+                      <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                      Import JSON
+                    </Button>
+                    <p className="text-[11px] leading-snug text-[var(--text-secondary)]">
+                      Merge a saved learner backup JSON file into this browser without losing progress.
+                    </p>
+                  </div>
+                </div>
+                {importError && (
+                  <p role="alert" className="text-xs text-rose-600 dark:text-rose-400">
+                    {importError}
                   </p>
                 )}
               </div>

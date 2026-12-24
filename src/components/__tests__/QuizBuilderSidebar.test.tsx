@@ -186,7 +186,6 @@ function renderSidebar(overrides: Partial<React.ComponentProps<typeof QuizBuilde
     activeQuizId: 'quiz-1',
     backupStatus: defaultBackupStatus,
     onSelectActiveQuiz: vi.fn(),
-    onOpenQuizManager: vi.fn(),
     onCreateQuiz: vi.fn(),
     onPreviewPrebuilt: vi.fn(),
     onClonePrebuilt: vi.fn(),
@@ -292,7 +291,6 @@ describe('QuizBuilderSidebar', () => {
     await user.click(bbRow);
     expect(props.onSelectActiveQuiz).toHaveBeenCalledTimes(1);
     expect(props.onSelectActiveQuiz).toHaveBeenCalledWith('quiz-2');
-    expect(props.onOpenQuizManager).not.toHaveBeenCalled();
     expect(screen.queryByLabelText('Inline Quiz Manager')).not.toBeInTheDocument();
 
     // Parent updates activeQuizId -> icon morphs to chevrons and previous active morphs back to sliders
@@ -478,7 +476,6 @@ describe('QuizBuilderSidebar', () => {
         activeQuizId="quiz-1"
         backupStatus={defaultBackupStatus}
         onSelectActiveQuiz={vi.fn()}
-        onOpenQuizManager={vi.fn()}
         onCreateQuiz={vi.fn()}
         onPreviewPrebuilt={vi.fn()}
         onClonePrebuilt={vi.fn()}
@@ -1086,7 +1083,6 @@ describe('QuizBuilderSidebar', () => {
         activeQuizId="quiz-1"
         backupStatus={defaultBackupStatus}
         onSelectActiveQuiz={vi.fn()}
-        onOpenQuizManager={vi.fn()}
         onCreateQuiz={vi.fn()}
         onPreviewPrebuilt={vi.fn()}
         onClonePrebuilt={vi.fn()}
@@ -1759,8 +1755,7 @@ describe('QuizBuilderSidebar', () => {
             activeQuizId="quiz-1"
             backupStatus={null}
             onSelectActiveQuiz={vi.fn()}
-            onOpenQuizManager={vi.fn()}
-            onCreateQuiz={vi.fn()}
+                onCreateQuiz={vi.fn()}
             managedQuizId="quiz-1"
             onManageQuizChange={vi.fn()}
             managedQuestions={mockQuizQuestions}

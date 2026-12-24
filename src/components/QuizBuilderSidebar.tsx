@@ -27,6 +27,7 @@ import {
   Search,
   Shuffle,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import { MyQuizzesClipboardIcon } from '@/components/MyQuizzesClipboardIcon';
@@ -49,6 +50,7 @@ import { fetchPrebuiltCatalog } from '@/lib/manifest';
 import {
   DuplicateQuizNameError,
   hasDuplicateQuizName,
+  importWorkspaceBackupJson,
   type BackupStatus,
 } from '@/lib/quizStore';
 import {
@@ -178,7 +180,6 @@ export interface QuizBuilderSidebarProps {
   activeQuizId: string | null;
   backupStatus: BackupStatus | null;
   onSelectActiveQuiz: (quizId: string | null) => void | Promise<void>;
-  onOpenQuizManager: (quizId?: string) => void;
   onCreateQuiz: (name: string) => void | Promise<void>;
   onPreviewPrebuilt?: (item: PreBuiltQuizSummary) => void | Promise<void>;
   onClonePrebuilt?: (
@@ -253,6 +254,8 @@ export interface QuizBuilderSidebarProps {
   onOpenLocalOnlyModal?: () => void;
   /** Optional toast/notification callback for copy/export/share feedback. */
   onNotice?: (msg: string) => void;
+  /** Optional callback fired after importing quizzes or workspace JSON backups. */
+  onWorkspaceChanged?: () => void | Promise<void>;
   /** Optional callback fired whenever the sidebar switches between My Quizzes and Pre-Builts. */
   onModeChange?: (mode: QuizSidebarMode) => void;
 }
@@ -468,7 +471,6 @@ export function QuizBuilderSidebar({
   activeQuizId,
   backupStatus,
   onSelectActiveQuiz,
-  onOpenQuizManager,
   onCreateQuiz,
   onPreviewPrebuilt,
   onClonePrebuilt,
@@ -502,8 +504,10 @@ export function QuizBuilderSidebar({
   githubAuthBusy = false,
   onOpenLocalOnlyModal,
   onNotice,
+  onWorkspaceChanged,
   onModeChange,
 }: QuizBuilderSidebarProps): React.ReactElement {
+  const importQuizFileInputRef = useRef<HTMLInputElement | null>(null);
   const activeQuizQuestionId = activeQuizQuestionStore
     ? activeQuizQuestionStore.get()
     : activeQuizQuestionIdProp;
@@ -2056,6 +2060,32 @@ export function QuizBuilderSidebar({
     return groups;
   }, [filteredPrebuilts]);
 
+  const handleImportQuizJsonFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setCreatingBusy(true);
+    setCreateError(null);
+    try {
+      const text = await file.text();
+      const res = await importWorkspaceBackupJson(text, 'merge');
+      await onWorkspaceChanged?.();
+      handleCancelCreate();
+      if (activeMode !== 'myQuizzes') {
+        handleModeChange('myQuizzes');
+      }
+      onNotice?.(
+        res.importedBookmarks > 0
+          ? `Imported ${res.importedQuizzes} quiz(zes) and ${res.importedBookmarks} bookmark(s).`
+          : `Imported ${res.importedQuizzes} quiz(zes).`,
+      );
+    } catch (err) {
+      setCreateError(err instanceof Error ? err.message : 'Failed to import JSON file.');
+    } finally {
+      setCreatingBusy(false);
+    }
+  };
+
   const handleCancelCreate = () => {
     setNewQuizName('');
     setCreateError(null);
@@ -3085,31 +3115,52 @@ export function QuizBuilderSidebar({
                   {newQuizError}
                 </p>
               )}
-              <div className="flex justify-end gap-1.5">
+              <div className="flex items-center justify-between gap-1.5">
+                <input
+                  ref={importQuizFileInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  onChange={(e) => void handleImportQuizJsonFile(e)}
+                  className="hidden"
+                  aria-label="Import quiz or workspace backup JSON file"
+                />
                 <Button
                   type="button"
-                  variant="ghost"
+                  variant="outline"
                   size="sm"
                   disabled={creatingBusy}
-                  onClick={handleCancelCreate}
+                  onClick={() => importQuizFileInputRef.current?.click()}
                   className="h-7 text-xs"
                 >
-                  Cancel
+                  <Upload className="h-3 w-3" aria-hidden="true" />
+                  Import JSON
                 </Button>
-                <Button
-                  type="submit"
-                  variant="primary"
-                  size="sm"
-                  disabled={!newQuizName.trim() || isDuplicateNewQuizName || creatingBusy}
-                  className="h-7 text-xs"
-                >
-                  {creatingBusy ? (
-                    <Loader2 className="h-3 w-3 animate-spin" />
-                  ) : (
-                    <Plus className="h-3 w-3" />
-                  )}
-                  Create
-                </Button>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={creatingBusy}
+                    onClick={handleCancelCreate}
+                    className="h-7 text-xs"
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    size="sm"
+                    disabled={!newQuizName.trim() || isDuplicateNewQuizName || creatingBusy}
+                    className="h-7 text-xs"
+                  >
+                    {creatingBusy ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <Plus className="h-3 w-3" />
+                    )}
+                    Create
+                  </Button>
+                </div>
               </div>
             </form>
           </Card>
@@ -4506,7 +4557,6 @@ export function QuizBuilderSidebar({
                           backupStatus={backupStatus}
                           onOpenLocalOnlyModal={onOpenLocalOnlyModal}
                           onBack={() => handleManagePaneChange('questions')}
-                          onOpenQuizManager={onOpenQuizManager}
                           onNotice={onNotice}
                         />
                       )}

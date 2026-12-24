@@ -65,8 +65,8 @@ const PrebuiltAdaptiveQuestionsPanel = lazy(() =>
     default: m.PrebuiltAdaptiveQuestionsPanel,
   })),
 );
-const QuizManagerDrawer = lazy(() =>
-  import('@/components/QuizManagerDrawer').then((m) => ({ default: m.QuizManagerDrawer })),
+const SyncBackupModal = lazy(() =>
+  import('@/components/SyncBackupModal').then((m) => ({ default: m.SyncBackupModal })),
 );
 const SemanticSearchModal = lazy(() =>
   import('@/components/SemanticSearchModal').then((m) => ({ default: m.SemanticSearchModal })),
@@ -121,7 +121,11 @@ import {
   materializeQuizStructureForDelivery,
   samplePoolGroupQuestionIds,
 } from '@/lib/poolGroupSampler';
-import { fetchPrebuiltFromGist, restoreWorkspaceFromPrivateGist } from '@/lib/githubApi';
+import {
+  fetchPrebuiltFromGist,
+  restoreWorkspaceFromPrivateGist,
+  syncWorkspaceToPrivateGist,
+} from '@/lib/githubApi';
 import {
   completeGitHubOAuthCallback,
   getUserScopeKey,
@@ -289,7 +293,9 @@ export function App(): React.ReactElement {
   const [activeView, setActiveView] = useState<'explore' | 'practice' | 'adaptive' | 'courses'>(
     'explore',
   );
-  const [quizManagerOpen, setQuizManagerOpen] = useState<boolean>(false);
+  const [syncBackupOpen, setSyncBackupOpen] = useState<boolean>(false);
+  const autoSyncInFlightRef = useRef<boolean>(false);
+  const autoSyncFailedSigRef = useRef<string | null>(null);
   const [telemetrySettingsOpen, setTelemetrySettingsOpen] = useState<boolean>(false);
 
   // Phase 4: Multi-Quiz & Marks State (IndexedDB)
@@ -1977,15 +1983,41 @@ export function App(): React.ReactElement {
     [refreshQuizzesOnly, showNotice],
   );
 
-  const handleOpenQuizManagerForQuiz = useCallback(
-    (quizId?: string) => {
-      if (quizId) {
-        void handleSelectActiveQuiz(quizId);
+  // Debounced auto-sync to private GitHub Gist when signed in with gist scope
+  useEffect(() => {
+    if (!githubSession || !hasGistScope(githubSession) || !backupStatus) {
+      autoSyncFailedSigRef.current = null;
+      return;
+    }
+    const unsyncedCount = backupStatus.unsyncedQuizCount + backupStatus.unsyncedBookmarkCount;
+    if (unsyncedCount <= 0) {
+      autoSyncFailedSigRef.current = null;
+      return;
+    }
+    const sig = `${githubSession.username}:${backupStatus.unsyncedQuizCount}:${backupStatus.unsyncedBookmarkCount}:${backupStatus.lastGistSyncAt ?? ''}:${quizzes.map((q) => q.updatedAt).join(',')}`;
+    if (autoSyncInFlightRef.current || autoSyncFailedSigRef.current === sig) {
+      return;
+    }
+    const timer = window.setTimeout(async () => {
+      if (autoSyncInFlightRef.current) return;
+      autoSyncInFlightRef.current = true;
+      try {
+        await syncWorkspaceToPrivateGist(githubSession.accessToken);
+        autoSyncFailedSigRef.current = null;
+        const nextStatus = await getBackupStatus({
+          quizzes: quizzesRef.current,
+          savedQuestions: Array.from(savedMarksByIdRef.current.values()),
+        });
+        setBackupStatus(nextStatus);
+      } catch {
+        // Avoid endless 6s retry loop on the same unsynced state after a network/auth error
+        autoSyncFailedSigRef.current = sig;
+      } finally {
+        autoSyncInFlightRef.current = false;
       }
-      setQuizManagerOpen(true);
-    },
-    [handleSelectActiveQuiz],
-  );
+    }, 6000);
+    return () => window.clearTimeout(timer);
+  }, [githubSession, backupStatus, quizzes]);
 
   const launchPracticeWithPreparingScreen = useCallback(
     async (opts: {
@@ -2143,7 +2175,6 @@ export function App(): React.ReactElement {
         );
         await refreshWorkspace(created.id);
         setActiveView('explore');
-        setQuizManagerOpen(false);
         setQuizSidebarCollapsed(false);
         if (
           typeof window !== 'undefined' &&
@@ -2234,7 +2265,6 @@ export function App(): React.ReactElement {
             }
           } else if (isAdaptivePrebuilt(found)) {
             setActiveView('explore');
-            setQuizManagerOpen(false);
             setQuizSidebarCollapsed(false);
             handleManagePrebuiltChange(found);
           } else {
@@ -2959,7 +2989,8 @@ export function App(): React.ReactElement {
           onToggleTheme={toggleTheme}
           onSelectView={() => {}}
           onOpenSemanticModal={() => {}}
-          onOpenQuizManager={() => setQuizManagerOpen(true)}
+          onOpenSyncBackup={() => setSyncBackupOpen(true)}
+          onWorkspaceChanged={refreshWorkspace}
           onOpenCourses={() => setActiveView('courses')}
           onOpenFeedback={() => setFeedbackDrawerOpen(true)}
           onOpenSettings={() => setTelemetrySettingsOpen(true)}
@@ -3052,14 +3083,15 @@ export function App(): React.ReactElement {
         onToggleTheme={toggleTheme}
         onSelectView={(v) => setActiveView(v)}
         onOpenSemanticModal={() => openSemanticModal()}
-        onOpenQuizManager={() => setQuizManagerOpen(true)}
+        onOpenSyncBackup={() => setSyncBackupOpen(true)}
+        onWorkspaceChanged={refreshWorkspace}
         onOpenCourses={() => setActiveView('courses')}
         onOpenFeedback={() => setFeedbackDrawerOpen(true)}
         onOpenSettings={() => setTelemetrySettingsOpen(true)}
         settingsModalOpen={telemetrySettingsOpen}
         onGitHubLogin={(options) => {
           if (githubSession) {
-            setQuizManagerOpen(true);
+            setSyncBackupOpen(true);
             return;
           }
           if (getGitHubConfig().isOAuthConfigured) {
@@ -3832,7 +3864,6 @@ export function App(): React.ReactElement {
                           handleManageQuizChange(null);
                           handleManagePrebuiltChange(null);
                         }}
-                        onOpenQuizManager={handleOpenQuizManagerForQuiz}
                         onReorderQuestion={handleReorderQuizQuestion}
                         scrollToQuestionRequest={scrollToQuizQuestionRequest}
                         onActiveGroupChange={setActiveQuizGroupId}
@@ -3945,7 +3976,6 @@ export function App(): React.ReactElement {
                 activeQuizId={activeQuiz?.id ?? null}
                 backupStatus={backupStatus}
                 onSelectActiveQuiz={handleSelectActiveQuiz}
-                onOpenQuizManager={handleOpenQuizManagerForQuiz}
                 onCreateQuiz={handleCreateQuizInline}
                 onPreviewPrebuilt={handlePracticePrebuilt}
                 onClonePrebuilt={handleClonePrebuilt}
@@ -3979,6 +4009,7 @@ export function App(): React.ReactElement {
                 githubAuthBusy={githubAuthBusy}
                 onOpenLocalOnlyModal={() => setLocalOnlyModalOpen(true)}
                 onNotice={showNotice}
+                onWorkspaceChanged={refreshWorkspace}
                 onCollapse={() => setQuizSidebarCollapsed(true)}
                 onModeChange={handleQuizBuilderModeChange}
               />
@@ -4021,10 +4052,6 @@ export function App(): React.ReactElement {
                 activeQuizId={activeQuiz?.id ?? null}
                 backupStatus={backupStatus}
                 onSelectActiveQuiz={handleSelectActiveQuiz}
-                onOpenQuizManager={(quizId) => {
-                  setMobileQuizBuilderOpen(false);
-                  handleOpenQuizManagerForQuiz(quizId);
-                }}
                 onCreateQuiz={handleCreateQuizInline}
                 onPreviewPrebuilt={async (item) => {
                   setMobileQuizBuilderOpen(false);
@@ -4063,6 +4090,7 @@ export function App(): React.ReactElement {
                 githubAuthBusy={githubAuthBusy}
                 onOpenLocalOnlyModal={() => setLocalOnlyModalOpen(true)}
                 onNotice={showNotice}
+                onWorkspaceChanged={refreshWorkspace}
               />
             </div>
           </div>
@@ -4126,36 +4154,18 @@ export function App(): React.ReactElement {
               />
             </Suspense>
           )}
-          {quizManagerOpen && (
+          {syncBackupOpen && (
             <Suspense fallback={null}>
-              <QuizManagerDrawer
-                open={quizManagerOpen}
-                manifest={manifest}
-                quizzes={quizzes}
-                activeQuizId={activeQuiz?.id ?? null}
-                backupStatus={backupStatus}
+              <SyncBackupModal
+                open={syncBackupOpen}
+                onClose={() => setSyncBackupOpen(false)}
                 githubSession={githubSession}
                 onGitHubSessionChange={handleGitHubSessionChange}
-                onOpenFeedbackDrawer={() => setFeedbackDrawerOpen(true)}
-                onClose={() => setQuizManagerOpen(false)}
+                backupStatus={backupStatus}
                 onWorkspaceChanged={refreshWorkspace}
-                onSelectActiveQuiz={handleSelectActiveQuiz}
-                onLaunchPractice={(title, qs, subtitle, opts) => {
-                  setQuizManagerOpen(false);
-                  void launchPracticeWithPreparingScreen({
-                    title,
-                    returnView: 'explore',
-                    task: async (setProgress) => {
-                      setProgress(65);
-                      return { title, questions: qs, subtitle, ...opts };
-                    },
-                  });
-                }}
                 onNotice={showNotice}
-                linkedSemanticSearches={semanticSearchHistory}
-                onRestoreSemanticSearch={handleRestoreSemanticHistory}
-                lastLocalImportBatch={lastLocalImportBatch}
                 localGuestCount={localGuestSnapshot?.totalCount ?? 0}
+                lastLocalImportBatch={lastLocalImportBatch}
                 onOpenLocalImportModal={() => setLocalImportModalOpen(true)}
                 onUndoLocalImport={handleUndoLocalImport}
               />

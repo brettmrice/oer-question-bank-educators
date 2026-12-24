@@ -46,7 +46,6 @@ export interface QuizSidebarExportPanelProps {
   githubAuthBusy?: boolean;
   backupStatus?: BackupStatus | null;
   onBack?: () => void;
-  onOpenQuizManager?: (quizId: string) => void;
   onOpenLocalOnlyModal?: () => void;
   onNotice?: (msg: string) => void;
 }

@@ -218,6 +218,8 @@ describe('LearnerNavbar', () => {
     const dialog = screen.getByRole('dialog', { name: /Local Only Mode/i });
     expect(dialog).toBeInTheDocument();
     expect(within(dialog).getByText(/4 attempt\(s\), 2 bookmark\(s\)/i)).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /^Backup JSON$/i })).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /^Import JSON$/i })).toBeInTheDocument();
 
     const sharedCheckbox = within(dialog).getByRole('checkbox', {
       name: /This is a shared \/ public computer/i,

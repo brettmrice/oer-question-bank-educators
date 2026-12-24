@@ -434,3 +434,151 @@ export async function importLocalLearnerAttemptsToAccount(
   ]);
   return { imported: stamped.length };
 }
+
+export interface LearnerBackupPayload {
+  schemaVersion: 1;
+  kind: 'mls-oer-learner-backup';
+  exportedAt: string;
+  learnerAttempts: LearnerAttemptRecord[];
+  questionMastery: QuestionMasteryRecord[];
+  adaptiveAttempts: AdaptiveAttemptRecord[];
+}
+
+const MAX_LEARNER_BACKUP_JSON_CHARS = 15 * 1024 * 1024;
+const MAX_LEARNER_BACKUP_ITEMS = 20_000;
+
+export async function exportLearnerBackupJson(): Promise<string> {
+  const targetDb = getActiveDb();
+  const [learnerAttempts, questionMastery, adaptiveAttempts] = await Promise.all([
+    targetDb.learnerAttempts.toArray(),
+    targetDb.questionMastery.toArray(),
+    targetDb.adaptiveAttempts.toArray(),
+  ]);
+  const payload: LearnerBackupPayload = {
+    schemaVersion: 1,
+    kind: 'mls-oer-learner-backup',
+    exportedAt: new Date().toISOString(),
+    learnerAttempts,
+    questionMastery,
+    adaptiveAttempts,
+  };
+  return JSON.stringify(payload, null, 2);
+}
+
+export async function importLearnerBackupJson(jsonText: string): Promise<{
+  importedAttempts: number;
+  importedMastery: number;
+  importedAdaptiveAttempts: number;
+}> {
+  if (jsonText.length > MAX_LEARNER_BACKUP_JSON_CHARS) {
+    throw new Error('Invalid learner backup JSON: payload exceeds 15 MB limit.');
+  }
+  const parsed = JSON.parse(jsonText) as Partial<LearnerBackupPayload>;
+  if (
+    !parsed ||
+    (!Array.isArray(parsed.learnerAttempts) &&
+      !Array.isArray(parsed.questionMastery) &&
+      !Array.isArray(parsed.adaptiveAttempts))
+  ) {
+    throw new Error(
+      'Invalid learner backup JSON: missing learnerAttempts, questionMastery, or adaptiveAttempts array.',
+    );
+  }
+
+  const incomingAttempts = (Array.isArray(parsed.learnerAttempts) ? parsed.learnerAttempts : []).slice(
+    0,
+    MAX_LEARNER_BACKUP_ITEMS,
+  );
+  const incomingMastery = (Array.isArray(parsed.questionMastery) ? parsed.questionMastery : []).slice(
+    0,
+    MAX_LEARNER_BACKUP_ITEMS,
+  );
+  const incomingAdaptive = (Array.isArray(parsed.adaptiveAttempts) ? parsed.adaptiveAttempts : []).slice(
+    0,
+    MAX_LEARNER_BACKUP_ITEMS,
+  );
+
+  const targetDb = getActiveDb();
+  let importedAttempts = 0;
+  let importedMastery = 0;
+  let importedAdaptiveAttempts = 0;
+
+  await targetDb.transaction(
+    'rw',
+    [targetDb.learnerAttempts, targetDb.questionMastery, targetDb.adaptiveAttempts],
+    async () => {
+      const attemptsToPut: LearnerAttemptRecord[] = [];
+      for (const att of incomingAttempts) {
+        if (!att || typeof att.id !== 'string' || !att.id.trim() || !Array.isArray(att.items)) {
+          continue;
+        }
+        const existing = await targetDb.learnerAttempts.get(att.id);
+        if (!existing) {
+          attemptsToPut.push(att);
+          continue;
+        }
+        const incomingCompleted = att.status === 'completed' && existing.status === 'in_progress';
+        const incomingNewer = String(att.updatedAt ?? '') > String(existing.updatedAt ?? '');
+        if (incomingCompleted || incomingNewer) {
+          attemptsToPut.push(att);
+        }
+      }
+      if (attemptsToPut.length > 0) {
+        await targetDb.learnerAttempts.bulkPut(attemptsToPut);
+      }
+      importedAttempts = attemptsToPut.length;
+
+      const masteryToPut: QuestionMasteryRecord[] = [];
+      for (const rec of incomingMastery) {
+        if (!rec || typeof rec.questionId !== 'string' || !rec.questionId.trim()) {
+          continue;
+        }
+        const existing = await targetDb.questionMastery.get(rec.questionId);
+        if (!existing) {
+          masteryToPut.push(rec);
+          continue;
+        }
+        const incomingNewer = String(rec.lastSeenAt ?? '') >= String(existing.lastSeenAt ?? '');
+        masteryToPut.push({
+          questionId: existing.questionId,
+          disciplineCode: existing.disciplineCode || rec.disciplineCode,
+          topicCode: existing.topicCode || rec.topicCode,
+          guidelineCode: existing.guidelineCode ?? rec.guidelineCode,
+          timesSeen: Math.max(existing.timesSeen ?? 0, rec.timesSeen ?? 0),
+          timesCorrect: Math.max(existing.timesCorrect ?? 0, rec.timesCorrect ?? 0),
+          consecutiveCorrect: incomingNewer
+            ? (rec.consecutiveCorrect ?? 0)
+            : (existing.consecutiveCorrect ?? 0),
+          lastSeenAt: incomingNewer ? rec.lastSeenAt : existing.lastSeenAt,
+          lastMissedAt:
+            String(rec.lastMissedAt ?? '') >= String(existing.lastMissedAt ?? '')
+              ? (rec.lastMissedAt ?? existing.lastMissedAt)
+              : existing.lastMissedAt,
+          nextReviewAt: incomingNewer ? rec.nextReviewAt : existing.nextReviewAt,
+          bookmarked: Boolean(existing.bookmarked || rec.bookmarked),
+        });
+      }
+      if (masteryToPut.length > 0) {
+        await targetDb.questionMastery.bulkPut(masteryToPut);
+      }
+      importedMastery = masteryToPut.length;
+
+      const adaptiveToPut: AdaptiveAttemptRecord[] = [];
+      for (const adp of incomingAdaptive) {
+        if (!adp || typeof adp.id !== 'string' || !adp.id.trim() || !adp.catalogId) {
+          continue;
+        }
+        const existing = await targetDb.adaptiveAttempts.get(adp.id);
+        if (!existing || String(adp.updatedAt ?? '') > String(existing.updatedAt ?? '')) {
+          adaptiveToPut.push(adp);
+        }
+      }
+      if (adaptiveToPut.length > 0) {
+        await targetDb.adaptiveAttempts.bulkPut(adaptiveToPut);
+      }
+      importedAdaptiveAttempts = adaptiveToPut.length;
+    },
+  );
+
+  return { importedAttempts, importedMastery, importedAdaptiveAttempts };
+}

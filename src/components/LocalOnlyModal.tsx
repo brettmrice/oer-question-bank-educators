@@ -1,38 +1,57 @@
-import React, { useEffect, useState } from 'react';
-import { Cloud, Download, HardDrive, LogIn, MessageCircle, Share2, Trash2, X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Cloud,
+  Download,
+  HardDrive,
+  LogIn,
+  MessageCircle,
+  Share2,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
 import { GitHubIcon } from '@/components/ui/GitHubIcon';
 import { Badge, Button } from '@/components/ui/primitives';
-import type { BackupStatus } from '@/lib/quizStore';
+import { triggerTextDownload } from '@/lib/exporters/download';
+import {
+  exportWorkspaceBackupJson,
+  importWorkspaceBackupJson,
+  type BackupStatus,
+} from '@/lib/quizStore';
 import { cn } from '@/lib/utils';
 
 export interface LocalOnlyModalProps {
   open: boolean;
   onClose: () => void;
   backupStatus: BackupStatus | null;
-  canOpenBackupManager: boolean;
   githubAuthBusy?: boolean;
-  onOpenBackupManager?: () => void;
   onGitHubLogin: (options?: { sharedDevice?: boolean }) => void;
   onClearLocalData?: () => Promise<void> | void;
+  onWorkspaceChanged?: () => Promise<void> | void;
+  onNotice?: (msg: string) => void;
 }
 
 export function LocalOnlyModal({
   open,
   onClose,
   backupStatus,
-  canOpenBackupManager,
   githubAuthBusy = false,
-  onOpenBackupManager,
   onGitHubLogin,
   onClearLocalData,
+  onWorkspaceChanged,
+  onNotice,
 }: LocalOnlyModalProps): React.ReactElement | null {
   const [sharedDevice, setSharedDevice] = useState(false);
   const [confirmClearLocal, setConfirmClearLocal] = useState(false);
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setSharedDevice(false);
     setConfirmClearLocal(false);
+    setImportError(null);
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         onClose();
@@ -49,6 +68,42 @@ export function LocalOnlyModal({
   const unsyncedCount = unsyncedQuizCount + unsyncedBookmarkCount;
   const totalQuizzes = backupStatus?.totalQuizzes ?? 0;
   const totalBookmarks = backupStatus?.totalBookmarks ?? 0;
+
+  const handleBackupJson = async () => {
+    setBackupBusy(true);
+    setImportError(null);
+    try {
+      const json = await exportWorkspaceBackupJson();
+      const dateStr = new Date().toISOString().slice(0, 10);
+      triggerTextDownload(json, `mls-oer-workspace-backup-${dateStr}.json`, 'application/json');
+      await onWorkspaceChanged?.();
+      onNotice?.('Downloaded full workspace JSON backup.');
+    } catch (err) {
+      setImportError(err instanceof Error ? err.message : 'Failed to export JSON backup.');
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setBackupBusy(true);
+    setImportError(null);
+    try {
+      const text = await file.text();
+      const res = await importWorkspaceBackupJson(text, 'merge');
+      await onWorkspaceChanged?.();
+      onNotice?.(
+        `Imported ${res.importedQuizzes} quiz(zes) and ${res.importedBookmarks} bookmark(s).`,
+      );
+    } catch (err) {
+      setImportError(err instanceof Error ? err.message : 'Failed to import JSON backup.');
+    } finally {
+      setBackupBusy(false);
+    }
+  };
 
   return (
     <div
@@ -139,6 +194,60 @@ export function LocalOnlyModal({
             </div>
           )}
 
+          {/* Local-Only Sync (JSON Backup & Import) */}
+          <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)] p-3.5 space-y-3">
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
+              Local-Only Sync
+            </h3>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={backupBusy}
+                  onClick={() => void handleBackupJson()}
+                  className="w-full justify-center bg-[var(--bg-surface)]"
+                >
+                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                  Backup JSON
+                </Button>
+                <p className="text-[11px] leading-snug text-[var(--text-secondary)]">
+                  Download all quizzes, bookmarks, remixes, and history as a portable JSON snapshot.
+                </p>
+              </div>
+              <div className="space-y-1.5">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  onChange={(e) => void handleImportFile(e)}
+                  className="hidden"
+                  aria-label="Import workspace backup JSON file"
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={backupBusy}
+                  onClick={() => fileInputRef.current?.click()}
+                  className="w-full justify-center bg-[var(--bg-surface)]"
+                >
+                  <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                  Import JSON
+                </Button>
+                <p className="text-[11px] leading-snug text-[var(--text-secondary)]">
+                  Restore or merge a saved workspace backup JSON file into this browser.
+                </p>
+              </div>
+            </div>
+            {importError && (
+              <p role="alert" className="text-xs text-rose-600 dark:text-rose-400">
+                {importError}
+              </p>
+            )}
+          </div>
+
           <div className="space-y-2.5">
             <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
               Signing in with GitHub unlocks:
@@ -191,7 +300,8 @@ export function LocalOnlyModal({
               <span>
                 <strong>This is a shared / public computer</strong>
                 <span className="block text-[11px] text-[var(--text-secondary)]">
-                  Keep your GitHub session in this tab only and clear your cached account data on sign-out.
+                  Keep your GitHub session in this tab only and clear your cached account data on
+                  sign-out.
                 </span>
               </span>
             </label>
@@ -200,12 +310,6 @@ export function LocalOnlyModal({
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-color)] px-6 py-3.5">
           <div className="flex flex-wrap items-center gap-2">
-            {canOpenBackupManager && onOpenBackupManager && (
-              <Button variant="outline" size="sm" onClick={onOpenBackupManager}>
-                <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                Backup / Export JSON
-              </Button>
-            )}
             {onClearLocalData && (totalQuizzes > 0 || totalBookmarks > 0) && (
               !confirmClearLocal ? (
                 <Button

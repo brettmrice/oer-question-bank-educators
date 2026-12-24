@@ -31,7 +31,7 @@ const SAMPLE_SESSION: GitHubSession = {
 describe('Navbar GitHub profile UI', () => {
   it('shows connected indicator and opens profile popover with account info and actions', async () => {
     const user = userEvent.setup();
-    const onOpenQuizManager = vi.fn();
+    const onOpenSyncBackup = vi.fn();
     const onOpenFeedback = vi.fn();
     const onGitHubLogout = vi.fn();
 
@@ -52,7 +52,7 @@ describe('Navbar GitHub profile UI', () => {
         githubSession={SAMPLE_SESSION}
         onSelectView={vi.fn()}
         onOpenSemanticModal={vi.fn()}
-        onOpenQuizManager={onOpenQuizManager}
+        onOpenSyncBackup={onOpenSyncBackup}
         onOpenFeedback={onOpenFeedback}
         onGitHubLogin={vi.fn()}
         onGitHubLogout={onGitHubLogout}
@@ -96,7 +96,7 @@ describe('Navbar GitHub profile UI', () => {
         githubAuthBusy={true}
         onSelectView={vi.fn()}
         onOpenSemanticModal={vi.fn()}
-        onOpenQuizManager={vi.fn()}
+        onOpenSyncBackup={vi.fn()}
         onOpenFeedback={vi.fn()}
         onGitHubLogin={vi.fn()}
       />,
@@ -139,7 +139,7 @@ describe('Navbar GitHub profile UI', () => {
         githubSession={SAMPLE_SESSION}
         onSelectView={vi.fn()}
         onOpenSemanticModal={vi.fn()}
-        onOpenQuizManager={vi.fn()}
+        onOpenSyncBackup={vi.fn()}
         onOpenFeedback={vi.fn()}
         onGitHubLogin={vi.fn()}
         onGitHubLogout={vi.fn()}
@@ -160,7 +160,7 @@ describe('Navbar GitHub profile UI', () => {
     expect(dot.nextElementSibling?.tagName.toLowerCase()).toBe('svg');
 
     await user.click(profileTrigger);
-    const syncItem = screen.getByRole('menuitem', { name: /My Quizzes & Gist Sync/i });
+    const syncItem = screen.getByRole('menuitem', { name: /Sync & Backup/i });
     const menuBadge = within(syncItem).getByLabelText('3 unsaved changes');
     expect(menuBadge).toHaveTextContent('3');
     expect(menuBadge.querySelector('.bg-amber-500')).not.toBeNull();
@@ -178,7 +178,7 @@ describe('Navbar GitHub profile UI', () => {
         githubSession={null}
         onSelectView={vi.fn()}
         onOpenSemanticModal={vi.fn()}
-        onOpenQuizManager={vi.fn()}
+        onOpenSyncBackup={vi.fn()}
         onOpenFeedback={vi.fn()}
         onGitHubLogin={vi.fn()}
       />,
@@ -211,7 +211,7 @@ describe('Navbar GitHub profile UI', () => {
         githubSession={SAMPLE_SESSION}
         onSelectView={vi.fn()}
         onOpenSemanticModal={vi.fn()}
-        onOpenQuizManager={vi.fn()}
+        onOpenSyncBackup={vi.fn()}
         onOpenFeedback={vi.fn()}
         onGitHubLogin={vi.fn()}
       />,
@@ -222,7 +222,7 @@ describe('Navbar GitHub profile UI', () => {
     expect(within(profileTrigger).queryByLabelText(/unsaved changes/i)).toBeNull();
 
     await user.click(profileTrigger);
-    const syncItem = screen.getByRole('menuitem', { name: /My Quizzes & Gist Sync/i });
+    const syncItem = screen.getByRole('menuitem', { name: /Sync & Backup/i });
     expect(within(syncItem).queryByLabelText(/unsaved changes/i)).toBeNull();
 
     rerender(
@@ -236,7 +236,7 @@ describe('Navbar GitHub profile UI', () => {
         githubSession={null}
         onSelectView={vi.fn()}
         onOpenSemanticModal={vi.fn()}
-        onOpenQuizManager={vi.fn()}
+        onOpenSyncBackup={vi.fn()}
         onOpenFeedback={vi.fn()}
         onGitHubLogin={vi.fn()}
       />,
@@ -267,7 +267,7 @@ describe('Navbar GitHub profile UI', () => {
         githubAuthBusy={true}
         onSelectView={vi.fn()}
         onOpenSemanticModal={vi.fn()}
-        onOpenQuizManager={vi.fn()}
+        onOpenSyncBackup={vi.fn()}
         onOpenFeedback={vi.fn()}
         onGitHubLogin={vi.fn()}
       />,
@@ -294,7 +294,7 @@ describe('Navbar GitHub profile UI', () => {
         githubSession={null}
         onSelectView={vi.fn()}
         onOpenSemanticModal={vi.fn()}
-        onOpenQuizManager={vi.fn()}
+        onOpenSyncBackup={vi.fn()}
         onOpenFeedback={vi.fn()}
         onGitHubLogin={onGitHubLogin}
       />,
@@ -317,9 +317,9 @@ describe('Navbar GitHub profile UI', () => {
     expect(screen.queryByRole('dialog', { name: /Local Only Mode/i })).toBeNull();
   });
 
-  it('displays workspace backup status in Local Only modal and opens Quiz Manager for JSON backup', async () => {
+  it('displays workspace backup status and inline Backup/Import JSON controls in Local Only modal', async () => {
     const user = userEvent.setup();
-    const onOpenQuizManager = vi.fn();
+    const onOpenSyncBackup = vi.fn();
 
     const { rerender } = render(
       <Navbar
@@ -332,7 +332,7 @@ describe('Navbar GitHub profile UI', () => {
         githubSession={null}
         onSelectView={vi.fn()}
         onOpenSemanticModal={vi.fn()}
-        onOpenQuizManager={onOpenQuizManager}
+        onOpenSyncBackup={onOpenSyncBackup}
         onOpenFeedback={vi.fn()}
         onGitHubLogin={vi.fn()}
       />,
@@ -341,9 +341,11 @@ describe('Navbar GitHub profile UI', () => {
     await user.click(screen.getByRole('button', { name: /Local Only — GitHub Login/i }));
     let dialog = screen.getByRole('dialog', { name: /Local Only Mode/i });
     expect(within(dialog).getByText(/3 unsaved change\(s\) since last backup/i)).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /^Backup JSON$/i })).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /^Import JSON$/i })).toBeInTheDocument();
+    expect(onOpenSyncBackup).not.toHaveBeenCalled();
 
-    await user.click(within(dialog).getByRole('button', { name: /Backup \/ Export JSON/i }));
-    expect(onOpenQuizManager).toHaveBeenCalledTimes(1);
+    await user.click(within(dialog).getByRole('button', { name: /Continue Local Only/i }));
     expect(screen.queryByRole('dialog', { name: /Local Only Mode/i })).toBeNull();
 
     rerender(
@@ -357,7 +359,7 @@ describe('Navbar GitHub profile UI', () => {
         githubSession={null}
         onSelectView={vi.fn()}
         onOpenSemanticModal={vi.fn()}
-        onOpenQuizManager={onOpenQuizManager}
+        onOpenSyncBackup={onOpenSyncBackup}
         onOpenFeedback={vi.fn()}
         onGitHubLogin={vi.fn()}
       />,
@@ -366,7 +368,8 @@ describe('Navbar GitHub profile UI', () => {
     await user.click(screen.getByRole('button', { name: /Local Only — GitHub Login/i }));
     dialog = screen.getByRole('dialog', { name: /Local Only Mode/i });
     expect(within(dialog).getByText(/Workspace backed up/i)).toBeInTheDocument();
-    expect(within(dialog).queryByRole('button', { name: /Backup \/ Export JSON/i })).toBeNull();
+    expect(within(dialog).getByRole('button', { name: /^Backup JSON$/i })).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /^Import JSON$/i })).toBeInTheDocument();
   });
 
   it('dismisses Local Only modal via Continue Local Only, close button, Escape, and when signed in', async () => {
@@ -384,7 +387,7 @@ describe('Navbar GitHub profile UI', () => {
         githubSession={null}
         onSelectView={vi.fn()}
         onOpenSemanticModal={vi.fn()}
-        onOpenQuizManager={vi.fn()}
+        onOpenSyncBackup={vi.fn()}
         onOpenFeedback={vi.fn()}
         onGitHubLogin={onGitHubLogin}
       />,
@@ -419,7 +422,7 @@ describe('Navbar GitHub profile UI', () => {
         githubSession={SAMPLE_SESSION}
         onSelectView={vi.fn()}
         onOpenSemanticModal={vi.fn()}
-        onOpenQuizManager={vi.fn()}
+        onOpenSyncBackup={vi.fn()}
         onOpenFeedback={vi.fn()}
         onGitHubLogin={onGitHubLogin}
       />,
@@ -541,7 +544,7 @@ describe('Navbar brand header', () => {
         githubSession={null}
         onSelectView={vi.fn()}
         onOpenSemanticModal={vi.fn()}
-        onOpenQuizManager={vi.fn()}
+        onOpenSyncBackup={vi.fn()}
         onOpenFeedback={vi.fn()}
       />,
     );
@@ -675,7 +678,7 @@ describe('Cross-subdomain SSO & scope upgrade helpers', () => {
         githubSession={learnerSession}
         onSelectView={vi.fn()}
         onOpenSemanticModal={vi.fn()}
-        onOpenQuizManager={vi.fn()}
+        onOpenSyncBackup={vi.fn()}
         onOpenFeedback={vi.fn()}
         onGitHubLogin={vi.fn()}
         onGitHubLogout={vi.fn()}
@@ -698,7 +701,7 @@ describe('Cross-subdomain SSO & scope upgrade helpers', () => {
         githubSession={SAMPLE_SESSION}
         onSelectView={vi.fn()}
         onOpenSemanticModal={vi.fn()}
-        onOpenQuizManager={vi.fn()}
+        onOpenSyncBackup={vi.fn()}
         onOpenFeedback={vi.fn()}
         onGitHubLogin={vi.fn()}
         onGitHubLogout={vi.fn()}

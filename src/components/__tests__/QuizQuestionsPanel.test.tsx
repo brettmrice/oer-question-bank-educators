@@ -648,9 +648,7 @@ describe('QuizQuestionsPanel', () => {
     expect(screen.queryByText('Low ferritin')).not.toBeInTheDocument();
   });
 
-  it('does not render Quiz Manager button in the bottom status bar even when onOpenQuizManager is provided', () => {
-    const onOpenQuizManager = vi.fn();
-
+  it('does not render Quiz Manager button in the bottom status bar', () => {
     const { rerender } = render(
       <QuizQuestionsPanel
         quiz={QUIZ}
@@ -681,7 +679,6 @@ describe('QuizQuestionsPanel', () => {
         activeTopicFilter={{ key: 'disc:BB', label: 'Blood Banking' }}
         onClearTopicFilter={vi.fn()}
         onReturnToBank={vi.fn()}
-        onOpenQuizManager={onOpenQuizManager}
         onReorderQuestion={vi.fn()}
         scrollToQuestionRequest={null}
         questionCardProps={{

@@ -4,6 +4,8 @@ import { db, type AdaptiveAttemptRecord } from '@/lib/db';
 import {
   computeNextReviewIso,
   deleteLearnerAttempt,
+  exportLearnerBackupJson,
+  importLearnerBackupJson,
   recordAdaptiveAttemptAsLearnerAttempt,
 } from '@/lib/learnerAttemptStore';
 
@@ -140,5 +142,86 @@ describe('flushSyncQueue resilience', () => {
       import.meta.env.VITE_LEARNER_API_URL = origUrl;
       await db.learnerSyncQueue.clear();
     }
+  });
+});
+
+describe('learner backup export and merge import', () => {
+  beforeEach(async () => {
+    await db.learnerAttempts.clear();
+    await db.questionMastery.clear();
+    await db.adaptiveAttempts.clear();
+  });
+
+  it('round-trips learner attempts, mastery/bookmarks, and adaptive attempts non-destructively', async () => {
+    await db.learnerAttempts.put({
+      id: 'att_1',
+      kind: 'fixed',
+      sourceType: 'custom',
+      title: 'Quiz 1',
+      mode: 'tutor',
+      status: 'in_progress',
+      totalQuestions: 2,
+      correctCount: 0,
+      scorePct: null,
+      timeLimitSeconds: null,
+      remainingSeconds: null,
+      elapsedSeconds: 10,
+      currentIndex: 0,
+      items: [],
+      startedAt: '2026-12-20T10:00:00.000Z',
+      completedAt: null,
+      updatedAt: '2026-12-20T10:05:00.000Z',
+    });
+    await db.questionMastery.put({
+      questionId: 'q_1',
+      disciplineCode: 'HE',
+      topicCode: 'HE_01',
+      timesSeen: 2,
+      timesCorrect: 1,
+      consecutiveCorrect: 0,
+      lastSeenAt: '2026-12-20T10:00:00.000Z',
+      lastMissedAt: '2026-12-20T10:00:00.000Z',
+      nextReviewAt: '2026-12-21T10:00:00.000Z',
+      bookmarked: true,
+    });
+
+    const exported = await exportLearnerBackupJson();
+    const parsed = JSON.parse(exported) as {
+      kind: string;
+      learnerAttempts: Array<{ id: string; status: string; updatedAt: string }>;
+      questionMastery: Array<{
+        questionId: string;
+        timesSeen: number;
+        timesCorrect: number;
+        lastSeenAt: string;
+        consecutiveCorrect: number;
+        bookmarked: boolean;
+      }>;
+    };
+    expect(parsed.kind).toBe('mls-oer-learner-backup');
+    expect(parsed.learnerAttempts).toHaveLength(1);
+    expect(parsed.questionMastery).toHaveLength(1);
+
+    // Mutate incoming backup to represent a newer completed attempt and stronger mastery
+    parsed.learnerAttempts[0].status = 'completed';
+    parsed.learnerAttempts[0].updatedAt = '2026-12-20T11:00:00.000Z';
+    parsed.questionMastery[0].timesSeen = 5;
+    parsed.questionMastery[0].timesCorrect = 4;
+    parsed.questionMastery[0].consecutiveCorrect = 2;
+    parsed.questionMastery[0].lastSeenAt = '2026-12-20T11:00:00.000Z';
+    parsed.questionMastery[0].bookmarked = false; // must NOT overwrite existing true bookmark
+
+    const res = await importLearnerBackupJson(JSON.stringify(parsed));
+    expect(res.importedAttempts).toBe(1);
+    expect(res.importedMastery).toBe(1);
+
+    const mergedAttempt = await db.learnerAttempts.get('att_1');
+    expect(mergedAttempt?.status).toBe('completed');
+
+    const mergedMastery = await db.questionMastery.get('q_1');
+    expect(mergedMastery?.timesSeen).toBe(5);
+    expect(mergedMastery?.timesCorrect).toBe(4);
+    expect(mergedMastery?.consecutiveCorrect).toBe(2);
+    expect(mergedMastery?.bookmarked).toBe(true);
   });
 });

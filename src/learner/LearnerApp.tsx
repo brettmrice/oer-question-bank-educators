@@ -1125,6 +1125,8 @@ export function LearnerApp(): React.ReactElement {
         pendingAssignmentCount={pendingAssignmentCount}
         localAttemptCount={attempts.length}
         localBookmarkCount={bookmarkedIds.size}
+        onLocalDataChanged={refreshLocalState}
+        onNotice={showNotice}
         theme={theme}
         onToggleTheme={toggleTheme}
         githubSession={githubSession}

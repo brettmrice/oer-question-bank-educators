@@ -3,6 +3,7 @@ import {
   BookOpen,
   ChevronDown,
   ClipboardList,
+  Cloud,
   ExternalLink,
   FlaskConical,
   GraduationCap,
@@ -42,7 +43,7 @@ export interface NavbarProps {
   onToggleTheme?: () => void;
   onSelectView: (view: 'explore') => void;
   onOpenSemanticModal: () => void;
-  onOpenQuizManager: () => void;
+  onOpenSyncBackup: () => void;
   onOpenCourses?: () => void;
   onOpenFeedback: () => void;
   onOpenSettings?: () => void;
@@ -50,6 +51,7 @@ export interface NavbarProps {
   onGitHubLogin?: (options?: { sharedDevice?: boolean }) => void;
   onGitHubLogout?: (options?: { clearUserCache?: boolean }) => void;
   onClearLocalData?: () => Promise<void> | void;
+  onWorkspaceChanged?: () => Promise<void> | void;
   onOpenMobileQuizBuilder?: () => void;
   onNotice?: (message: string) => void;
   localOnlyOpen?: boolean;
@@ -64,7 +66,7 @@ export function Navbar({
   githubUsername = null,
   theme = 'light',
   onToggleTheme,
-  onOpenQuizManager,
+  onOpenSyncBackup,
   onOpenCourses,
   onOpenFeedback,
   onOpenSettings,
@@ -72,7 +74,9 @@ export function Navbar({
   onGitHubLogin,
   onGitHubLogout,
   onClearLocalData,
+  onWorkspaceChanged,
   onOpenMobileQuizBuilder,
+  onNotice,
   localOnlyOpen: controlledLocalOnlyOpen,
   onLocalOnlyOpenChange,
 }: NavbarProps): React.ReactElement {
@@ -350,13 +354,13 @@ export function Navbar({
                             role="menuitem"
                             onClick={() => {
                               setProfileOpen(false);
-                              onOpenQuizManager();
+                              onOpenSyncBackup();
                             }}
                             className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--cream-surface-soft)] transition-colors cursor-pointer"
                           >
                             <span className="flex items-center gap-2">
-                              <ClipboardList className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                              My Quizzes &amp; Gist Sync
+                              <Cloud className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                              Sync &amp; Backup
                             </span>
                             {unsyncedCount > 0 && (
                               <span
@@ -626,17 +630,14 @@ export function Navbar({
         open={localOnlyOpen && !effectiveUsername}
         onClose={() => setLocalOnlyOpen(false)}
         backupStatus={backupStatus}
-        canOpenBackupManager={Boolean(manifest)}
         githubAuthBusy={githubAuthBusy}
-        onOpenBackupManager={() => {
-          setLocalOnlyOpen(false);
-          onOpenQuizManager();
-        }}
         onGitHubLogin={(options) => {
           setLocalOnlyOpen(false);
           onGitHubLogin(options);
         }}
         onClearLocalData={onClearLocalData}
+        onWorkspaceChanged={onWorkspaceChanged}
+        onNotice={onNotice}
       />
     )}
     </>
