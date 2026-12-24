@@ -228,6 +228,7 @@ import { cn } from '@/lib/utils';
 import { buildQuestionRanges, type QuestionRange } from '@/lib/variantGrouping';
 import {
   DEFAULT_FILTERS,
+  type AdaptiveMode,
   type AdaptivePresetId,
   type FilterState,
   type ManifestData,
@@ -368,8 +369,11 @@ export function App(): React.ReactElement {
   const [adaptiveSession, setAdaptiveSession] = useState<{
     catalogItem: PreBuiltQuizSummary;
     presetId?: AdaptivePresetId;
+    initialMode?: AdaptiveMode;
+    initialQuestionCount?: number;
+    autoStart?: boolean;
     isEducatorPreview?: boolean;
-    returnView: 'explore';
+    returnView: 'explore' | 'courses';
   } | null>(null);
   const [inspectedQuizQuestion, setInspectedQuizQuestion] = useState<{
     quizId: string;
@@ -3382,6 +3386,18 @@ export function App(): React.ReactElement {
         >
           <CoursesLearnersView
             githubToken={githubSession?.accessToken ?? null}
+            manifest={manifest}
+            onStartAdaptivePreview={(quiz, options) => {
+              setAdaptiveSession({
+                catalogItem: quiz,
+                initialMode: options.mode,
+                initialQuestionCount: options.questionCount,
+                autoStart: options.autoStart,
+                isEducatorPreview: true,
+                returnView: 'courses',
+              });
+              setActiveView('adaptive');
+            }}
             onExit={() => setActiveView('explore')}
             onNotice={showNotice}
           />
@@ -3399,6 +3415,9 @@ export function App(): React.ReactElement {
             manifest={manifest}
             catalogItem={adaptiveSession.catalogItem}
             initialPresetId={adaptiveSession.presetId}
+            initialMode={adaptiveSession.initialMode}
+            initialQuestionCount={adaptiveSession.initialQuestionCount}
+            autoStart={adaptiveSession.autoStart}
             isEducatorPreview={adaptiveSession.isEducatorPreview ?? true}
             isAuthenticated={Boolean(githubSession)}
             githubAuthBusy={githubAuthBusy}

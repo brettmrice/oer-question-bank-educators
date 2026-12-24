@@ -104,13 +104,13 @@ describe('LearnerNavbar', () => {
     expect(onSelectTab).toHaveBeenCalledWith('courses');
   });
 
-  it('hides Courses tab when signed out or signed in without a whitelisted verified email', () => {
+  it('shows Courses tab for guests and non-institutional accounts so all learners can browse Pre-Built Courses', () => {
     const { rerender } = render(
       <LearnerNavbar
         manifest={SAMPLE_MANIFEST}
         activeTab="assessments"
         onSelectTab={vi.fn()}
-        pendingAssignmentCount={2}
+        pendingAssignmentCount={0}
         theme="light"
         onToggleTheme={vi.fn()}
         githubSession={null}
@@ -126,36 +126,17 @@ describe('LearnerNavbar', () => {
     expect(within(nav).getByRole('button', { name: /Assessments/i })).toBeInTheDocument();
     expect(within(nav).getByRole('button', { name: /History/i })).toBeInTheDocument();
     expect(within(nav).getByRole('button', { name: /Statistics/i })).toBeInTheDocument();
-    expect(within(nav).queryByRole('button', { name: /Courses/i })).not.toBeInTheDocument();
+    expect(within(nav).getByRole('button', { name: /Courses/i })).toBeInTheDocument();
 
     rerender(
       <LearnerNavbar
         manifest={SAMPLE_MANIFEST}
         activeTab="assessments"
         onSelectTab={vi.fn()}
-        pendingAssignmentCount={2}
+        pendingAssignmentCount={0}
         theme="light"
         onToggleTheme={vi.fn()}
         githubSession={{ ...SAMPLE_SESSION, verifiedEmails: ['alex@gmail.com'] }}
-        githubAuthBusy={false}
-        onGitHubLogin={vi.fn()}
-        onGitHubLogout={vi.fn()}
-        contributeBenchmarks={true}
-        onToggleBenchmarks={vi.fn()}
-      />,
-    );
-
-    expect(within(nav).queryByRole('button', { name: /Courses/i })).not.toBeInTheDocument();
-
-    rerender(
-      <LearnerNavbar
-        manifest={SAMPLE_MANIFEST}
-        activeTab="assessments"
-        onSelectTab={vi.fn()}
-        pendingAssignmentCount={2}
-        theme="light"
-        onToggleTheme={vi.fn()}
-        githubSession={SAMPLE_SESSION}
         githubAuthBusy={false}
         onGitHubLogin={vi.fn()}
         onGitHubLogout={vi.fn()}

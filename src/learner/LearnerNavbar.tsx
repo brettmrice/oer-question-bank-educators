@@ -25,7 +25,7 @@ import { GitHubIcon } from '@/components/ui/GitHubIcon';
 import { Badge, Button, Separator } from '@/components/ui/primitives';
 import { SlidingPillIndicator, useSlidingIndicator } from '@/components/ui/SlidingIndicator';
 import { triggerTextDownload } from '@/lib/exporters/download';
-import { isInstitutionalLearnerSession, type GitHubSession } from '@/lib/githubAuth';
+import { type GitHubSession } from '@/lib/githubAuth';
 import { exportLearnerBackupJson, importLearnerBackupJson } from '@/lib/learnerAttemptStore';
 import { readTelemetryPrefs, subscribeTelemetryPrefs } from '@/lib/telemetryStore';
 import { cn } from '@/lib/utils';
@@ -117,13 +117,9 @@ export function LearnerNavbar({
     }
     onOpenSettings?.();
   };
-  const canAccessCourses = isInstitutionalLearnerSession(githubSession);
-  const visibleNavItems = canAccessCourses
-    ? NAV_ITEMS
-    : NAV_ITEMS.filter((item) => item.id !== 'courses');
+  const visibleNavItems = NAV_ITEMS;
   const navSlider = useSlidingIndicator<HTMLElement>(hideNavigation ? null : activeTab, [
     pendingAssignmentCount,
-    canAccessCourses,
   ]);
 
   const localOnlyOpen = controlledLocalOnlyOpen ?? internalLocalOnlyOpen;

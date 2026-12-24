@@ -480,6 +480,7 @@ export function AdaptiveExamView({
         {
           guidelineCode: adaptiveConfig.guidelineCode,
           bucketByTopic,
+          scopeFilter: adaptiveConfig.scopeFilter,
         },
       );
       setLoadProgress(95);
@@ -500,6 +501,7 @@ export function AdaptiveExamView({
     adaptiveConfig.quotaDimension,
     adaptiveConfig.disciplineWeights,
     adaptiveConfig.shardCount,
+    adaptiveConfig.scopeFilter,
   ]);
 
   const fetchSingleQuestion = useCallback(

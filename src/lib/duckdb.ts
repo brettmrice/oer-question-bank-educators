@@ -30,6 +30,7 @@ import {
   type QuestionRange,
 } from '@/lib/variantGrouping';
 import type {
+  AdaptivePoolScopeFilter,
   AscpPathFacet,
   FilterState,
   ManifestData,
@@ -865,6 +866,7 @@ export async function queryAdaptivePoolIndex(
   options?: {
     guidelineCode?: string;
     bucketByTopic?: Record<string, string>;
+    scopeFilter?: AdaptivePoolScopeFilter;
   },
 ): Promise<{
   items: AdaptivePoolItem[];
@@ -872,8 +874,14 @@ export async function queryAdaptivePoolIndex(
 }> {
   const allowedSet = new Set(allowedDisciplines);
   const guidelineCode = options?.guidelineCode?.trim();
+  const scopeFilter = options?.scopeFilter;
+  const scopeTopicSet =
+    scopeFilter?.topicCodes && scopeFilter.topicCodes.length > 0
+      ? new Set(scopeFilter.topicCodes)
+      : null;
   const targetShards = manifest.shards.filter((s) => {
     if (!allowedSet.has(s.disciplineCode)) return false;
+    if (scopeTopicSet && !scopeTopicSet.has(s.topicCode)) return false;
     if (guidelineCode && s.guidelineHistogram) {
       return (s.guidelineHistogram[guidelineCode] ?? 0) > 0;
     }
@@ -891,9 +899,24 @@ export async function queryAdaptivePoolIndex(
   await ensureShardsRegisteredWithProgress(db, targetShards, onProgress);
 
   const source = formatParquetSource(targetShards.map((s) => s.parquet.path));
-  const whereClause = guidelineCode
-    ? `WHERE guidelines_json ILIKE '%"${escapeSqlLike(guidelineCode.replace(/"/g, '\\"'))}"%' ESCAPE '\\'`
-    : '';
+  const whereClauses: string[] = [];
+  if (guidelineCode) {
+    whereClauses.push(
+      `guidelines_json ILIKE '%"${escapeSqlLike(guidelineCode.replace(/"/g, '\\"'))}"%' ESCAPE '\\'`,
+    );
+  }
+  if (scopeFilter?.ascpPathPrefix) {
+    const exact = escapeSqlString(scopeFilter.ascpPathPrefix);
+    const prefix = escapeSqlLike(scopeFilter.ascpPathPrefix);
+    whereClauses.push(`(ascp_path = '${exact}' OR ascp_path LIKE '${prefix} > %' ESCAPE '\\')`);
+  }
+  if (scopeFilter?.ascpSubtopic) {
+    whereClauses.push(`ascp_subtopic = '${escapeSqlString(scopeFilter.ascpSubtopic)}'`);
+  }
+  if (scopeFilter?.leafTopic) {
+    whereClauses.push(`leaf_topic = '${escapeSqlString(scopeFilter.leafTopic)}'`);
+  }
+  const whereClause = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
   const sql = `
     SELECT
       id,

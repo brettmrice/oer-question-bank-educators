@@ -71,6 +71,16 @@ import {
 import { VocabularyIndex } from '@/lib/fuzzySearch';
 import { setSearchVocabulary } from '@/lib/queryBuilder';
 import { fetchPrebuiltFromGist } from '@/lib/githubApi';
+import {
+  buildAdaptiveQuizForCourseNode,
+  COURSE_NODE_PREFIX,
+  resolveCourseNodeQuizById,
+} from '@/lib/prebuiltCourses';
+import {
+  joinPrebuiltCourse,
+  leavePrebuiltCourse,
+  listJoinedPrebuiltCourses,
+} from '@/lib/prebuiltCourseStore';
 import { parsePrebuiltLocationHash } from '@/lib/prebuiltShare';
 import { materializeQuizStructureForDelivery } from '@/lib/poolGroupSampler';
 import {
@@ -195,7 +205,6 @@ export function LearnerApp(): React.ReactElement {
   });
   const [activeTab, setActiveTab] = useState<LearnerTab>(() => readLearnerTabFromUrl());
   const urlTabSyncedOnceRef = useRef(false);
-  const [remoteProfileResolved, setRemoteProfileResolved] = useState(false);
 
   useEffect(() => {
     if (!urlTabSyncedOnceRef.current) {
@@ -233,6 +242,7 @@ export function LearnerApp(): React.ReactElement {
   const [guestImportCount, setGuestImportCount] = useState(0);
 
   const [attempts, setAttempts] = useState<LearnerAttemptRecord[]>([]);
+  const [joinedPrebuiltCourseIds, setJoinedPrebuiltCourseIds] = useState<string[]>([]);
   const [mastery, setMastery] = useState<QuestionMasteryRecord[]>([]);
   const [enrollments, setEnrollments] = useState<LearnerEnrollment[]>([]);
   const [benchmarks, setBenchmarks] = useState<GlobalBenchmarkSummary | null>(null);
@@ -317,25 +327,22 @@ export function LearnerApp(): React.ReactElement {
     };
   }, []);
 
-  useEffect(() => {
-    if (loadingInit || !remoteProfileResolved) return;
-    if (activeTab === 'courses' && !canAccessCourses) {
-      setActiveTab('assessments');
-    }
-  }, [activeTab, canAccessCourses, loadingInit, remoteProfileResolved]);
-
   const refreshLocalState = useCallback(async () => {
     const scopeAtStart = getActiveWorkspaceScope();
-    const [att, mas] = await Promise.all([listLearnerAttempts(), listQuestionMastery()]);
+    const [att, mas, joined] = await Promise.all([
+      listLearnerAttempts(),
+      listQuestionMastery(),
+      listJoinedPrebuiltCourses(),
+    ]);
     if (getActiveWorkspaceScope() !== scopeAtStart) return;
     setAttempts(att);
     setMastery(mas);
+    setJoinedPrebuiltCourseIds(joined.map((c) => c.courseId));
   }, []);
 
   const refreshRemoteState = useCallback(
     async (session: GitHubSession | null) => {
       if (!session || !isLearnerApiConfigured()) {
-        setRemoteProfileResolved(true);
         return;
       }
       try {
@@ -355,8 +362,6 @@ export function LearnerApp(): React.ReactElement {
         setSyncStatusLabel('Synced');
       } catch {
         setSyncStatusLabel('Offline (local saved)');
-      } finally {
-        setRemoteProfileResolved(true);
       }
     },
     [],
@@ -415,7 +420,6 @@ export function LearnerApp(): React.ReactElement {
           }
         } else {
           setActiveWorkspaceScope('local');
-          setRemoteProfileResolved(true);
         }
 
         // Load fuzzy search vocabulary lazily in background
@@ -524,8 +528,6 @@ export function LearnerApp(): React.ReactElement {
 
         if (session) {
           void refreshRemoteState(session);
-        } else {
-          setRemoteProfileResolved(true);
         }
       } catch (err) {
         if (!cancelled) {
@@ -952,7 +954,12 @@ export function LearnerApp(): React.ReactElement {
 
   const handleResumeAdaptiveAttempt = async (attempt: LearnerAttemptRecord) => {
     const adaptiveId = attempt.id.startsWith('l_adp_') ? attempt.id.slice('l_adp_'.length) : attempt.id;
+    const resolvedCourseNode =
+      manifest && attempt.sourceId?.startsWith(COURSE_NODE_PREFIX)
+        ? resolveCourseNodeQuizById(manifest, prebuilts, attempt.sourceId)
+        : null;
     const quiz =
+      resolvedCourseNode ??
       prebuilts.find((p) => p.id === attempt.sourceId && p.adaptiveConfig) ??
       prebuilts.find((p) => p.adaptiveConfig);
     if (!quiz || !quiz.adaptiveConfig) {
@@ -1525,13 +1532,38 @@ export function LearnerApp(): React.ReactElement {
               void handlePracticeWeakTopic(disciplineCode, topicCode);
             }}
           />
-        ) : activeTab === 'courses' && canAccessCourses ? (
+        ) : activeTab === 'courses' ? (
           <MyCoursesView
             isSignedIn={Boolean(githubSession)}
+            canJoinEducatorCourses={canAccessCourses}
+            manifest={manifest}
+            prebuilts={prebuilts}
+            joinedPrebuiltCourseIds={joinedPrebuiltCourseIds}
             enrollments={enrollments}
             attempts={attempts}
             initialInviteCode={initialInviteCode}
             onGitHubLogin={() => startGitHubOAuthFlow()}
+            onJoinPrebuiltCourse={async (courseId) => {
+              const updated = await joinPrebuiltCourse(courseId);
+              setJoinedPrebuiltCourseIds(updated.map((c) => c.courseId));
+              showNotice('Course added to My Courses.', 'success');
+            }}
+            onLeavePrebuiltCourse={async (courseId) => {
+              const updated = await leavePrebuiltCourse(courseId);
+              setJoinedPrebuiltCourseIds(updated.map((c) => c.courseId));
+              showNotice('Removed course from My Courses.', 'info');
+            }}
+            onStartPrebuiltCourseNode={(course, node) => {
+              if (!manifest) return;
+              const quiz = buildAdaptiveQuizForCourseNode(manifest, prebuilts, course, node);
+              setActiveAdaptive({
+                quiz,
+                mode: 'tutor',
+                questionCount: node.targetQuestionCount,
+                endless: false,
+                autoStart: true,
+              });
+            }}
             onPreviewCourse={
               githubSession && isLearnerApiConfigured()
                 ? async (code) => {

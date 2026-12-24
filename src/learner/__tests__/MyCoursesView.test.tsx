@@ -47,7 +47,9 @@ describe('MyCoursesView', () => {
       />,
     );
 
-    expect(screen.getByRole('heading', { name: 'My Courses' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Courses' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /My Courses/i })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tab', { name: /Pre-builts/i })).toBeInTheDocument();
     expect(screen.getByText(/requested by your educator/i)).toBeInTheDocument();
     expect(screen.getByText('Week 2 Hematology Quiz')).toBeInTheDocument();
     expect(screen.getByText(/Attempts: 0 \/ 2/)).toBeInTheDocument();
@@ -123,7 +125,7 @@ describe('MyCoursesView', () => {
       />,
     );
 
-    expect(screen.getByText("You aren't linked to any courses yet.")).toBeInTheDocument();
+    expect(screen.getByText(/haven't joined any pre-built certification courses yet/i)).toBeInTheDocument();
 
     fireEvent.change(screen.getByPlaceholderText(/Invite code/i), {
       target: { value: 'CHM-9999' },

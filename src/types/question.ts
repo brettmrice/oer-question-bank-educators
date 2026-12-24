@@ -110,6 +110,13 @@ export interface AdaptiveSnapshotProfile {
   difficultySigma: number;
 }
 
+export interface AdaptivePoolScopeFilter {
+  topicCodes?: string[];
+  ascpSubtopic?: string;
+  leafTopic?: string;
+  ascpPathPrefix?: string;
+}
+
 export interface AdaptiveQuizConfig {
   engine: 'rasch-1pl-eap' | 'irt-2pl-eap';
   shortLabel?: string;
@@ -128,6 +135,7 @@ export interface AdaptiveQuizConfig {
   poolQuestionCount: number;
   shardCount: number;
   snapshotProfile?: AdaptiveSnapshotProfile;
+  scopeFilter?: AdaptivePoolScopeFilter;
 }
 
 export interface PreBuiltQuizSummary {

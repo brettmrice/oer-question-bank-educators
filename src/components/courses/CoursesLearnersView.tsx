@@ -1,12 +1,20 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
+  BookOpen,
+  CheckCircle2,
+  ChevronRight,
   Copy,
   Download,
   GraduationCap,
   Plus,
   RefreshCw,
+  Trash2,
 } from 'lucide-react';
+import { AssignQuizModal } from '@/components/courses/AssignQuizModal';
+import { CoursesTabSwitcher } from '@/components/courses/CoursesTabSwitcher';
+import { PrebuiltCourseDetailView } from '@/components/courses/PrebuiltCourseDetailView';
+import { PrebuiltCoursesCatalog } from '@/components/courses/PrebuiltCoursesCatalog';
 import { Badge, Button, Card, Input } from '@/components/ui/primitives';
 import {
   exportCanvasGradebookCsv,
@@ -14,6 +22,23 @@ import {
   type GradeAggregation,
 } from '@/lib/exporters/gradebookExporters';
 import { getLearnerAppBaseUrl } from '@/config/appMode';
+import { listAdaptiveAttempts } from '@/lib/adaptiveStore';
+import { queryAdaptivePoolIndex } from '@/lib/duckdb';
+import type { AdaptiveAttemptRecord } from '@/lib/db';
+import {
+  buildAdaptiveQuizForCourseNode,
+  buildPrebuiltCourseCatalog,
+  computeCourseProgress,
+  type CourseAssessmentNode,
+  type CourseProgressSummary,
+  type PrebuiltCourseDefinition,
+} from '@/lib/prebuiltCourses';
+import {
+  joinPrebuiltCourse,
+  leavePrebuiltCourse,
+  listJoinedPrebuiltCourses,
+} from '@/lib/prebuiltCourseStore';
+import type { AdaptiveMode, ManifestData, PreBuiltQuizSummary } from '@/types/question';
 import {
   createCourseInvites,
   createEducatorCourse,
@@ -39,17 +64,37 @@ import {
   getDiscriminationLabel,
 } from '@/lib/psychometrics';
 
+export type EducatorCoursesSubTab = 'my-courses' | 'prebuilts';
+
 export interface CoursesLearnersViewProps {
   githubToken: string | null;
+  manifest?: ManifestData | null;
+  prebuilts?: PreBuiltQuizSummary[];
+  onStartAdaptivePreview?: (
+    quiz: PreBuiltQuizSummary,
+    options: { mode: AdaptiveMode; questionCount: number; autoStart: boolean },
+  ) => void;
   onExit: () => void;
   onNotice?: (message: string) => void;
 }
 
 export function CoursesLearnersView({
   githubToken,
+  manifest = null,
+  prebuilts = [],
+  onStartAdaptivePreview,
   onExit,
   onNotice,
 }: CoursesLearnersViewProps): React.ReactElement {
+  const [subTab, setSubTab] = useState<EducatorCoursesSubTab>('my-courses');
+  const [selectedPrebuiltCourseId, setSelectedPrebuiltCourseId] = useState<string | null>(null);
+  const [joinedPrebuiltCourseIds, setJoinedPrebuiltCourseIds] = useState<string[]>([]);
+  const [adaptiveAttempts, setAdaptiveAttempts] = useState<AdaptiveAttemptRecord[]>([]);
+  const [assignModalPayload, setAssignModalPayload] = useState<{
+    title: string;
+    description: string;
+    questionIds: string[];
+  } | null>(null);
   const [courses, setCourses] = useState<EducatorCourseSummary[]>([]);
   const [activeCourseId, setActiveCourseId] = useState<string | null>(null);
   const [educatorDomain, setEducatorDomain] = useState<string | null>(null);
@@ -113,6 +158,137 @@ export function CoursesLearnersView({
   useEffect(() => {
     void loadCourseDetail();
   }, [loadCourseDetail]);
+
+  const loadLocalPrebuiltState = useCallback(async () => {
+    try {
+      const [joined, attempts] = await Promise.all([
+        listJoinedPrebuiltCourses(),
+        listAdaptiveAttempts(),
+      ]);
+      setJoinedPrebuiltCourseIds(joined.map((c) => c.courseId));
+      setAdaptiveAttempts(attempts);
+    } catch {
+      // ignore IndexedDB errors in constrained contexts
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadLocalPrebuiltState();
+  }, [loadLocalPrebuiltState]);
+
+  const courseCatalog = useMemo(
+    () => (manifest ? buildPrebuiltCourseCatalog(manifest, prebuilts) : []),
+    [manifest, prebuilts],
+  );
+
+  const joinedPrebuiltSet = useMemo(
+    () => new Set(joinedPrebuiltCourseIds),
+    [joinedPrebuiltCourseIds],
+  );
+
+  const progressByCourseId = useMemo(() => {
+    const map: Record<string, CourseProgressSummary> = {};
+    for (const course of courseCatalog) {
+      map[course.id] = computeCourseProgress(course, adaptiveAttempts);
+    }
+    return map;
+  }, [courseCatalog, adaptiveAttempts]);
+
+  const joinedPrebuiltCourses = useMemo(
+    () => courseCatalog.filter((c) => joinedPrebuiltSet.has(c.id)),
+    [courseCatalog, joinedPrebuiltSet],
+  );
+
+  const selectedPrebuiltCourse = useMemo(
+    () =>
+      selectedPrebuiltCourseId
+        ? (courseCatalog.find((c) => c.id === selectedPrebuiltCourseId) ?? null)
+        : null,
+    [courseCatalog, selectedPrebuiltCourseId],
+  );
+
+  const handleJoinPrebuilt = async (courseId: string) => {
+    const updated = await joinPrebuiltCourse(courseId);
+    setJoinedPrebuiltCourseIds(updated.map((c) => c.courseId));
+    onNotice?.('Pre-built course added to My Courses.');
+  };
+
+  const handleLeavePrebuilt = async (courseId: string) => {
+    const updated = await leavePrebuiltCourse(courseId);
+    setJoinedPrebuiltCourseIds(updated.map((c) => c.courseId));
+    onNotice?.('Pre-built course removed from My Courses.');
+  };
+
+  const handleAdoptPrebuiltCourse = async (course: PrebuiltCourseDefinition) => {
+    if (!githubToken || !isLearnerApiConfigured()) return;
+    try {
+      const res = await createEducatorCourse(githubToken, { title: course.title });
+      await loadCourses();
+      setActiveCourseId(res.course.id);
+      setSelectedPrebuiltCourseId(null);
+      setSubTab('my-courses');
+      onNotice?.(
+        `Adopted "${res.course.title}" as an educator course. Invite code: ${res.course.inviteCode}`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to adopt course.');
+    }
+  };
+
+  const handleAssignPrebuiltNode = async (
+    course: PrebuiltCourseDefinition,
+    node: CourseAssessmentNode,
+  ) => {
+    if (!manifest) return;
+    try {
+      const res = await queryAdaptivePoolIndex(manifest, node.disciplineCodes, undefined, {
+        guidelineCode: course.guidelineCode,
+        scopeFilter: {
+          topicCodes: node.topicCodes,
+          ascpPathPrefix: node.ascpPathPrefix,
+          ascpSubtopic: node.ascpSubtopic,
+          leafTopic: node.leafTopic,
+        },
+      });
+      const cap = Math.min(node.targetQuestionCount, res.items.length);
+      const shuffled = [...res.items].sort(() => Math.random() - 0.5);
+      const questionIds = shuffled.slice(0, cap).map((i) => i.id);
+      if (questionIds.length === 0) {
+        onNotice?.('No eligible questions were found for this topic.');
+        return;
+      }
+      setAssignModalPayload({
+        title: `${course.shortLabel} — ${node.label}`,
+        description: `Pre-built ${node.level} assessment aligned to ${course.shortLabel}.`,
+        questionIds,
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load topic questions to assign.');
+    }
+  };
+
+  const emptyProgress = (courseId: string): CourseProgressSummary => ({
+    courseId,
+    byNodeId: {},
+    attemptedCount: 0,
+    totalCount: 0,
+    pct: 0,
+  });
+
+  const canEducatorApi = Boolean(githubToken && isLearnerApiConfigured());
+
+  const tabOptions = [
+    {
+      id: 'my-courses' as const,
+      label: 'My Courses',
+      count: courses.length + joinedPrebuiltCourses.length,
+    },
+    {
+      id: 'prebuilts' as const,
+      label: 'Pre-builts',
+      count: courseCatalog.length || undefined,
+    },
+  ];
 
   const activeCourse = useMemo(
     () => courses.find((c) => c.id === activeCourseId) ?? null,
@@ -233,11 +409,155 @@ export function CoursesLearnersView({
               Courses &amp; Learners
             </h1>
             <p className="text-xs text-[var(--text-secondary)]">
-              Manage linked learner rosters, invite codes, assigned quizzes, and LMS gradebook exports.
+              Manage linked learner rosters, invite codes, assigned quizzes, LMS gradebook exports, and pre-built certification courses.
             </p>
           </div>
         </div>
+        <CoursesTabSwitcher
+          options={tabOptions}
+          value={subTab}
+          onChange={(next) => {
+            setSubTab(next);
+            setSelectedPrebuiltCourseId(null);
+          }}
+          ariaLabel="Educator Courses View Switcher"
+        />
       </div>
+
+      {selectedPrebuiltCourse && manifest ? (
+        <PrebuiltCourseDetailView
+          manifest={manifest}
+          course={selectedPrebuiltCourse}
+          isJoined={joinedPrebuiltSet.has(selectedPrebuiltCourse.id)}
+          progress={
+            progressByCourseId[selectedPrebuiltCourse.id] ??
+            emptyProgress(selectedPrebuiltCourse.id)
+          }
+          mode="educator"
+          canEducatorActions={canEducatorApi}
+          onBack={() => setSelectedPrebuiltCourseId(null)}
+          onJoinCourse={handleJoinPrebuilt}
+          onLeaveCourse={handleLeavePrebuilt}
+          onStartNodeAdaptive={(course, node) => {
+            if (!manifest || !onStartAdaptivePreview) return;
+            const quiz = buildAdaptiveQuizForCourseNode(manifest, prebuilts, course, node);
+            onStartAdaptivePreview(quiz, {
+              mode: 'tutor',
+              questionCount: node.targetQuestionCount,
+              autoStart: true,
+            });
+          }}
+          onAdoptCourse={handleAdoptPrebuiltCourse}
+          onAssignNode={handleAssignPrebuiltNode}
+        />
+      ) : subTab === 'prebuilts' ? (
+        <PrebuiltCoursesCatalog
+          courses={courseCatalog}
+          joinedCourseIds={joinedPrebuiltSet}
+          progressByCourseId={progressByCourseId}
+          onSelectCourse={(course) => setSelectedPrebuiltCourseId(course.id)}
+        />
+      ) : (
+        <>
+          {/* Joined Pre-Built Courses */}
+          <div className="space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-bold text-[var(--text-primary)]">
+                Pre-Built Courses ({joinedPrebuiltCourses.length})
+              </h2>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setSubTab('prebuilts')}
+                className="h-7 gap-1 text-xs text-indigo-600 dark:text-indigo-400"
+              >
+                Browse Pre-builts
+                <ChevronRight className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+
+            {joinedPrebuiltCourses.length === 0 ? (
+              <Card className="flex flex-wrap items-center justify-between gap-3 p-4 text-xs text-[var(--text-secondary)]">
+                <div className="flex items-center gap-2">
+                  <BookOpen className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                  <span>
+                    Join a pre-built certification course to preview, practice, adopt, or assign topic-to-leaf assessments.
+                  </span>
+                </div>
+                <Button variant="outline" size="sm" onClick={() => setSubTab('prebuilts')}>
+                  Explore Pre-builts
+                </Button>
+              </Card>
+            ) : (
+              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                {joinedPrebuiltCourses.map((course) => {
+                  const prog = progressByCourseId[course.id];
+                  const attempted = prog?.attemptedCount ?? 0;
+                  const total = prog?.totalCount ?? course.topicCount;
+                  const pct = prog?.pct ?? 0;
+                  return (
+                    <Card key={course.id} className="flex flex-col justify-between space-y-3 p-4">
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            <Badge variant="accent" className="font-mono text-[10px] font-bold">
+                              {course.guidelineCode}
+                            </Badge>
+                            <Badge variant="outline" className="text-[10px]">
+                              {course.category}
+                            </Badge>
+                          </div>
+                          <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                            <CheckCircle2 className="h-3 w-3" /> Joined
+                          </span>
+                        </div>
+                        <h3 className="text-sm font-bold text-[var(--text-primary)]">
+                          {course.title}
+                        </h3>
+                      </div>
+
+                      <div className="space-y-2.5">
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between text-[10px] text-[var(--text-secondary)]">
+                            <span>
+                              {attempted} / {total} topics attempted
+                            </span>
+                            <span className="font-mono font-semibold">{pct}%</span>
+                          </div>
+                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-primary)]">
+                            <div
+                              className="h-full rounded-full bg-emerald-500 transition-all"
+                              style={{ width: `${Math.min(100, Math.max(0, pct))}%` }}
+                            />
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            className="flex-1 text-xs"
+                            onClick={() => setSelectedPrebuiltCourseId(course.id)}
+                          >
+                            Open Course
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            aria-label={`Leave ${course.title}`}
+                            className="text-rose-600 hover:bg-rose-50 dark:text-rose-400"
+                            onClick={() => void handleLeavePrebuilt(course.id)}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
+                      </div>
+                    </Card>
+                  );
+                })}
+              </div>
+            )}
+          </div>
 
       {!githubToken ? (
         <Card className="p-8 text-center text-sm text-[var(--text-secondary)]">
@@ -741,6 +1061,25 @@ export function CoursesLearnersView({
             </div>
           </div>
         </>
+      )}
+        </>
+      )}
+
+      {assignModalPayload && (
+        <AssignQuizModal
+          open={Boolean(assignModalPayload)}
+          onClose={() => setAssignModalPayload(null)}
+          githubToken={githubToken}
+          manifest={manifest}
+          quizTitle={assignModalPayload.title}
+          quizDescription={assignModalPayload.description}
+          questionIds={assignModalPayload.questionIds}
+          onAssigned={(msg) => {
+            setAssignModalPayload(null);
+            onNotice?.(msg);
+            void loadCourses();
+          }}
+        />
       )}
     </div>
     </div>
