@@ -64,6 +64,7 @@ export async function toggleQuestionBookmark(
     lastMissedAt: existing?.lastMissedAt ?? null,
     nextReviewAt: existing?.nextReviewAt ?? now,
     bookmarked: nextBookmarked,
+    localSessionId: existing?.localSessionId ?? getCurrentLocalSessionId(),
   });
   return nextBookmarked;
 }
@@ -94,6 +95,7 @@ export async function updateMasteryForItems(
       lastMissedAt,
       nextReviewAt,
       bookmarked: prev?.bookmarked ?? false,
+      localSessionId: prev?.localSessionId ?? getCurrentLocalSessionId(),
     });
   }
 }
@@ -378,7 +380,19 @@ export function mergeQuestionMasteryRecord(
   };
 }
 
-export async function getLocalGuestLearnerAttemptCount(): Promise<number> {
+export async function getLocalGuestLearnerAttemptCount(
+  options: { currentSessionOnly?: boolean } = {},
+): Promise<number> {
+  if (options.currentSessionOnly) {
+    const currentSessionId = getCurrentLocalSessionId();
+    const [attCount, bookmarkCount] = await Promise.all([
+      localDb.learnerAttempts.filter((a) => a.localSessionId === currentSessionId).count(),
+      localDb.questionMastery
+        .filter((m) => m.bookmarked && m.localSessionId === currentSessionId)
+        .count(),
+    ]);
+    return attCount + bookmarkCount;
+  }
   const [attCount, bookmarkCount] = await Promise.all([
     localDb.learnerAttempts.count(),
     localDb.questionMastery.filter((m) => m.bookmarked).count(),
@@ -388,9 +402,19 @@ export async function getLocalGuestLearnerAttemptCount(): Promise<number> {
 
 export async function importLocalLearnerAttemptsToAccount(
   githubToken: string,
+  options: { currentSessionOnly?: boolean } = {},
 ): Promise<{ imported: number }> {
-  const localAttempts = await localDb.learnerAttempts.toArray();
-  const localMastery = await localDb.questionMastery.toArray();
+  const currentSessionId = options.currentSessionOnly ? getCurrentLocalSessionId() : null;
+  const [allLocalAttempts, allLocalMastery] = await Promise.all([
+    localDb.learnerAttempts.toArray(),
+    localDb.questionMastery.toArray(),
+  ]);
+  const localAttempts = currentSessionId
+    ? allLocalAttempts.filter((a) => a.localSessionId === currentSessionId)
+    : allLocalAttempts;
+  const localMastery = currentSessionId
+    ? allLocalMastery.filter((m) => m.localSessionId === currentSessionId)
+    : allLocalMastery;
   if (localAttempts.length === 0 && localMastery.length === 0) {
     return { imported: 0 };
   }

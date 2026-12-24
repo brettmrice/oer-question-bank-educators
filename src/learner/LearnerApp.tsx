@@ -392,10 +392,14 @@ export function LearnerApp(): React.ReactElement {
         if (session) {
           setActiveWorkspaceScope(`user:${getUserScopeKey(session)}`);
           setGithubSession(session);
-          const pendingGuest = await getLocalGuestLearnerAttemptCount();
-          if (oauthResult.session && pendingGuest > 0) {
+          const pendingCurrentSessionGuest = await getLocalGuestLearnerAttemptCount({
+            currentSessionOnly: true,
+          });
+          if (oauthResult.session && pendingCurrentSessionGuest > 0) {
             try {
-              const { imported } = await importLocalLearnerAttemptsToAccount(session.accessToken);
+              const { imported } = await importLocalLearnerAttemptsToAccount(session.accessToken, {
+                currentSessionOnly: true,
+              });
               setGuestImportCount(0);
               if (imported > 0) {
                 showNotice(
@@ -404,10 +408,10 @@ export function LearnerApp(): React.ReactElement {
                 );
               }
             } catch {
-              setGuestImportCount(pendingGuest);
+              setGuestImportCount(pendingCurrentSessionGuest);
             }
           } else {
-            setGuestImportCount(pendingGuest);
+            setGuestImportCount(pendingCurrentSessionGuest);
           }
         } else {
           setActiveWorkspaceScope('local');

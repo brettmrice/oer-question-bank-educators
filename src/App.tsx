@@ -148,6 +148,7 @@ import {
   getLastLocalImportBatch,
   importSelectedLocalDataToActiveUser,
   inspectLocalGuestWorkspace,
+  isFromCurrentLocalSession,
   undoLastLocalImport,
   type LastLocalImportBatch,
   type LocalGuestSnapshot,
@@ -874,14 +875,25 @@ export function App(): React.ReactElement {
 
       let autoImportedCount = 0;
       const snapshotBeforeImport = await inspectLocalGuestWorkspace();
-      if (options.isFreshLogin && snapshotBeforeImport.totalCount > 0) {
+      if (options.isFreshLogin && snapshotBeforeImport.currentSessionCount > 0) {
+        const curSessionId = snapshotBeforeImport.currentSessionId;
         try {
           const imported = await importSelectedLocalDataToActiveUser({
-            quizIds: snapshotBeforeImport.quizzes.map((q) => q.id),
-            savedQuestionIds: snapshotBeforeImport.savedQuestions.map((b) => b.questionId),
-            remixIds: snapshotBeforeImport.remixedQuestions.map((r) => r.id),
-            searchHistoryIds: snapshotBeforeImport.semanticSearchHistory.map((s) => s.id),
-            adaptiveAttemptIds: snapshotBeforeImport.adaptiveAttempts.map((a) => a.id),
+            quizIds: snapshotBeforeImport.quizzes
+              .filter((q) => isFromCurrentLocalSession(q, curSessionId))
+              .map((q) => q.id),
+            savedQuestionIds: snapshotBeforeImport.savedQuestions
+              .filter((b) => isFromCurrentLocalSession(b, curSessionId))
+              .map((b) => b.questionId),
+            remixIds: snapshotBeforeImport.remixedQuestions
+              .filter((r) => isFromCurrentLocalSession(r, curSessionId))
+              .map((r) => r.id),
+            searchHistoryIds: snapshotBeforeImport.semanticSearchHistory
+              .filter((s) => isFromCurrentLocalSession(s, curSessionId))
+              .map((s) => s.id),
+            adaptiveAttemptIds: snapshotBeforeImport.adaptiveAttempts
+              .filter((a) => isFromCurrentLocalSession(a, curSessionId))
+              .map((a) => a.id),
             clearImportedFromLocal: true,
           });
           autoImportedCount =

@@ -215,6 +215,7 @@ export interface QuestionMasteryRecord {
   lastMissedAt?: string | null;
   nextReviewAt: string;
   bookmarked: boolean;
+  localSessionId?: string;
 }
 
 export interface LearnerSyncQueueRecord {

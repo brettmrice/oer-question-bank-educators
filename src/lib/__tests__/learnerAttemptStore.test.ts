@@ -1,11 +1,19 @@
 import 'fake-indexeddb/auto';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { db, type AdaptiveAttemptRecord } from '@/lib/db';
+import {
+  db,
+  localDb,
+  resetCurrentLocalSessionIdForTests,
+  setActiveWorkspaceScope,
+  type AdaptiveAttemptRecord,
+} from '@/lib/db';
 import {
   computeNextReviewIso,
   deleteLearnerAttempt,
   exportLearnerBackupJson,
+  getLocalGuestLearnerAttemptCount,
   importLearnerBackupJson,
+  importLocalLearnerAttemptsToAccount,
   recordAdaptiveAttemptAsLearnerAttempt,
 } from '@/lib/learnerAttemptStore';
 
@@ -223,5 +231,107 @@ describe('learner backup export and merge import', () => {
     expect(mergedMastery?.timesCorrect).toBe(4);
     expect(mergedMastery?.consecutiveCorrect).toBe(2);
     expect(mergedMastery?.bookmarked).toBe(true);
+  });
+});
+
+describe('current-session-only local guest import', () => {
+  beforeEach(async () => {
+    setActiveWorkspaceScope('local');
+    await localDb.learnerAttempts.clear();
+    await localDb.questionMastery.clear();
+    resetCurrentLocalSessionIdForTests('ls_current');
+  });
+
+  it('counts, imports, and clears only current-session attempts and bookmarks', async () => {
+    await localDb.learnerAttempts.bulkPut([
+      {
+        id: 'att_old',
+        kind: 'fixed',
+        sourceType: 'custom',
+        title: 'Old Session Quiz',
+        mode: 'tutor',
+        status: 'in_progress',
+        totalQuestions: 5,
+        correctCount: 1,
+        scorePct: null,
+        timeLimitSeconds: null,
+        remainingSeconds: null,
+        elapsedSeconds: 30,
+        currentIndex: 1,
+        items: [],
+        startedAt: '2026-12-19T10:00:00.000Z',
+        updatedAt: '2026-12-19T10:01:00.000Z',
+        localSessionId: 'ls_previous',
+      },
+      {
+        id: 'att_curr',
+        kind: 'fixed',
+        sourceType: 'custom',
+        title: 'Current Session Quiz',
+        mode: 'tutor',
+        status: 'in_progress',
+        totalQuestions: 5,
+        correctCount: 2,
+        scorePct: null,
+        timeLimitSeconds: null,
+        remainingSeconds: null,
+        elapsedSeconds: 60,
+        currentIndex: 2,
+        items: [],
+        startedAt: '2026-12-24T10:00:00.000Z',
+        updatedAt: '2026-12-24T10:01:00.000Z',
+        localSessionId: 'ls_current',
+      },
+    ]);
+    await localDb.questionMastery.bulkPut([
+      {
+        questionId: 'q_old',
+        disciplineCode: 'HE',
+        topicCode: 'HE_01',
+        timesSeen: 1,
+        timesCorrect: 1,
+        consecutiveCorrect: 1,
+        lastSeenAt: '2026-12-19T10:01:00.000Z',
+        nextReviewAt: '2026-12-20T10:01:00.000Z',
+        bookmarked: true,
+        localSessionId: 'ls_previous',
+      },
+      {
+        questionId: 'q_curr',
+        disciplineCode: 'CH',
+        topicCode: 'CH_01',
+        timesSeen: 1,
+        timesCorrect: 0,
+        consecutiveCorrect: 0,
+        lastSeenAt: '2026-12-24T10:01:00.000Z',
+        nextReviewAt: '2026-12-25T10:01:00.000Z',
+        bookmarked: true,
+        localSessionId: 'ls_current',
+      },
+    ]);
+
+    expect(await getLocalGuestLearnerAttemptCount()).toBe(4);
+    expect(await getLocalGuestLearnerAttemptCount({ currentSessionOnly: true })).toBe(2);
+
+    setActiveWorkspaceScope('user:gh_id_999');
+    await db.learnerAttempts.clear();
+    await db.questionMastery.clear();
+
+    const res = await importLocalLearnerAttemptsToAccount('tok_test', {
+      currentSessionOnly: true,
+    });
+    expect(res.imported).toBe(1);
+
+    // Current-session items imported and removed from localDb
+    expect(await db.learnerAttempts.get('att_curr')).toBeDefined();
+    expect(await db.questionMastery.get('q_curr')).toBeDefined();
+    expect(await localDb.learnerAttempts.get('att_curr')).toBeUndefined();
+    expect(await localDb.questionMastery.get('q_curr')).toBeUndefined();
+
+    // Earlier-session items NOT imported and still untouched in localDb
+    expect(await db.learnerAttempts.get('att_old')).toBeUndefined();
+    expect(await db.questionMastery.get('q_old')).toBeUndefined();
+    expect(await localDb.learnerAttempts.get('att_old')).toBeDefined();
+    expect(await localDb.questionMastery.get('q_old')).toBeDefined();
   });
 });
