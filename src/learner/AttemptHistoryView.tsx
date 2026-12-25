@@ -204,6 +204,7 @@ export function AttemptHistoryView({
           ref={tabSlider.containerRef}
           role="tablist"
           aria-label="History View"
+          data-tour-id="learner-history-tabs"
           className="relative inline-flex items-center gap-1 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface-blur)] p-1 shadow-xs backdrop-blur-md"
         >
           <SlidingPillIndicator

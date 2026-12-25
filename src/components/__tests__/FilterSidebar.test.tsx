@@ -323,7 +323,7 @@ describe('FilterSidebar Certification filter', () => {
 
     const headings = screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent);
     expect(headings[0]).toBe('Certification');
-    expect(headings[1]).toBe('Question Bank');
+    expect(headings[1]).toBe('Discipline Topics');
 
     const certHeaderBtn = screen.getByRole('heading', { level: 2, name: 'Certification' }).closest('button');
     expect(certHeaderBtn).toHaveAttribute('aria-expanded', 'true');
@@ -487,7 +487,7 @@ describe('FilterSidebar Certification filter', () => {
     expect(
       screen.getByRole('heading', { level: 2, name: 'Certification' }).closest('button'),
     ).toHaveAttribute('aria-expanded', 'true');
-    expect(screen.getByRole('heading', { level: 2, name: 'Question Bank' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 2, name: 'Discipline Topics' })).toBeInTheDocument();
 
     // Select MLS -> auto-collapses Certification and updates both titles
     await user.click(screen.getByRole('button', { name: 'MLS' }));
@@ -497,7 +497,7 @@ describe('FilterSidebar Certification filter', () => {
     expect(certHeading.querySelector('span.text-\\[var\\(--text-primary\\)\\]')?.textContent).toBe('MLS');
     expect(certHeading.querySelector('span[aria-hidden="true"].rounded-full')).toBeInTheDocument();
 
-    const bankHeading = screen.getByRole('heading', { level: 2, name: 'MLS Question Bank' });
+    const bankHeading = screen.getByRole('heading', { level: 2, name: 'MLS Discipline Topics' });
     expect(bankHeading.querySelector('span.text-\\[var\\(--text-primary\\)\\]')?.textContent).toBe('MLS');
     expect(bankHeading.querySelector('span[aria-hidden="true"].rounded-full')).toBeInTheDocument();
 
@@ -511,7 +511,7 @@ describe('FilterSidebar Certification filter', () => {
       .getByRole('heading', { level: 2, name: 'Certification' })
       .closest('button')!;
     expect(revertedCertBtn).toHaveAttribute('aria-expanded', 'false');
-    expect(screen.getByRole('heading', { level: 2, name: 'Question Bank' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 2, name: 'Discipline Topics' })).toBeInTheDocument();
     // Only Question Bank Reset remains (Certification Reset cleared)
     expect(screen.getAllByRole('button', { name: /reset/i })).toHaveLength(1);
 
@@ -573,7 +573,7 @@ describe('FilterSidebar Certification filter', () => {
     expect(headings[0]).toBe('Certification');
     expect(headings[1]).toBe('Keyword Search');
     expect(headings[2]).toBe('Semantic Search');
-    expect(headings[3]).toBe('Question Bank');
+    expect(headings[3]).toBe('Discipline Topics');
 
     // Selecting MLS in Search mode auto-collapses Certification, keeps topicCodes empty, and prefixes titles
     await user.click(screen.getByRole('button', { name: 'MLS' }));
@@ -583,19 +583,19 @@ describe('FilterSidebar Certification filter', () => {
     ).toHaveAttribute('aria-expanded', 'false');
     expect(screen.getByRole('heading', { level: 2, name: 'MLS Keyword Search' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { level: 2, name: 'MLS Semantic Search' })).toBeInTheDocument();
-    expect(screen.getByRole('heading', { level: 2, name: 'MLS Question Bank' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 2, name: 'MLS Discipline Topics' })).toBeInTheDocument();
 
     // Run a keyword search -> Question Bank enables while MLS remains active
     const keywordInput = screen.getByLabelText('Keyword Search');
     await user.type(keywordInput, 'enzyme{Enter}');
     expect(
-      screen.getByRole('heading', { level: 2, name: 'MLS Question Bank' }).closest('button'),
+      screen.getByRole('heading', { level: 2, name: 'MLS Discipline Topics' }).closest('button'),
     ).not.toBeDisabled();
 
     // Narrowing in Question Bank keeps MLS active in Search mode
     await user.click(screen.getByRole('checkbox', { name: 'Select Chemistry' }));
     expect(screen.getByRole('heading', { level: 2, name: 'MLS Keyword Search' })).toBeInTheDocument();
-    expect(screen.getByRole('heading', { level: 2, name: 'MLS Question Bank' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 2, name: 'MLS Discipline Topics' })).toBeInTheDocument();
 
     // Clicking Clear in Keyword Search preserves MLS
     await user.click(screen.getByRole('button', { name: /^Clear$/i }));
@@ -613,7 +613,7 @@ describe('FilterSidebar Certification filter', () => {
     expect(screen.getByRole('heading', { level: 2, name: 'Certification' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { level: 2, name: 'Keyword Search' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { level: 2, name: 'Semantic Search' })).toBeInTheDocument();
-    expect(screen.getByRole('heading', { level: 2, name: 'Question Bank' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 2, name: 'Discipline Topics' })).toBeInTheDocument();
   });
 });
 
@@ -623,7 +623,7 @@ describe('CollapsibleFilterCard header hit area', () => {
     renderSidebar();
 
     const bankBtn = screen
-      .getByRole('heading', { level: 2, name: 'Question Bank' })
+      .getByRole('heading', { level: 2, name: 'Discipline Topics' })
       .closest('button')!;
     const headerBand = bankBtn.parentElement!;
 
@@ -643,7 +643,7 @@ describe('CollapsibleFilterCard header hit area', () => {
     renderSidebar();
 
     const bankBtn = screen
-      .getByRole('heading', { level: 2, name: 'Question Bank' })
+      .getByRole('heading', { level: 2, name: 'Discipline Topics' })
       .closest('button')!;
 
     expect(bankBtn).toHaveAttribute('aria-expanded', 'true');
@@ -660,7 +660,7 @@ describe('CollapsibleFilterCard header hit area', () => {
     });
 
     const bankBtn = screen
-      .getByRole('heading', { level: 2, name: 'Question Bank' })
+      .getByRole('heading', { level: 2, name: 'Discipline Topics' })
       .closest('button')!;
     expect(bankBtn).toHaveAttribute('aria-expanded', 'true');
 

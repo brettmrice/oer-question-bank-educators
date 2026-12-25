@@ -417,6 +417,7 @@ export function QuizTopicBreakdown({
             type="button"
             role="tab"
             id="quiz-tab-topics"
+            data-tour-id="quiz-manage-topics"
             aria-selected={activeTab === 'topics'}
             aria-controls="quiz-tabpanel-topics"
             onClick={() => setActiveTab('topics')}
@@ -439,6 +440,7 @@ export function QuizTopicBreakdown({
             type="button"
             role="tab"
             id="quiz-tab-structures"
+            data-tour-id="quiz-manage-structure"
             aria-selected={activeTab === 'structures'}
             aria-controls="quiz-tabpanel-structures"
             onClick={() => setActiveTab('structures')}

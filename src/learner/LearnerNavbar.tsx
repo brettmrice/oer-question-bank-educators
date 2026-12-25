@@ -20,10 +20,13 @@ import {
   User,
   X,
 } from 'lucide-react';
+import { HelpSopDrawer } from '@/components/HelpSopDrawer';
+import { TutorialHotspotOverlay } from '@/components/TutorialHotspotOverlay';
 import { LocalOnlyGitHubButton } from '@/components/LocalOnlyGitHubButton';
 import { GitHubIcon } from '@/components/ui/GitHubIcon';
 import { Badge, Button, Separator } from '@/components/ui/primitives';
 import { SlidingPillIndicator, useSlidingIndicator } from '@/components/ui/SlidingIndicator';
+import { readTutorialMode, writeTutorialMode } from '@/lib/tutorialModeStore';
 import { triggerTextDownload } from '@/lib/exporters/download';
 import { type GitHubSession } from '@/lib/githubAuth';
 import { exportLearnerBackupJson, importLearnerBackupJson } from '@/lib/learnerAttemptStore';
@@ -90,6 +93,47 @@ export function LearnerNavbar({
   onNotice,
 }: LearnerNavbarProps): React.ReactElement {
   const [aboutOpen, setAboutOpen] = useState(false);
+  const [tutorialEnabled, setTutorialEnabled] = useState<boolean>(() =>
+    readTutorialMode('learner'),
+  );
+  const [tutorialPillVisible, setTutorialPillVisible] = useState<boolean>(() => tutorialEnabled);
+  const tutorialPillRef = useRef<HTMLButtonElement | null>(null);
+  const handleToggleTutorial = (next: boolean) => {
+    setTutorialEnabled(next);
+    writeTutorialMode('learner', next);
+    if (next) {
+      setTutorialPillVisible(true);
+    }
+  };
+
+  useEffect(() => {
+    if (!tutorialPillVisible || tutorialEnabled) return;
+    const handleMouseDown = (e: MouseEvent) => {
+      if (
+        tutorialPillRef.current &&
+        e.target instanceof Node &&
+        !tutorialPillRef.current.contains(e.target)
+      ) {
+        setTutorialPillVisible(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.key === 'Escape' ||
+        (tutorialPillRef.current &&
+          e.target instanceof Node &&
+          !tutorialPillRef.current.contains(e.target))
+      ) {
+        setTutorialPillVisible(false);
+      }
+    };
+    document.addEventListener('mousedown', handleMouseDown, true);
+    document.addEventListener('keydown', handleKeyDown, true);
+    return () => {
+      document.removeEventListener('mousedown', handleMouseDown, true);
+      document.removeEventListener('keydown', handleKeyDown, true);
+    };
+  }, [tutorialPillVisible, tutorialEnabled]);
   const [profileOpen, setProfileOpen] = useState(false);
   const [internalLocalOnlyOpen, setInternalLocalOnlyOpen] = useState(false);
   const [sharedDevice, setSharedDevice] = useState(false);
@@ -168,45 +212,85 @@ export function LearnerNavbar({
 
   return (
     <>
-      <header className="sticky top-0 z-30 border-b border-[var(--border-color)] bg-[var(--bg-surface-blur)] backdrop-blur-sm transition-colors">
-        <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
-          <div
-            role="button"
-            tabIndex={0}
-            onClick={() => setAboutOpen(true)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                setAboutOpen(true);
-              }
-            }}
-            aria-label="About OER Question Bank"
-            title="About OER Question Bank"
-            className="group flex cursor-pointer items-center gap-3 rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
-          >
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--cream-border)] bg-[var(--cream-icon-surface)] text-[var(--cream-text)] shadow-xs transition-colors group-hover:bg-[var(--cream-icon-surface-hover)]">
-              <BookOpen className="h-5 w-5" />
-            </div>
-            <div className="flex items-center gap-1.5">
-              <h1 className="text-base font-bold tracking-tight text-[var(--text-primary)] sm:text-lg">
-                OER Question Bank
-              </h1>
-              <HelpCircle
-                className="h-[18px] w-[18px] text-[var(--text-secondary)] transition-colors group-hover:text-[var(--text-primary)]"
+      <header className="sticky top-0 z-30 border-b border-[var(--border-color)] bg-[var(--bg-surface-blur)] backdrop-blur-sm transition-colors print:static print:border-b print:bg-white">
+        <div className="mx-auto flex min-h-[36px] max-w-[1600px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div
+              role="button"
+              tabIndex={0}
+              onClick={() => setAboutOpen(true)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  setAboutOpen(true);
+                }
+              }}
+              aria-label="About OER Question Bank"
+              title="About OER Question Bank"
+              data-tour-id="header-about"
+              className="group flex cursor-pointer items-center gap-3 rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+            >
+              <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--cream-border)] bg-[var(--cream-icon-surface)] text-[var(--cream-text)] shadow-xs transition-colors group-hover:bg-[var(--cream-icon-surface-hover)]">
+                <BookOpen className="h-5 w-5" />
+              </div>
+              <div className="flex items-center gap-1.5">
+                <h1 className="text-base font-bold tracking-tight text-[var(--text-primary)] sm:text-lg">
+                  OER Question Bank
+                </h1>
+                <HelpCircle
+                  className="h-[18px] w-[18px] text-[var(--text-secondary)] transition-colors group-hover:text-[var(--text-primary)] print:hidden"
+                  aria-hidden="true"
+                />
+              </div>
+              <span
                 aria-hidden="true"
+                className="h-4 w-px shrink-0 bg-[var(--border-color)]"
               />
+              <span className="text-sm font-medium text-[var(--text-secondary)] transition-colors group-hover:text-[var(--text-primary)] sm:text-base">
+                Learner
+              </span>
             </div>
-            <span
-              aria-hidden="true"
-              className="h-4 w-px shrink-0 bg-[var(--border-color)]"
-            />
-            <span className="text-sm font-medium text-[var(--text-secondary)] transition-colors group-hover:text-[var(--text-primary)] sm:text-base">
-              Learner
-            </span>
+            {tutorialPillVisible && (
+              <button
+                ref={tutorialPillRef}
+                type="button"
+                onClick={() => handleToggleTutorial(!tutorialEnabled)}
+                aria-pressed={tutorialEnabled}
+                aria-label={tutorialEnabled ? 'Turn off Tutorial Mode' : 'Turn on Tutorial Mode'}
+                title={
+                  tutorialEnabled
+                    ? 'Tutorial Mode is on — click to turn off'
+                    : 'Tutorial Mode is off — click to turn back on'
+                }
+                className="inline-flex h-7 items-center gap-1.5 rounded-full border border-[var(--border-color)] bg-[var(--bg-surface)] pl-1 pr-2 text-xs font-medium text-[var(--text-primary)] shadow-2xs transition-colors hover:bg-[var(--cream-surface-soft)] cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 print:hidden"
+              >
+                <span
+                  aria-hidden="true"
+                  className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-[var(--cream-border)] bg-[var(--cream-icon-surface)] text-[var(--cream-text)]"
+                >
+                  <HelpCircle className="h-3.5 w-3.5" />
+                </span>
+                <span>Tutorial</span>
+                <span
+                  role="presentation"
+                  data-testid="tutorial-header-toggle"
+                  data-checked={tutorialEnabled ? 'true' : 'false'}
+                  className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors ${
+                    tutorialEnabled ? 'bg-indigo-600' : 'bg-slate-300 dark:bg-slate-600'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-3 w-3 transform rounded-full bg-white shadow-xs transition-transform ${
+                      tutorialEnabled ? 'translate-x-3.5' : 'translate-x-0.5'
+                    }`}
+                  />
+                </span>
+              </button>
+            )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative flex items-center gap-1.5" ref={menuRef}>
+          <div className="flex flex-wrap items-center gap-2 print:hidden">
+            <div className="relative flex items-center gap-1.5" ref={menuRef} data-tour-id="header-account">
               {githubSession ? (
                 <>
                   <Button
@@ -396,6 +480,7 @@ export function LearnerNavbar({
             </div>
 
             {!githubSession && onOpenSettings && (
+              <div data-tour-id="header-settings" className="relative inline-flex">
               <Button
                 variant="outline"
                 size="sm"
@@ -425,6 +510,7 @@ export function LearnerNavbar({
                   />
                 </span>
               </Button>
+              </div>
             )}
 
             <Button
@@ -445,133 +531,68 @@ export function LearnerNavbar({
       </header>
 
       {!hideNavigation && (
-        <nav
-          ref={navSlider.containerRef}
-          aria-label="Learner Navigation"
-          className="fixed bottom-4 left-1/2 z-30 flex w-fit max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-1 overflow-x-auto rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface-blur)] p-1.5 shadow-lg backdrop-blur-md"
-        >
-          <SlidingPillIndicator
-            style={navSlider.indicatorStyle}
-            animated={navSlider.isAnimated}
-            className="rounded-xl bg-[var(--cream-icon-surface)] shadow-xs ring-1 ring-[var(--cream-border)]"
-          />
-          {visibleNavItems.map(({ id, label, icon: Icon }) => {
-            const active = activeTab === id;
-            return (
-              <button
-                key={id}
-                ref={navSlider.setItemRef(id)}
-                type="button"
-                onClick={() => onSelectTab(id)}
-                aria-current={active ? 'page' : undefined}
-                className={cn(
-                  'relative z-10 inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium transition-colors sm:px-3.5 sm:text-sm cursor-pointer focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600',
-                  active
-                    ? cn(
-                        'text-[var(--cream-text)]',
-                        !navSlider.hasIndicator &&
-                          'bg-[var(--cream-icon-surface)] shadow-xs ring-1 ring-[var(--cream-border)]',
-                      )
-                    : 'text-[var(--text-secondary)] hover:bg-[var(--cream-surface-soft)] hover:text-[var(--text-primary)]',
-                )}
-              >
-                <Icon className="h-3.5 w-3.5" />
-                <span>{label}</span>
-                {id === 'courses' && pendingAssignmentCount > 0 && (
-                  <span className="ml-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-indigo-600 px-1 text-[10px] font-bold text-white">
-                    {pendingAssignmentCount}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </nav>
-      )}
-
-      {aboutOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label="About OER Question Bank"
+          data-tour-id="learner-bottom-nav"
+          className="fixed bottom-4 left-1/2 z-30 w-fit max-w-[calc(100vw-2rem)] -translate-x-1/2 print:hidden"
         >
-          <div
-            className="fixed inset-0 bg-slate-900/50 backdrop-blur-[1px]"
-            onClick={() => setAboutOpen(false)}
-            aria-hidden="true"
-          />
-          <div className="relative z-10 flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] shadow-2xl">
-            <div className="flex items-center justify-between gap-4 border-b border-[var(--border-color)] px-6 py-4">
-              <div className="flex items-center gap-2.5">
-                <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--cream-border)] bg-[var(--cream-icon-surface)] text-[var(--cream-text)]">
-                  <BookOpen className="h-4 w-4" />
-                </div>
-                <div className="flex items-center gap-2">
-                  <h2 className="text-base font-bold text-[var(--text-primary)]">
-                    About OER Question Bank
-                  </h2>
-                  <Badge
-                    variant="outline"
-                    className="font-mono text-[11px] border-[var(--cream-border)] bg-[var(--cream-icon-surface)] text-[var(--cream-text)]"
-                  >
-                    {manifest?.license ?? 'CC0-1.0'}
-                  </Badge>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setAboutOpen(false)}
-                aria-label="Close modal"
-                className="rounded-md p-1 text-[var(--text-secondary)] hover:bg-[var(--cream-surface-soft)] hover:text-[var(--text-primary)] cursor-pointer"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="space-y-3 overflow-y-auto px-6 py-4 text-sm text-[var(--text-secondary)]">
-              <p className="text-[var(--text-primary)]">
-                An Open Educational Resource (OER) question bank for laboratory science educators
-                and students, aligned with laboratory science certification content guidelines.
-              </p>
-              {manifest && (
-                <p className="rounded-lg border border-[var(--border-color)] bg-[var(--bg-primary)] px-3 py-2 text-xs">
-                  Currently loaded:{' '}
-                  <strong className="font-semibold text-[var(--text-primary)]">
-                    {manifest.totalQuestions.toLocaleString()}
-                  </strong>{' '}
-                  questions across{' '}
-                  <strong className="font-semibold text-[var(--text-primary)]">
-                    {manifest.shards.length}
-                  </strong>{' '}
-                  topics.
-                </p>
-              )}
-              <ul className="list-disc space-y-1.5 pl-5">
-                <li>
-                  <strong className="text-[var(--text-primary)]">Assessments:</strong> Launch
-                  Pre-Built certification exams with customizable topic weights or use Custom Build
-                  to search topics semantically and assemble tailored question groups.
-                </li>
-                <li>
-                  <strong className="text-[var(--text-primary)]">History &amp; Stats:</strong> Review
-                  past attempts, retake missed items, and track mastery across disciplines.
-                </li>
-                <li>
-                  <strong className="text-[var(--text-primary)]">Local-First Privacy:</strong> Your
-                  practice attempts, mastery, and bookmarks stay in your browser&apos;s IndexedDB
-                  with optional GitHub sign-in for cross-device sync and educator courses.
-                </li>
-              </ul>
-            </div>
-
-            <div className="flex justify-end border-t border-[var(--border-color)] px-6 py-3">
-              <Button variant="outline" size="sm" onClick={() => setAboutOpen(false)}>
-                Close
-              </Button>
-            </div>
-          </div>
+          <nav
+            ref={navSlider.containerRef}
+            aria-label="Learner Navigation"
+            className="flex items-center gap-1 overflow-x-auto rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface-blur)] p-1.5 shadow-lg backdrop-blur-md"
+          >
+            <SlidingPillIndicator
+              style={navSlider.indicatorStyle}
+              animated={navSlider.isAnimated}
+              className="rounded-xl bg-[var(--cream-icon-surface)] shadow-xs ring-1 ring-[var(--cream-border)]"
+            />
+            {visibleNavItems.map(({ id, label, icon: Icon }) => {
+              const active = activeTab === id;
+              return (
+                <button
+                  key={id}
+                  ref={navSlider.setItemRef(id)}
+                  type="button"
+                  onClick={() => onSelectTab(id)}
+                  aria-current={active ? 'page' : undefined}
+                  className={cn(
+                    'relative z-10 inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium transition-colors sm:px-3.5 sm:text-sm cursor-pointer focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600',
+                    active
+                      ? cn(
+                          'text-[var(--cream-text)]',
+                          !navSlider.hasIndicator &&
+                            'bg-[var(--cream-icon-surface)] shadow-xs ring-1 ring-[var(--cream-border)]',
+                        )
+                      : 'text-[var(--text-secondary)] hover:bg-[var(--cream-surface-soft)] hover:text-[var(--text-primary)]',
+                  )}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  <span>{label}</span>
+                  {id === 'courses' && pendingAssignmentCount > 0 && (
+                    <span className="ml-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-indigo-600 px-1 text-[10px] font-bold text-white">
+                      {pendingAssignmentCount}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
         </div>
       )}
+
+      <HelpSopDrawer
+        open={aboutOpen}
+        onClose={() => setAboutOpen(false)}
+        appMode="learner"
+        manifest={manifest}
+        tutorialEnabled={tutorialEnabled}
+        onToggleTutorial={handleToggleTutorial}
+        onOpenSettings={onOpenSettings}
+      />
+
+      <TutorialHotspotOverlay
+        enabled={tutorialEnabled && !aboutOpen}
+        appMode="learner"
+      />
 
       {localOnlyOpen && !githubSession && (
         <div
@@ -591,7 +612,7 @@ export function LearnerNavbar({
                 <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--cream-border)] bg-[var(--cream-icon-surface)] text-[var(--cream-text)]">
                   <HardDrive className="h-4 w-4" aria-hidden="true" />
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2 print:hidden">
                   <h2
                     id="learner-local-only-modal-title"
                     className="text-base font-bold text-[var(--text-primary)]"

@@ -86,11 +86,14 @@ describe('LearnerNavbar', () => {
 
     const header = screen.getByRole('banner');
     const nav = screen.getByRole('navigation', { name: /Learner Navigation/i });
+    const navDock = nav.parentElement as HTMLElement;
     expect(header.contains(nav)).toBe(false);
-    expect(nav.className).toContain('fixed');
-    expect(nav.className).toContain('bottom-4');
-    expect(nav.className).toContain('w-fit');
-    expect(nav.className).toContain('left-1/2');
+    expect(navDock).toHaveAttribute('data-tour-id', 'learner-bottom-nav');
+    expect(navDock.className).toContain('fixed');
+    expect(navDock.className).toContain('bottom-4');
+    expect(navDock.className).toContain('w-fit');
+    expect(navDock.className).toContain('left-1/2');
+    expect(navDock.className).toContain('print:hidden');
 
     expect(within(nav).getByRole('button', { name: /Assessments/i })).toHaveAttribute('aria-current', 'page');
     expect(within(nav).queryByRole('button', { name: /^Build$/i })).not.toBeInTheDocument();
@@ -269,5 +272,59 @@ describe('LearnerNavbar', () => {
 
     await user.click(within(menu).getByRole('menuitem', { name: /Sign Out/i }));
     expect(onGitHubLogout).toHaveBeenCalledTimes(1);
+  });
+
+  it('toggles Tutorial Mode on from About modal, shows Tutorial On pill next to Learner, and turns off on click', async () => {
+    window.localStorage.clear();
+    const user = userEvent.setup();
+
+    render(
+      <LearnerNavbar
+        manifest={SAMPLE_MANIFEST}
+        activeTab="assessments"
+        onSelectTab={vi.fn()}
+        pendingAssignmentCount={0}
+        theme="light"
+        onToggleTheme={vi.fn()}
+        githubSession={null}
+        githubAuthBusy={false}
+        onGitHubLogin={vi.fn()}
+        onGitHubLogout={vi.fn()}
+        contributeBenchmarks={true}
+        onToggleBenchmarks={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByRole('button', { name: 'Turn off Tutorial Mode' })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /About OER Question Bank/i }));
+    await user.click(screen.getByRole('switch', { name: 'Tutorial Mode' }));
+
+    // About modal closes automatically and Tutorial pill appears in header
+    expect(screen.queryByRole('dialog', { name: /About OER Question Bank/i })).not.toBeInTheDocument();
+    const pill = screen.getByRole('button', { name: 'Turn off Tutorial Mode' });
+    expect(pill).toBeInTheDocument();
+    expect(pill).toHaveAttribute('aria-pressed', 'true');
+    expect(within(pill).getByText('Tutorial')).toBeInTheDocument();
+    expect(within(pill).getByTestId('tutorial-header-toggle')).toHaveAttribute('data-checked', 'true');
+    expect(screen.getByLabelText('Tutorial help overlay')).toBeInTheDocument();
+
+    // Clicking pill turns Tutorial Mode OFF, overlay hides, pill stays visible to re-enable
+    await user.click(pill);
+    expect(screen.queryByLabelText('Tutorial help overlay')).not.toBeInTheDocument();
+    const offPill = screen.getByRole('button', { name: 'Turn on Tutorial Mode' });
+    expect(offPill).toHaveAttribute('aria-pressed', 'false');
+    expect(within(offPill).getByTestId('tutorial-header-toggle')).toHaveAttribute('data-checked', 'false');
+
+    // Clicking pill again turns Tutorial Mode back ON
+    await user.click(offPill);
+    expect(screen.getByRole('button', { name: 'Turn off Tutorial Mode' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByLabelText('Tutorial help overlay')).toBeInTheDocument();
+
+    // Turn OFF then interact elsewhere in the window to hide the pill
+    await user.click(screen.getByRole('button', { name: 'Turn off Tutorial Mode' }));
+    expect(screen.getByRole('button', { name: 'Turn on Tutorial Mode' })).toBeInTheDocument();
+    await user.click(document.body);
+    expect(screen.queryByRole('button', { name: /Tutorial Mode/i })).not.toBeInTheDocument();
   });
 });

@@ -45,6 +45,7 @@ export function CoursesHubLayout({
           ref={slider.containerRef}
           role="tablist"
           aria-label={ariaLabel}
+          data-tour-id="courses-tab-toggle"
           className="relative inline-flex items-center gap-1 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface-blur)] p-1 shadow-xs backdrop-blur-md"
         >
           <SlidingPillIndicator
@@ -118,9 +119,11 @@ export function CoursesHubLayout({
           >
             <div
               data-testid="my-courses-panel"
+              data-tour-id="courses-my-panel"
+              inert={activeTab !== 'my-courses'}
               aria-hidden={activeTab !== 'my-courses'}
               className={cn(
-                'h-full w-1/2 shrink-0 overflow-y-auto px-6 py-5 sm:px-8',
+                'relative h-full w-1/2 shrink-0 overflow-y-auto px-6 py-5 sm:px-8',
                 activeTab !== 'my-courses' && 'pointer-events-none',
               )}
             >
@@ -128,9 +131,11 @@ export function CoursesHubLayout({
             </div>
             <div
               data-testid="prebuilts-courses-panel"
+              data-tour-id="courses-prebuilts-panel"
+              inert={activeTab !== 'prebuilts'}
               aria-hidden={activeTab !== 'prebuilts'}
               className={cn(
-                'flex h-full w-1/2 shrink-0 flex-col overflow-hidden',
+                'relative flex h-full w-1/2 shrink-0 flex-col overflow-hidden',
                 activeTab !== 'prebuilts' && 'pointer-events-none',
               )}
             >

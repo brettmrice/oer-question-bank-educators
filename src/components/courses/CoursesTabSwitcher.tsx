@@ -33,14 +33,18 @@ export function CoursesTabSwitcher<T extends string>({
       role="tablist"
       aria-label={ariaLabel}
       className={cn(
-        'relative inline-flex flex-wrap items-center justify-center gap-1 rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)] p-1',
+        'relative inline-flex flex-wrap items-center justify-center border border-[var(--border-color)] bg-[var(--bg-primary)]',
+        size === 'md' ? 'gap-1 rounded-xl p-1' : 'h-8 gap-0.5 rounded-lg p-0.5',
         className,
       )}
     >
       <SlidingPillIndicator
         style={slider.indicatorStyle}
         animated={slider.isAnimated}
-        className="rounded-lg bg-[var(--cream-icon-surface)] shadow-xs ring-1 ring-[var(--cream-border)]"
+        className={cn(
+          'bg-[var(--cream-icon-surface)] shadow-xs ring-1 ring-[var(--cream-border)]',
+          size === 'md' ? 'rounded-lg' : 'rounded-md',
+        )}
       />
       {options.map((opt) => {
         const isActive = opt.id === value;
@@ -53,8 +57,8 @@ export function CoursesTabSwitcher<T extends string>({
             aria-selected={isActive}
             onClick={() => onChange(opt.id)}
             className={cn(
-              'relative z-10 inline-flex items-center gap-1.5 rounded-lg font-semibold transition-colors cursor-pointer',
-              size === 'md' ? 'px-4 py-1.5 text-sm' : 'px-3 py-1 text-xs sm:text-sm',
+              'relative z-10 inline-flex items-center gap-1.5 font-semibold transition-colors cursor-pointer',
+              size === 'md' ? 'rounded-lg px-4 py-1.5 text-sm' : 'h-full rounded-md px-2.5 py-0 text-xs',
               isActive
                 ? cn(
                     'text-[var(--cream-text)]',

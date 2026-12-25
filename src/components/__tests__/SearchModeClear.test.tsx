@@ -49,7 +49,7 @@ const minimalManifest: ManifestData = {
 };
 
 const FILTER_SECTIONS = [
-  'Question Bank',
+  'Discipline Topics',
   "Bloom's Taxonomy Level",
   'Difficulty',
   'Question Type',

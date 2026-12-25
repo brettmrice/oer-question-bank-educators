@@ -437,6 +437,8 @@ body {
   .animate-drag-preview-squeeze,
   .animate-header-notice-in,
   .animate-header-notice-out,
+  .animate-slide-in-left,
+  .animate-slide-out-left,
   .semantic-input-neon-trace::before {
     animation: none;
   }

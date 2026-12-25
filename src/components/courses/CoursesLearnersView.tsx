@@ -84,6 +84,7 @@ export interface CoursesLearnersViewProps {
   ) => void;
   onExit: () => void;
   onNotice?: (message: string) => void;
+  onSubTabChange?: (subTab: EducatorCoursesSubTab) => void;
 }
 
 export function CoursesLearnersView({
@@ -96,8 +97,12 @@ export function CoursesLearnersView({
   prebuilts = [],
   onStartAdaptivePreview,
   onNotice,
+  onSubTabChange,
 }: CoursesLearnersViewProps): React.ReactElement {
   const [subTab, setSubTab] = useState<EducatorCoursesSubTab>('my-courses');
+  useEffect(() => {
+    onSubTabChange?.(subTab);
+  }, [subTab, onSubTabChange]);
   const [selectedPrebuiltCourseId, setSelectedPrebuiltCourseId] = useState<string | null>(null);
   const [joinedPrebuiltCourseIds, setJoinedPrebuiltCourseIds] = useState<string[]>([]);
   const [adaptiveAttempts, setAdaptiveAttempts] = useState<AdaptiveAttemptRecord[]>([]);

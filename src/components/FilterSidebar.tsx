@@ -219,6 +219,7 @@ interface CollapsibleFilterCardProps {
   disabled?: boolean;
   headerAction?: React.ReactNode;
   footer?: React.ReactNode;
+  tourId?: string;
   children: React.ReactNode;
 }
 
@@ -232,6 +233,7 @@ function CollapsibleFilterCard({
   disabled = false,
   headerAction,
   footer,
+  tourId,
   children,
 }: CollapsibleFilterCardProps): React.ReactElement {
   const isCollapsed = collapsed || disabled;
@@ -244,7 +246,10 @@ function CollapsibleFilterCard({
   };
 
   return (
-    <Card className={cn('transition-opacity duration-300 ease-in-out', disabled && 'opacity-60')}>
+    <Card
+      data-tour-id={tourId}
+      className={cn('relative transition-opacity duration-300 ease-in-out', disabled && 'opacity-60')}
+    >
       <div
         onClick={handleHeaderClick}
         className={cn(
@@ -322,6 +327,7 @@ export function TopicsFilterSummaryCard({
 
   return (
     <Card
+      data-tour-id="database-summary-card"
       onClick={onCollapse}
       role={onCollapse ? 'button' : undefined}
       tabIndex={onCollapse ? 0 : undefined}
@@ -1572,6 +1578,7 @@ function FilterSidebarPanel({
   return (
     <div className="flex flex-col gap-4">
       <CollapsibleFilterCard
+        tourId="filter-certification"
         title={
           <span className="inline-flex items-center gap-1.5">
             {mode === 'search' ? (
@@ -1648,15 +1655,16 @@ function FilterSidebarPanel({
         </>
       )}
       <CollapsibleFilterCard
+        tourId="filter-question-bank"
         title={
           activeCertification ? (
             <span className="inline-flex items-center gap-1.5">
               <span className="text-[var(--text-primary)]">{activeCertification}</span>{' '}
               {certDot}{' '}
-              <span>Question Bank</span>
+              <span>Discipline Topics</span>
             </span>
           ) : (
-            'Question Bank'
+            'Discipline Topics'
           )
         }
         collapsed={collapsedSections.topics}
@@ -2535,44 +2543,48 @@ export function FilterSidebar(props: FilterSidebarProps): React.ReactElement {
   return (
     <aside className="flex flex-col gap-4">
       <div className="grid w-full grid-cols-2 gap-3" role="tablist" aria-label="Sidebar mode">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeMode === 'explore'}
-          onMouseEnter={() => setExploreHovered(true)}
-          onMouseLeave={() => setExploreHovered(false)}
-          onClick={() => handleModeChange('explore')}
-          className={cn(
-            'inline-flex min-h-[58px] w-full items-center justify-center gap-1.5 overflow-hidden rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-3 text-sm font-medium text-[var(--text-primary)] shadow-2xs transition-colors cursor-pointer hover:bg-[var(--cream-surface-soft)] hover:border-[var(--cream-border)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600',
-            activeMode === 'explore' &&
-              'bg-[var(--cream-surface)] text-[var(--cream-text)] border-[var(--cream-border)] hover:bg-[var(--cream-surface-hover)] font-semibold',
-          )}
-        >
-          <ExploreBookIcon
-            hovered={exploreHovered}
-            isSelected={activeMode === 'explore'}
-            className="h-4 w-4 shrink-0"
-          />
-          Explore
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeMode === 'search'}
-          onMouseEnter={() => setSearchHovered(true)}
-          onMouseLeave={() => setSearchHovered(false)}
-          onClick={() => handleModeChange('search')}
-          className={cn(
-            'inline-flex min-h-[58px] w-full items-center justify-center gap-1.5 overflow-hidden rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-3 text-sm font-medium text-[var(--text-primary)] shadow-2xs transition-colors cursor-pointer hover:bg-[var(--cream-surface-soft)] hover:border-[var(--cream-border)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600',
-            activeMode === 'search' &&
-              'bg-[var(--cream-surface)] text-[var(--cream-text)] border-[var(--cream-border)] hover:bg-[var(--cream-surface-hover)] font-semibold',
-          )}
-        >
-          <SearchMagnifyContent
-            hovered={searchHovered}
-            isSelected={activeMode === 'search'}
-          />
-        </button>
+        <div data-tour-id="filter-tab-explore" className="relative">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeMode === 'explore'}
+            onMouseEnter={() => setExploreHovered(true)}
+            onMouseLeave={() => setExploreHovered(false)}
+            onClick={() => handleModeChange('explore')}
+            className={cn(
+              'inline-flex min-h-[58px] w-full items-center justify-center gap-1.5 overflow-hidden rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-3 text-sm font-medium text-[var(--text-primary)] shadow-2xs transition-colors cursor-pointer hover:bg-[var(--cream-surface-soft)] hover:border-[var(--cream-border)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600',
+              activeMode === 'explore' &&
+                'bg-[var(--cream-surface)] text-[var(--cream-text)] border-[var(--cream-border)] hover:bg-[var(--cream-surface-hover)] font-semibold',
+            )}
+          >
+            <ExploreBookIcon
+              hovered={exploreHovered}
+              isSelected={activeMode === 'explore'}
+              className="h-4 w-4 shrink-0"
+            />
+            Explore
+          </button>
+        </div>
+        <div data-tour-id="filter-tab-search" className="relative">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeMode === 'search'}
+            onMouseEnter={() => setSearchHovered(true)}
+            onMouseLeave={() => setSearchHovered(false)}
+            onClick={() => handleModeChange('search')}
+            className={cn(
+              'inline-flex min-h-[58px] w-full items-center justify-center gap-1.5 overflow-hidden rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-3 text-sm font-medium text-[var(--text-primary)] shadow-2xs transition-colors cursor-pointer hover:bg-[var(--cream-surface-soft)] hover:border-[var(--cream-border)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600',
+              activeMode === 'search' &&
+                'bg-[var(--cream-surface)] text-[var(--cream-text)] border-[var(--cream-border)] hover:bg-[var(--cream-surface-hover)] font-semibold',
+            )}
+          >
+            <SearchMagnifyContent
+              hovered={searchHovered}
+              isSelected={activeMode === 'search'}
+            />
+          </button>
+        </div>
       </div>
 
       <div className={cn(isTransitioning && '-mx-1 px-1 overflow-x-hidden')}>

@@ -1561,6 +1561,12 @@ export function LearnerApp(): React.ReactElement {
             manifest={manifest}
             benchmarks={benchmarks}
             dailyGoalQuestions={dailyGoalQuestions}
+            hasLinkedCourses={enrollments.length > 0}
+            learnerUserInfo={
+              githubSession
+                ? { name: githubSession.name ?? null, username: githubSession.username }
+                : null
+            }
             isSignedIn={Boolean(githubSession)}
             hideLoginBanner={true}
             githubAuthBusy={githubAuthBusy}
@@ -1570,6 +1576,7 @@ export function LearnerApp(): React.ReactElement {
             }}
           />
         ) : activeTab === 'courses' ? (
+          <div data-tour-id="learner-courses-root" className="contents">
           <MyCoursesView
             isSignedIn={Boolean(githubSession)}
             canJoinEducatorCourses={canAccessCourses}
@@ -1660,6 +1667,7 @@ export function LearnerApp(): React.ReactElement {
                 : undefined
             }
           />
+          </div>
         ) : (
           <AssessmentsHubView
             manifest={manifest}

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
   CheckCircle2,
@@ -82,6 +82,7 @@ export interface MyCoursesViewProps {
     node: CourseAssessmentNode,
     options?: { mode: AdaptiveMode; questionCount: number; endless: boolean },
   ) => void;
+  onSubTabChange?: (subTab: MyCoursesSubTab) => void;
 }
 
 export function MyCoursesView({
@@ -107,8 +108,12 @@ export function MyCoursesView({
   onJoinPrebuiltCourse,
   onLeavePrebuiltCourse,
   onStartPrebuiltCourseNode,
+  onSubTabChange,
 }: MyCoursesViewProps): React.ReactElement {
   const [subTab, setSubTab] = useState<MyCoursesSubTab>('my-courses');
+  useEffect(() => {
+    onSubTabChange?.(subTab);
+  }, [subTab, onSubTabChange]);
   const [selectedCourseId, setSelectedCourseId] = useState<string | null>(null);
   const [inviteCode, setInviteCode] = useState(initialInviteCode);
   const [displayName, setDisplayName] = useState('');

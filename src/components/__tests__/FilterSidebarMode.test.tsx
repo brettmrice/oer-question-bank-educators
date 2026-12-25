@@ -141,7 +141,7 @@ describe('FilterSidebar Explore/Search mode switcher and carousel', () => {
     expect(headings[0]).toBe('Certification');
     expect(headings[1]).toBe('Keyword Search');
     expect(headings[2]).toBe('Semantic Search');
-    expect(headings[3]).toBe('Question Bank');
+    expect(headings[3]).toBe('Discipline Topics');
 
     vi.useRealTimers();
   });
@@ -231,25 +231,25 @@ describe('FilterSidebar Explore/Search mode switcher and carousel', () => {
     expect(getSectionButton('Semantic Search')).toHaveAttribute('aria-expanded', 'false');
     expect(getSectionButton('Certification')).toHaveAttribute('aria-expanded', 'true');
     expect(getSectionButton('Certification')).not.toBeDisabled();
-    expect(getSectionButton('Question Bank')).toHaveAttribute('aria-expanded', 'false');
+    expect(getSectionButton('Discipline Topics')).toHaveAttribute('aria-expanded', 'false');
     expect(getSectionButton("Bloom's Taxonomy Level")).toHaveAttribute('aria-expanded', 'false');
     expect(getSectionButton('Difficulty')).toHaveAttribute('aria-expanded', 'false');
     expect(getSectionButton('Question Type')).toHaveAttribute('aria-expanded', 'false');
     expect(getSectionButton('Marks')).toHaveAttribute('aria-expanded', 'false');
 
     // Filter cards are disabled / noninteractive while no search is active, and default Reset buttons are hidden
-    expect(getSectionButton('Question Bank')).toBeDisabled();
+    expect(getSectionButton('Discipline Topics')).toBeDisabled();
     expect(getSectionButton("Bloom's Taxonomy Level")).toBeDisabled();
     expect(getSectionButton('Difficulty')).toBeDisabled();
     expect(getSectionButton('Question Type')).toBeDisabled();
     expect(getSectionButton('Marks')).toBeDisabled();
-    for (const title of ['Question Bank', "Bloom's Taxonomy Level", 'Difficulty', 'Marks']) {
+    for (const title of ['Discipline Topics', "Bloom's Taxonomy Level", 'Difficulty', 'Marks']) {
       const headerRow = getSectionButton(title).parentElement!;
       expect(headerRow.querySelectorAll('button')).toHaveLength(1);
     }
 
-    fireEvent.click(getSectionButton('Question Bank'));
-    expect(getSectionButton('Question Bank')).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(getSectionButton('Discipline Topics'));
+    expect(getSectionButton('Discipline Topics')).toHaveAttribute('aria-expanded', 'false');
 
     // Typing a keyword does NOT initiate search on its own -> sections remain collapsed
     const keywordInput = screen.getByLabelText('Keyword Search');
@@ -258,7 +258,7 @@ describe('FilterSidebar Explore/Search mode switcher and carousel', () => {
       vi.advanceTimersByTime(320);
     });
     expect(getSectionButton('Marks')).toHaveAttribute('aria-expanded', 'false');
-    expect(getSectionButton('Question Bank')).toHaveAttribute('aria-expanded', 'false');
+    expect(getSectionButton('Discipline Topics')).toHaveAttribute('aria-expanded', 'false');
 
     // Submitting (Enter / Search/Enter) initiates search -> auto-expands and enables all 5 sections
     fireEvent.submit(keywordInput.closest('form')!);
@@ -267,7 +267,7 @@ describe('FilterSidebar Explore/Search mode switcher and carousel', () => {
     expect(getSectionButton('Semantic Search')).toHaveAttribute('aria-expanded', 'false');
     expect(getSectionButton('Certification')).toHaveAttribute('aria-expanded', 'true');
     expect(getSectionButton('Certification')).not.toBeDisabled();
-    expect(getSectionButton('Question Bank')).toHaveAttribute('aria-expanded', 'true');
+    expect(getSectionButton('Discipline Topics')).toHaveAttribute('aria-expanded', 'true');
     expect(getSectionButton("Bloom's Taxonomy Level")).toHaveAttribute('aria-expanded', 'true');
     expect(getSectionButton('Difficulty')).toHaveAttribute('aria-expanded', 'true');
     expect(getSectionButton('Question Type')).toHaveAttribute('aria-expanded', 'true');
@@ -284,7 +284,7 @@ describe('FilterSidebar Explore/Search mode switcher and carousel', () => {
     expect(getSectionButton('Semantic Search')).toHaveAttribute('aria-expanded', 'false');
     expect(getSectionButton('Certification')).toHaveAttribute('aria-expanded', 'true');
     expect(getSectionButton('Certification')).not.toBeDisabled();
-    expect(getSectionButton('Question Bank')).toHaveAttribute('aria-expanded', 'false');
+    expect(getSectionButton('Discipline Topics')).toHaveAttribute('aria-expanded', 'false');
     expect(getSectionButton("Bloom's Taxonomy Level")).toHaveAttribute('aria-expanded', 'false');
     expect(getSectionButton('Difficulty')).toHaveAttribute('aria-expanded', 'false');
     expect(getSectionButton('Question Type')).toHaveAttribute('aria-expanded', 'false');
@@ -304,7 +304,7 @@ describe('FilterSidebar Explore/Search mode switcher and carousel', () => {
     expect(getSectionButton('Keyword Search')).toHaveAttribute('aria-expanded', 'false');
     expect(getSectionButton('Certification')).toHaveAttribute('aria-expanded', 'true');
     expect(getSectionButton('Certification')).not.toBeDisabled();
-    expect(getSectionButton('Question Bank')).toHaveAttribute('aria-expanded', 'true');
+    expect(getSectionButton('Discipline Topics')).toHaveAttribute('aria-expanded', 'true');
     expect(getSectionButton("Bloom's Taxonomy Level")).toHaveAttribute('aria-expanded', 'true');
     expect(getSectionButton('Difficulty')).toHaveAttribute('aria-expanded', 'true');
     expect(getSectionButton('Question Type')).toHaveAttribute('aria-expanded', 'true');
@@ -315,7 +315,7 @@ describe('FilterSidebar Explore/Search mode switcher and carousel', () => {
 
     expect(getSectionButton('Keyword Search')).toHaveAttribute('aria-expanded', 'false');
     expect(getSectionButton('Semantic Search')).toHaveAttribute('aria-expanded', 'true');
-    expect(getSectionButton('Question Bank')).toHaveAttribute('aria-expanded', 'false');
+    expect(getSectionButton('Discipline Topics')).toHaveAttribute('aria-expanded', 'false');
     expect(getSectionButton("Bloom's Taxonomy Level")).toHaveAttribute('aria-expanded', 'false');
     expect(getSectionButton('Difficulty')).toHaveAttribute('aria-expanded', 'false');
     expect(getSectionButton('Question Type')).toHaveAttribute('aria-expanded', 'false');
@@ -523,8 +523,8 @@ describe('FilterSidebar Explore/Search mode switcher and carousel', () => {
 
     expect(getSectionButton('Certification')).toHaveAttribute('aria-expanded', 'true');
     expect(getSectionButton('Certification')).not.toBeDisabled();
-    expect(getSectionButton('Question Bank')).toHaveAttribute('aria-expanded', 'true');
-    expect(getSectionButton('Question Bank')).not.toBeDisabled();
+    expect(getSectionButton('Discipline Topics')).toHaveAttribute('aria-expanded', 'true');
+    expect(getSectionButton('Discipline Topics')).not.toBeDisabled();
 
     for (const title of ["Bloom's Taxonomy Level", 'Difficulty', 'Question Type', 'Marks']) {
       const btn = getSectionButton(title);
@@ -554,8 +554,8 @@ describe('FilterSidebar Explore/Search mode switcher and carousel', () => {
 
     expect(getSectionButton('Certification')).toHaveAttribute('aria-expanded', 'true');
     expect(getSectionButton('Certification')).not.toBeDisabled();
-    expect(getSectionButton('Question Bank')).toHaveAttribute('aria-expanded', 'true');
-    expect(getSectionButton('Question Bank')).not.toBeDisabled();
+    expect(getSectionButton('Discipline Topics')).toHaveAttribute('aria-expanded', 'true');
+    expect(getSectionButton('Discipline Topics')).not.toBeDisabled();
     for (const title of ["Bloom's Taxonomy Level", 'Difficulty', 'Question Type', 'Marks']) {
       const btn = getSectionButton(title);
       expect(btn).toHaveAttribute('aria-expanded', 'false');

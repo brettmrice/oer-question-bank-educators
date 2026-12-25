@@ -19,6 +19,13 @@ export function getLearnerApiBaseUrl(): string | null {
   return cleanEnvUrl(import.meta.env.VITE_LEARNER_API_URL);
 }
 
+export function getEducatorAppBaseUrl(): string {
+  return (
+    cleanEnvUrl(import.meta.env.VITE_EDUCATOR_APP_URL) ??
+    (import.meta.env.DEV ? 'http://localhost:5173' : 'https://educators.mlsascp.prof')
+  );
+}
+
 export function getLearnerAppBaseUrl(): string {
   return (
     cleanEnvUrl(import.meta.env.VITE_LEARNER_APP_URL) ??

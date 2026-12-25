@@ -390,6 +390,7 @@ export function AssessmentsHubView({
           ref={subViewSlider.containerRef}
           role="tablist"
           aria-label="Assessment Builder Mode"
+          data-tour-id="learner-assessments-toggle"
           className="relative inline-flex items-center gap-1 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface-blur)] p-1 shadow-xs backdrop-blur-md"
         >
           <SlidingPillIndicator
@@ -438,6 +439,7 @@ export function AssessmentsHubView({
 
       {/* Viewport-fitted centered config card */}
       <div
+        data-tour-id="learner-assessments-config"
         className={cn(
           'relative mt-1 flex w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] shadow-sm',
           effectiveHasBottomBanner
