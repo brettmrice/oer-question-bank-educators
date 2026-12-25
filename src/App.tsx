@@ -2504,6 +2504,40 @@ export function App(): React.ReactElement {
     [manifest, adaptivePresetId, refreshWorkspace, handleManageQuizChange, showNotice],
   );
 
+  const handleCloneQuiz = useCallback(
+    async (quiz: QuizWorkspaceRecord) => {
+      try {
+        const existing = await listQuizzes();
+        const cloneName = makeUniqueQuizName(
+          quiz.name,
+          existing.map((q) => q.name),
+          { suffixLabel: 'Copy' },
+        );
+        const clonedStructure = quiz.structure
+          ? (JSON.parse(JSON.stringify(quiz.structure)) as QuizStructure)
+          : undefined;
+        const created = await createQuiz(cloneName, quiz.description, {
+          questionIds: [...quiz.questionIds],
+          topicCodes: quiz.topicCodes ? [...quiz.topicCodes] : undefined,
+          customPoints: { ...quiz.customPoints },
+          structure: clonedStructure,
+          tags: quiz.tags ? [...quiz.tags] : undefined,
+          activate: true,
+        });
+        await refreshWorkspace(created.id);
+        handleManageQuizChange(created.id);
+        showNotice(`Cloned "${quiz.name}" as "${created.name}".`);
+      } catch (err) {
+        showNotice(
+          err instanceof Error
+            ? `Failed to clone quiz: ${err.message}`
+            : 'Failed to clone quiz.',
+        );
+      }
+    },
+    [refreshWorkspace, handleManageQuizChange, showNotice],
+  );
+
   const openEducatorRemixInManager = useCallback(
     async (
       payload: PrebuiltSharePayload,
@@ -3470,6 +3504,7 @@ export function App(): React.ReactElement {
             </div>
           }
         >
+        <div data-tour-id="educator-courses-root" className="contents">
           <CoursesLearnersView
             githubToken={githubSession?.accessToken ?? null}
             githubSession={githubSession}
@@ -3491,6 +3526,7 @@ export function App(): React.ReactElement {
             onExit={() => setActiveView('explore')}
             onNotice={showNotice}
           />
+        </div>
         </Suspense>
       ) : activeView === 'adaptive' && adaptiveSession && manifest ? (
         <Suspense
@@ -3609,6 +3645,7 @@ export function App(): React.ReactElement {
             </button>
 
             <div
+              data-tour-id="filter-sidebar"
               inert={effectiveSidebarCollapsed}
               className={`flex h-full w-80 flex-col transition-all duration-300 ease-in-out ${
                 effectiveSidebarCollapsed
@@ -4334,6 +4371,7 @@ export function App(): React.ReactElement {
                   : 'translate-x-0 opacity-100'
               }`}
             >
+              <div data-tour-id="quiz-builder-sidebar" className="contents">
               <QuizBuilderSidebar
                 manifest={manifest}
                 quizzes={quizzes}
@@ -4343,6 +4381,7 @@ export function App(): React.ReactElement {
                 onCreateQuiz={handleCreateQuizInline}
                 onPreviewPrebuilt={handlePracticePrebuilt}
                 onClonePrebuilt={handleClonePrebuilt}
+                onCloneQuiz={handleCloneQuiz}
                 onInspectAdaptiveDiscipline={(code) => handleInspectAdaptiveDiscipline(code, false)}
                 onRenameQuiz={handleRenameQuizInline}
                 onDeleteQuiz={handleDeleteQuizInline}
@@ -4377,6 +4416,7 @@ export function App(): React.ReactElement {
                 onCollapse={() => setQuizSidebarCollapsed(true)}
                 onModeChange={handleQuizBuilderModeChange}
               />
+              </div>
             </div>
           </aside>
         </div>
@@ -4410,6 +4450,7 @@ export function App(): React.ReactElement {
               </Button>
             </div>
             <div className="flex h-[75vh] max-h-[640px] min-h-0 flex-col gap-4 px-4 pb-4">
+              <div data-tour-id="quiz-builder-sidebar" className="contents">
               <QuizBuilderSidebar
                 manifest={manifest}
                 quizzes={quizzes}
@@ -4422,6 +4463,7 @@ export function App(): React.ReactElement {
                   await handlePracticePrebuilt(item);
                 }}
                 onClonePrebuilt={handleClonePrebuilt}
+                onCloneQuiz={handleCloneQuiz}
                 onInspectAdaptiveDiscipline={(code) => handleInspectAdaptiveDiscipline(code, true)}
                 onRenameQuiz={handleRenameQuizInline}
                 onDeleteQuiz={handleDeleteQuizInline}
@@ -4456,6 +4498,7 @@ export function App(): React.ReactElement {
                 onNotice={showNotice}
                 onWorkspaceChanged={refreshWorkspace}
               />
+              </div>
             </div>
           </div>
         </div>

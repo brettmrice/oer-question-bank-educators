@@ -3,18 +3,18 @@ import {
   Check,
   Copy,
   Download,
-  ExternalLink,
   FileArchive,
   FileCode,
   FileJson,
   FileText,
+  GitBranch,
   GraduationCap,
+  Loader2,
   Printer,
   Send,
   Shuffle,
 } from 'lucide-react';
 import { AssignQuizModal } from '@/components/courses/AssignQuizModal';
-import { LocalOnlyGitHubButton } from '@/components/LocalOnlyGitHubButton';
 import { OverflowBlurScrollArea } from '@/components/ui/OverflowBlurScrollArea';
 import { Button, Card } from '@/components/ui/primitives';
 import { useQuizFileExporters } from '@/hooks/useQuizFileExporters';
@@ -22,7 +22,6 @@ import type { QuizWorkspaceRecord } from '@/lib/db';
 import { triggerTextDownload } from '@/lib/exporters/download';
 import type { GitHubSession } from '@/lib/githubAuth';
 import {
-  buildPrebuiltCatalogIssueUrl,
   encodePrebuiltHashUrl,
   type PrebuiltSharePayload,
 } from '@/lib/prebuiltShare';
@@ -47,6 +46,7 @@ export interface QuizSidebarExportPanelProps {
   backupStatus?: BackupStatus | null;
   onBack?: () => void;
   onOpenLocalOnlyModal?: () => void;
+  onCloneToMyQuizzes?: () => void | Promise<void>;
   onNotice?: (msg: string) => void;
 }
 
@@ -64,10 +64,12 @@ export function QuizSidebarExportPanel({
   githubAuthBusy = false,
   backupStatus = null,
   onOpenLocalOnlyModal,
+  onCloneToMyQuizzes,
   onNotice,
 }: QuizSidebarExportPanelProps): React.ReactElement {
   const [copiedMode, setCopiedMode] = useState<'educator' | 'practice' | null>(null);
   const [assignModalOpen, setAssignModalOpen] = useState(false);
+  const [cloning, setCloning] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
 
   const remixedOverrides = useMemo(() => {
@@ -216,6 +218,20 @@ export function QuizSidebarExportPanel({
     onNotice?.(`Exported "${quiz.name}" as JSON.`);
   };
 
+  const handleCloneClick = async () => {
+    if (!onCloneToMyQuizzes || cloning) return;
+    setCloning(true);
+    try {
+      await onCloneToMyQuizzes();
+    } finally {
+      setCloning(false);
+    }
+  };
+
+  useEffect(() => {
+    setAssignModalOpen(false);
+  }, [quiz?.id]);
+
   const formatButtonClass = 'w-full justify-between px-2.5 text-xs h-8 font-medium';
 
   return (
@@ -223,6 +239,20 @@ export function QuizSidebarExportPanel({
       aria-label="Export Quiz"
       className="flex h-full min-h-0 w-full flex-col overflow-hidden"
     >
+      <div
+        className={cn(
+          'flex h-full min-h-0 w-[200%] transition-transform duration-300 ease-in-out motion-reduce:transition-none',
+          assignModalOpen ? '-translate-x-1/2' : 'translate-x-0',
+        )}
+      >
+        <div
+          inert={assignModalOpen}
+          aria-hidden={assignModalOpen}
+          className={cn(
+            'flex h-full min-h-0 w-1/2 shrink-0 flex-col',
+            assignModalOpen && 'pointer-events-none',
+          )}
+        >
       <OverflowBlurScrollArea
         fadeSurface="surface"
         className="min-h-0 flex-1"
@@ -230,7 +260,9 @@ export function QuizSidebarExportPanel({
       >
         <div className="space-y-1.5">
           <div className="text-[10px] font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
-            LMS &amp; QTI
+            <span data-tour-id="quiz-share-lms" className="relative inline-block">
+              LMS &amp; QTI
+            </span>
           </div>
           {hasGroups && (
             <div className="rounded-lg border border-indigo-200 dark:border-indigo-800/70 bg-indigo-50/50 dark:bg-indigo-950/30 p-2 space-y-1.5">
@@ -415,7 +447,9 @@ export function QuizSidebarExportPanel({
 
         <div className="space-y-1.5">
           <div className="text-[10px] font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
-            Documents &amp; Print
+            <span data-tour-id="quiz-share-documents" className="relative inline-block">
+              Documents &amp; Print
+            </span>
           </div>
           <div className="space-y-1.5">
             <Button
@@ -475,7 +509,9 @@ export function QuizSidebarExportPanel({
 
         <div className="space-y-1.5">
           <div className="text-[10px] font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
-            Share &amp; Backup
+            <span data-tour-id="quiz-share-backup" className="relative inline-block">
+              Share &amp; Backup
+            </span>
           </div>
           <div className="space-y-1.5">
             <Button
@@ -503,22 +539,6 @@ export function QuizSidebarExportPanel({
               type="button"
               variant="outline"
               size="sm"
-              disabled={
-                loading ||
-                !quiz ||
-                (quiz.questionIds.length === 0 && !hasPoolBackedGroups(quiz.structure))
-              }
-              onClick={() => setAssignModalOpen(true)}
-              className="w-full justify-start gap-1.5 px-2.5 text-xs h-8 font-medium"
-            >
-              <Send className="h-3.5 w-3.5 shrink-0 text-indigo-600" />
-              <span className="truncate">Assign to Linked Course</span>
-            </Button>
-
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
               disabled={!sharePayload}
               onClick={() => void handleCopyShareUrl('practice')}
               className="w-full justify-start gap-1.5 px-2.5 text-xs h-8 font-medium"
@@ -534,6 +554,44 @@ export function QuizSidebarExportPanel({
                   <span className="truncate">Copy Student Practice Link</span>
                 </>
               )}
+            </Button>
+
+            {onCloneToMyQuizzes && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={!quiz || cloning}
+                onClick={() => void handleCloneClick()}
+                className={formatButtonClass}
+              >
+                <span className="flex items-center gap-1.5 min-w-0">
+                  {cloning ? (
+                    <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-indigo-600 dark:text-indigo-400" />
+                  ) : (
+                    <GitBranch className="h-3.5 w-3.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
+                  )}
+                  <span className="truncate">
+                    {cloning ? 'Cloning to My Quizzes...' : 'Clone to My Quizzes'}
+                  </span>
+                </span>
+              </Button>
+            )}
+
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={
+                loading ||
+                !quiz ||
+                (quiz.questionIds.length === 0 && !hasPoolBackedGroups(quiz.structure))
+              }
+              onClick={() => setAssignModalOpen(true)}
+              className="w-full justify-start gap-1.5 px-2.5 text-xs h-8 font-medium"
+            >
+              <Send className="h-3.5 w-3.5 shrink-0 text-indigo-600" />
+              <span className="truncate">Assign to Linked Course</span>
             </Button>
 
             <Button
@@ -554,51 +612,41 @@ export function QuizSidebarExportPanel({
             </Button>
           </div>
         </div>
+      </OverflowBlurScrollArea>
+        </div>
 
-        <div className="border-t border-[var(--border-color)] pt-2 space-y-1.5">
-          <div className="text-[10px] font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
-            Community Share
-          </div>
-          {githubSession ? (
-            sharePayload && (
-              <a
-                href={buildPrebuiltCatalogIssueUrl(sharePayload)}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex h-8 w-full items-center justify-start gap-1.5 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--cream-surface-soft)] transition-colors"
-              >
-                <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span className="truncate">Submit to Community Catalog</span>
-              </a>
-            )
-          ) : (
-            <LocalOnlyGitHubButton
-              onClick={onOpenLocalOnlyModal}
+        <div
+          inert={!assignModalOpen}
+          aria-hidden={!assignModalOpen}
+          className={cn(
+            'flex h-full min-h-0 w-1/2 shrink-0 flex-col',
+            !assignModalOpen && 'pointer-events-none',
+          )}
+        >
+          {quiz && (
+            <AssignQuizModal
+              variant="embedded"
+              open={assignModalOpen}
+              onClose={() => setAssignModalOpen(false)}
+              githubToken={githubSession?.accessToken ?? null}
+              githubSession={githubSession}
+              manifest={manifest}
+              quizTitle={quiz.name}
+              quizDescription={quiz.description}
+              questionIds={quiz.questionIds}
+              customPoints={quiz.customPoints}
+              structure={quiz.structure}
+              questions={questions}
+              questionOverrides={remixedOverrides}
+              onAssigned={onNotice}
+              onOpenLocalOnlyModal={onOpenLocalOnlyModal}
               githubAuthBusy={githubAuthBusy}
               unsyncedCount={unsyncedCount}
               unsyncedTooltip={unsyncedTooltip}
-              className="mx-auto flex w-fit h-8 text-xs justify-center"
             />
           )}
         </div>
-      </OverflowBlurScrollArea>
-      {quiz && (
-        <AssignQuizModal
-          open={assignModalOpen}
-          onClose={() => setAssignModalOpen(false)}
-          githubToken={githubSession?.accessToken ?? null}
-          githubSession={githubSession}
-          manifest={manifest}
-          quizTitle={quiz.name}
-          quizDescription={quiz.description}
-          questionIds={quiz.questionIds}
-          customPoints={quiz.customPoints}
-          structure={quiz.structure}
-          questions={questions}
-          questionOverrides={remixedOverrides}
-          onAssigned={onNotice}
-        />
-      )}
+      </div>
     </Card>
   );
 }

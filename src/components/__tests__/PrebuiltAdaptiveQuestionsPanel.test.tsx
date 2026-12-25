@@ -167,7 +167,7 @@ describe('PrebuiltAdaptiveQuestionsPanel', () => {
 
     // Updated read-only clone notice
     expect(screen.getByText(/cannot be modified directly/i)).toBeInTheDocument();
-    expect(screen.getByText(/create an editable grouped quiz with the same/i)).toBeInTheDocument();
+    expect(screen.getByText(/to create an editable quiz/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Clone to My Quizzes/i })).toBeInTheDocument();
 
     const bbCard = document.querySelector('[data-discipline-pull-card="BB"]') as HTMLElement;

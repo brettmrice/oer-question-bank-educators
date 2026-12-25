@@ -3143,7 +3143,7 @@ export const QuizQuestionsPanel = React.memo(function QuizQuestionsPanel({
             <Info className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400 mt-0.5" />
             <span>
               <strong>Pre-Built Quiz (Read-Only):</strong> Pre-Built quizzes cannot be modified
-              directly. Clone this quiz into <strong>My Quizzes</strong> prior to making any changes.
+              directly. Clone this quiz into <strong>My Quizzes</strong> to create an editable quiz
             </span>
           </div>
           {readOnlyPrebuilt.onClone && (

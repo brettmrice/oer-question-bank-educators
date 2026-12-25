@@ -1901,7 +1901,7 @@ describe('QuizBuilderSidebar', () => {
       },
     };
 
-    const { rerender, props } = renderSidebar({
+    renderSidebar({
       quizzes: [groupedQuiz, mockQuizzes[1]],
       managedQuizId: 'quiz-1',
       onManageQuizChange: vi.fn(),
@@ -2023,68 +2023,14 @@ describe('QuizBuilderSidebar', () => {
     const parsedPractice = parsePrebuiltLocationHash(writeText.mock.calls[1][0] as string);
     expect(parsedPractice?.mode).toBe('practice');
 
-    // Static Community Share section (no collapsible toggle, no inputs, no CC0 notice)
-    expect(within(exportCard).getByText('Community Share')).toBeInTheDocument();
-    expect(
-      within(exportCard).queryByRole('button', { name: /Community Share/i }),
-    ).not.toBeInTheDocument();
-    expect(
-      within(exportCard).queryByRole('button', { name: /Advanced Share/i }),
-    ).not.toBeInTheDocument();
-    expect(within(exportCard).queryByLabelText('Share author')).not.toBeInTheDocument();
-    expect(within(exportCard).queryByLabelText('Share institution')).not.toBeInTheDocument();
-    expect(within(exportCard).queryByLabelText('Share tags')).not.toBeInTheDocument();
-    expect(
-      within(exportCard).queryByText(/CC0 1\.0 Public Domain/i),
-    ).not.toBeInTheDocument();
-
-    // Logged out: shows Local Only — GitHub Login button, hides Submit to Community Catalog
+    // Community Share section removed from My Quizzes export panel
+    expect(within(exportCard).queryByText('Community Share')).not.toBeInTheDocument();
     expect(
       within(exportCard).queryByRole('link', { name: /Submit to Community Catalog/i }),
-    ).not.toBeInTheDocument();
-    const localOnlyBtn = within(exportCard).getByRole('button', {
-      name: /Local Only — GitHub Login/i,
-    });
-    await user.click(localOnlyBtn);
-    expect(onOpenLocalOnlyModal).toHaveBeenCalledTimes(1);
-
-    // Logged in: shows only Submit to Community Catalog link with author from GitHub profile
-    rerender(
-      <QuizBuilderSidebar
-        {...props}
-        quizzes={[groupedQuiz, mockQuizzes[1]]}
-        managedQuizId="quiz-1"
-        managedQuestions={mockQuizQuestions}
-        managedQuestionsLoading={false}
-        onOpenLocalOnlyModal={onOpenLocalOnlyModal}
-        onNotice={onNotice}
-        githubSession={{
-          accessToken: 'tok-123',
-          username: 'faculty',
-          name: 'Faculty User',
-          avatarUrl: 'https://example.org/avatar.png',
-          scopes: ['gist'],
-          connectedAt: '2026-01-01T00:00:00.000Z',
-          authMethod: 'pat',
-        }}
-      />,
-    );
-
-    expect(
-      within(exportCard).queryByRole('button', { name: /Local Only — GitHub Login/i }),
     ).not.toBeInTheDocument();
     expect(
       within(exportCard).queryByRole('button', { name: /Publish Public Pre-Built Gist/i }),
     ).not.toBeInTheDocument();
-    expect(
-      within(exportCard).queryByText(/CC0 1\.0 Public Domain/i),
-    ).not.toBeInTheDocument();
-
-    const catalogLink = within(exportCard).getByRole('link', {
-      name: /Submit to Community Catalog/i,
-    });
-    expect(catalogLink).toHaveAttribute('href', expect.stringContaining('github.com'));
-    expect(catalogLink).toHaveAttribute('href', expect.stringContaining('Faculty%20User'));
   });
 
   it('renders a separate trash button in the Manage column and confirms before deleting', async () => {
@@ -2835,8 +2781,8 @@ describe('QuizBuilderSidebar', () => {
     const myQuizzesTab = screen.getByRole('tab', { name: /My Quizzes/i });
     const prebuiltsTab = screen.getByRole('tab', { name: /Pre-Builts/i });
 
-    expect(myQuizzesTab.parentElement).toBe(tablist);
-    expect(prebuiltsTab.parentElement).toBe(tablist);
+    expect(myQuizzesTab.closest('[role="tablist"]')).toBe(tablist);
+    expect(prebuiltsTab.closest('[role="tablist"]')).toBe(tablist);
     expect(myQuizzesTab).toHaveClass('min-h-[58px]', 'rounded-xl', 'shadow-2xs');
     expect(prebuiltsTab).toHaveClass('min-h-[58px]', 'rounded-xl', 'shadow-2xs');
 

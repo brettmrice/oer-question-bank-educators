@@ -31,8 +31,8 @@ import {
   X,
 } from 'lucide-react';
 import { MyQuizzesClipboardIcon } from '@/components/MyQuizzesClipboardIcon';
-import { PrebuiltAdaptiveExportPanel } from '@/components/PrebuiltAdaptiveExportPanel';
 import { PrebuiltsLayersIcon } from '@/components/PrebuiltsLayersIcon';
+import { buildStructureFromAdaptivePrebuilt } from '@/lib/poolGroupSampler';
 import { PreviewEyeIcon } from '@/components/PreviewEyeIcon';
 import { QuizActiveMorphIcon } from '@/components/QuizActiveMorphIcon';
 import { ReturnChevronsIcon, ReturnFinishLine } from '@/components/ReturnChevronsIcon';
@@ -186,6 +186,7 @@ export interface QuizBuilderSidebarProps {
     item: PreBuiltQuizSummary,
     overrideQuestionCount?: number,
   ) => void | Promise<void>;
+  onCloneQuiz?: (quiz: QuizWorkspaceRecord) => void | Promise<void>;
   onInspectAdaptiveDiscipline?: (disciplineCode: string) => void;
   onRenameQuiz?: (quizId: string, name: string) => void | Promise<void>;
   onDeleteQuiz?: (quizId: string) => void | Promise<void>;
@@ -474,6 +475,7 @@ export function QuizBuilderSidebar({
   onCreateQuiz,
   onPreviewPrebuilt,
   onClonePrebuilt,
+  onCloneQuiz,
   onInspectAdaptiveDiscipline,
   onRenameQuiz,
   onDeleteQuiz,
@@ -762,6 +764,33 @@ export function QuizBuilderSidebar({
   const renderedManagedPrebuilt =
     effectiveManagedPrebuilt ?? (viewTransition ? exitingManagedPrebuiltRef.current : null);
   const isManagedPrebuiltAdaptive = isAdaptivePrebuilt(renderedManagedPrebuilt);
+  const adaptiveExportQuiz = useMemo<QuizWorkspaceRecord | null>(() => {
+    if (!renderedManagedPrebuilt || !isManagedPrebuiltAdaptive) return null;
+    const builtStructure = manifest
+      ? buildStructureFromAdaptivePrebuilt(renderedManagedPrebuilt, manifest, adaptivePresetId)
+          .structure
+      : undefined;
+    return {
+      id: renderedManagedPrebuilt.id,
+      name: renderedManagedPrebuilt.title,
+      description: renderedManagedPrebuilt.description,
+      questionIds: [],
+      customPoints: renderedManagedPrebuilt.customPoints ?? {},
+      ...(builtStructure ? { structure: builtStructure } : {}),
+      tags: renderedManagedPrebuilt.tags,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+  }, [renderedManagedPrebuilt, isManagedPrebuiltAdaptive, manifest, adaptivePresetId]);
+  const adaptiveTargetCount = useMemo(() => {
+    const cfg = renderedManagedPrebuilt?.adaptiveConfig;
+    if (!cfg) return undefined;
+    const activePreset =
+      cfg.presets.find((p) => p.id === adaptivePresetId) ??
+      cfg.presets.find((p) => p.id === cfg.defaultPresetId) ??
+      cfg.presets[0];
+    return activePreset?.questionCount;
+  }, [renderedManagedPrebuilt, adaptivePresetId]);
   const prebuiltAdaptiveQuotas = useMemo(() => {
     const cfg = renderedManagedPrebuilt?.adaptiveConfig;
     if (!cfg) return {};
@@ -2606,55 +2635,59 @@ export function QuizBuilderSidebar({
 
         {/* Mode Toggle Buttons */}
         <div className="grid w-full shrink-0 grid-cols-2 gap-3" role="tablist" aria-label="Quiz Builder mode">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeMode === 'myQuizzes'}
-            onMouseEnter={() => setMyQuizzesHovered(true)}
-            onMouseLeave={() => setMyQuizzesHovered(false)}
-            onClick={() => handleModeChange('myQuizzes')}
-            className={cn(
-              'relative inline-flex min-h-[58px] w-full items-center justify-center gap-1.5 overflow-hidden rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-3 text-sm font-medium text-[var(--text-primary)] shadow-2xs transition-colors cursor-pointer hover:bg-[var(--cream-surface-soft)] hover:border-[var(--cream-border)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600',
-              activeMode === 'myQuizzes' &&
-                'bg-[var(--cream-surface)] text-[var(--cream-text)] border-[var(--cream-border)] hover:bg-[var(--cream-surface-hover)] font-semibold',
-            )}
-          >
-            <MyQuizzesClipboardIcon
-              hovered={myQuizzesHovered}
-              isSelected={activeMode === 'myQuizzes'}
-              active={sidebarView === 'list'}
-              className="h-4 w-4 shrink-0"
-            />
-            <span className="truncate">My Quizzes</span>
-            {unsyncedCount > 0 && (
-              <span
-                title={`${unsyncedCount} unsaved change(s) since last backup`}
-                aria-label={`${unsyncedCount} unsaved changes`}
-                className="absolute top-2 right-2 h-2 w-2 rounded-full bg-amber-500"
+          <div data-tour-id="quiz-tab-my-quizzes" className="relative">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeMode === 'myQuizzes'}
+              onMouseEnter={() => setMyQuizzesHovered(true)}
+              onMouseLeave={() => setMyQuizzesHovered(false)}
+              onClick={() => handleModeChange('myQuizzes')}
+              className={cn(
+                'relative inline-flex min-h-[58px] w-full items-center justify-center gap-1.5 overflow-hidden rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-3 text-sm font-medium text-[var(--text-primary)] shadow-2xs transition-colors cursor-pointer hover:bg-[var(--cream-surface-soft)] hover:border-[var(--cream-border)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600',
+                activeMode === 'myQuizzes' &&
+                  'bg-[var(--cream-surface)] text-[var(--cream-text)] border-[var(--cream-border)] hover:bg-[var(--cream-surface-hover)] font-semibold',
+              )}
+            >
+              <MyQuizzesClipboardIcon
+                hovered={myQuizzesHovered}
+                isSelected={activeMode === 'myQuizzes'}
+                active={sidebarView === 'list'}
+                className="h-4 w-4 shrink-0"
               />
-            )}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeMode === 'prebuilts'}
-            onMouseEnter={() => setPrebuiltsHovered(true)}
-            onMouseLeave={() => setPrebuiltsHovered(false)}
-            onClick={() => handleModeChange('prebuilts')}
-            className={cn(
-              'inline-flex min-h-[58px] w-full items-center justify-center gap-1.5 overflow-hidden rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-3 text-sm font-medium text-[var(--text-primary)] shadow-2xs transition-colors cursor-pointer hover:bg-[var(--cream-surface-soft)] hover:border-[var(--cream-border)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600',
-              activeMode === 'prebuilts' &&
-                'bg-[var(--cream-surface)] text-[var(--cream-text)] border-[var(--cream-border)] hover:bg-[var(--cream-surface-hover)] font-semibold',
-            )}
-          >
-            <PrebuiltsLayersIcon
-              hovered={prebuiltsHovered}
-              isSelected={activeMode === 'prebuilts'}
-              active={sidebarView === 'list'}
-              className="h-4 w-4 shrink-0"
-            />
-            <span className="truncate">Pre-Builts</span>
-          </button>
+              <span className="truncate">My Quizzes</span>
+              {unsyncedCount > 0 && (
+                <span
+                  title={`${unsyncedCount} unsaved change(s) since last backup`}
+                  aria-label={`${unsyncedCount} unsaved changes`}
+                  className="absolute top-2 right-2 h-2 w-2 rounded-full bg-amber-500"
+                />
+              )}
+            </button>
+          </div>
+          <div data-tour-id="quiz-tab-prebuilts" className="relative">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeMode === 'prebuilts'}
+              onMouseEnter={() => setPrebuiltsHovered(true)}
+              onMouseLeave={() => setPrebuiltsHovered(false)}
+              onClick={() => handleModeChange('prebuilts')}
+              className={cn(
+                'inline-flex min-h-[58px] w-full items-center justify-center gap-1.5 overflow-hidden rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-3 text-sm font-medium text-[var(--text-primary)] shadow-2xs transition-colors cursor-pointer hover:bg-[var(--cream-surface-soft)] hover:border-[var(--cream-border)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600',
+                activeMode === 'prebuilts' &&
+                  'bg-[var(--cream-surface)] text-[var(--cream-text)] border-[var(--cream-border)] hover:bg-[var(--cream-surface-hover)] font-semibold',
+              )}
+            >
+              <PrebuiltsLayersIcon
+                hovered={prebuiltsHovered}
+                isSelected={activeMode === 'prebuilts'}
+                active={sidebarView === 'list'}
+                className="h-4 w-4 shrink-0"
+              />
+              <span className="truncate">Pre-Builts</span>
+            </button>
+          </div>
         </div>
 
         {/* Vertical-Filling Cards with Horizontal Sliding Track */}
@@ -2683,7 +2716,7 @@ export function QuizBuilderSidebar({
               <div
                 inert={activeMode !== 'myQuizzes'}
                 className={cn(
-                  'flex h-full min-h-0 px-1.5',
+                  'relative flex h-full min-h-0 px-1.5',
                   isTransitioning ? 'w-1/2 shrink-0' : 'w-full',
                   activeMode !== 'myQuizzes' && 'pointer-events-none',
                 )}
@@ -2693,7 +2726,10 @@ export function QuizBuilderSidebar({
                   aria-label="My Quizzes"
                   className="flex h-full min-h-0 w-full flex-col overflow-hidden"
                 >
-                  <div className="shrink-0 border-b border-[var(--border-color)] bg-[var(--bg-primary)]/30 px-2.5 py-1.5">
+                  <div
+                    data-tour-id="quiz-my-list"
+                    className="relative z-20 shrink-0 border-b border-[var(--border-color)] bg-[var(--bg-primary)]/30 px-2.5 py-1.5"
+                  >
                     <div className="flex items-center gap-1.5">
                       <div className="flex w-9 shrink-0 items-center justify-center">
                         <button
@@ -2937,7 +2973,10 @@ export function QuizBuilderSidebar({
                   aria-label="Pre-Builts"
                   className="flex h-full min-h-0 w-full flex-col overflow-hidden"
                 >
-                  <div className="shrink-0 p-2.5 pb-1.5">
+                  <div
+                    data-tour-id="quiz-prebuilts-list"
+                    className="relative z-20 shrink-0 p-2.5 pb-1.5"
+                  >
                     <div className="relative">
                       <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-[var(--text-secondary)]" />
                       <Input
@@ -3076,14 +3115,16 @@ export function QuizBuilderSidebar({
 
         {/* Bottom Persistent Static Card: New Quiz */}
         {!creatingQuiz ? (
-          <button
-            type="button"
-            onClick={() => setCreatingQuiz(true)}
-            className="inline-flex h-[58px] w-full shrink-0 items-center justify-center gap-1.5 rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-3 text-sm font-medium text-[var(--text-primary)] shadow-2xs transition-colors cursor-pointer hover:bg-[var(--cream-surface-soft)] hover:border-[var(--cream-border)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
-          >
-            <Plus className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" aria-hidden="true" />
-            New Quiz
-          </button>
+          <div data-tour-id="quiz-new-button" className="relative shrink-0">
+            <button
+              type="button"
+              onClick={() => setCreatingQuiz(true)}
+              className="inline-flex h-[58px] w-full shrink-0 items-center justify-center gap-1.5 rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-3 text-sm font-medium text-[var(--text-primary)] shadow-2xs transition-colors cursor-pointer hover:bg-[var(--cream-surface-soft)] hover:border-[var(--cream-border)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600"
+            >
+              <Plus className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" aria-hidden="true" />
+              New Quiz
+            </button>
+          </div>
         ) : (
           <Card className="shrink-0 p-3">
             <form onSubmit={handleCreateQuizSubmit} className="space-y-2">
@@ -3182,6 +3223,7 @@ export function QuizBuilderSidebar({
               {/* Top Card: Quiz Name + Rename (or Read-Only Pre-Built Title) */}
               <Card
                 ref={renameCardRef}
+                data-tour-id="quiz-manage-name-card"
                 onClick={canRenameQuizCard ? handleStartRename : undefined}
                 role={canRenameQuizCard ? 'button' : undefined}
                 tabIndex={canRenameQuizCard ? 0 : undefined}
@@ -3336,7 +3378,8 @@ export function QuizBuilderSidebar({
                         className="flex h-full min-h-0 w-full flex-col overflow-hidden"
                       >
                   <div
-                    className="shrink-0 border-b border-[var(--border-color)] bg-[var(--bg-primary)]/30 px-2 py-1.5"
+                    data-tour-id="quiz-manage-list-card"
+                    className="relative z-20 shrink-0 border-b border-[var(--border-color)] bg-[var(--bg-primary)]/30 px-2 py-1.5"
                     style={
                       manageScrollbarWidth > 0
                         ? { paddingRight: 8 + manageScrollbarWidth }
@@ -4479,6 +4522,7 @@ export function QuizBuilderSidebar({
                           type="button"
                           size="sm"
                           variant="outline"
+                          data-tour-id="quiz-manage-add-section"
                           onClick={() => void onAddQuizSection(managedQuiz.id)}
                           className="w-full text-xs"
                         >
@@ -4491,6 +4535,7 @@ export function QuizBuilderSidebar({
                           type="button"
                           size="sm"
                           variant="outline"
+                          data-tour-id="quiz-manage-add-group"
                           onClick={() => void onAddQuizGroup(managedQuiz.id, null)}
                           className="w-full text-xs"
                         >
@@ -4513,25 +4558,12 @@ export function QuizBuilderSidebar({
                         managePane !== 'export' && 'pointer-events-none',
                       )}
                     >
-                      {renderedManagedPrebuilt && isManagedPrebuiltAdaptive ? (
-                        <PrebuiltAdaptiveExportPanel
-                          prebuilt={renderedManagedPrebuilt}
-                          manifest={manifest}
-                          presetId={adaptivePresetId}
-                          onBack={() => handleManagePaneChange('questions')}
-                          onCloneStaticCopy={
-                            onClonePrebuilt
-                              ? (overrideCount) =>
-                                  onClonePrebuilt(renderedManagedPrebuilt, overrideCount)
-                              : undefined
-                          }
-                          onNotice={onNotice}
-                        />
-                      ) : (
-                        <QuizSidebarExportPanel
-                          quiz={
-                            renderedManagedPrebuilt
-                              ? {
+                      <QuizSidebarExportPanel
+                        quiz={
+                          renderedManagedPrebuilt
+                            ? isManagedPrebuiltAdaptive
+                              ? adaptiveExportQuiz
+                              : {
                                   id: renderedManagedPrebuilt.id,
                                   name: renderedManagedPrebuilt.title,
                                   description: renderedManagedPrebuilt.description,
@@ -4546,20 +4578,30 @@ export function QuizBuilderSidebar({
                                   createdAt: new Date().toISOString(),
                                   updatedAt: new Date().toISOString(),
                                 }
-                              : managedQuiz
-                          }
-                          questions={managedQuestions}
-                          manifest={manifest}
-                          activeGroupId={activeQuizGroupId}
-                          loading={questionsLoading}
-                          githubSession={githubSession}
-                          githubAuthBusy={githubAuthBusy}
-                          backupStatus={backupStatus}
-                          onOpenLocalOnlyModal={onOpenLocalOnlyModal}
-                          onBack={() => handleManagePaneChange('questions')}
-                          onNotice={onNotice}
-                        />
-                      )}
+                            : managedQuiz
+                        }
+                        questions={managedQuestions}
+                        manifest={manifest}
+                        activeGroupId={activeQuizGroupId}
+                        loading={questionsLoading}
+                        githubSession={githubSession}
+                        githubAuthBusy={githubAuthBusy}
+                        backupStatus={backupStatus}
+                        onOpenLocalOnlyModal={onOpenLocalOnlyModal}
+                        onCloneToMyQuizzes={
+                          renderedManagedPrebuilt && onClonePrebuilt
+                            ? () =>
+                                onClonePrebuilt(
+                                  renderedManagedPrebuilt,
+                                  isManagedPrebuiltAdaptive ? adaptiveTargetCount : undefined,
+                                )
+                            : managedQuiz && onCloneQuiz
+                              ? () => onCloneQuiz(managedQuiz)
+                              : undefined
+                        }
+                        onBack={() => handleManagePaneChange('questions')}
+                        onNotice={onNotice}
+                      />
                     </div>
                   )}
                 </div>
@@ -4618,6 +4660,7 @@ export function QuizBuilderSidebar({
                         )}
                         <button
                           type="button"
+                          data-tour-id="quiz-manage-preview"
                           disabled={isPreviewDisabled}
                           onMouseEnter={() => setPreviewHovered(true)}
                           onMouseLeave={() => setPreviewHovered(false)}
@@ -4650,6 +4693,7 @@ export function QuizBuilderSidebar({
                         </button>
                         <button
                           type="button"
+                          data-tour-id="quiz-manage-share"
                           aria-pressed={managePane === 'export'}
                           disabled={isShareDisabled}
                           onMouseEnter={() => setShareHovered(true)}
