@@ -6,6 +6,7 @@ import {
   Download,
   ExternalLink,
   FlaskConical,
+  LineChart,
   RefreshCw,
   ShieldCheck,
   Trash2,
@@ -16,6 +17,12 @@ import {
   TELEMETRY_LOCAL_MAX_AGE_DAYS,
   TELEMETRY_LOCAL_MAX_EVENTS,
 } from '@/config/telemetry';
+import {
+  getGoogleAnalyticsConfig,
+  isGaOptedOut,
+  setGaOptOut,
+  subscribeGaOptOut,
+} from '@/lib/googleAnalytics';
 import type { GitHubSession } from '@/lib/githubAuth';
 import {
   formatDiagnosticEventsJson,
@@ -49,6 +56,8 @@ export function TelemetrySettingsModal({
   onNotice,
 }: TelemetrySettingsModalProps): React.ReactElement | null {
   const [prefs, setPrefs] = useState(() => readTelemetryPrefs());
+  const [gaOptedOut, setGaOptedOutState] = useState(() => isGaOptedOut());
+  const gaConfig = getGoogleAnalyticsConfig();
   const [localCount, setLocalCount] = useState(0);
   const [unsyncedCount, setUnsyncedCount] = useState(0);
   const [includePastLocal, setIncludePastLocal] = useState(false);
@@ -149,6 +158,7 @@ export function TelemetrySettingsModal({
   }, [githubSession]);
 
   useEffect(() => subscribeTelemetryPrefs(setPrefs), []);
+  useEffect(() => subscribeGaOptOut(setGaOptedOutState), []);
 
   useEffect(() => {
     if (!open) return;
@@ -463,6 +473,55 @@ export function TelemetrySettingsModal({
             </div>
           </section>
         )}
+
+        <Separator />
+
+        <section className="space-y-2.5 rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)] p-3.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <LineChart className="h-4 w-4 text-[var(--text-secondary)]" />
+              <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+                Site Traffic Analytics (Google Analytics)
+              </h3>
+            </div>
+            <Badge
+              variant="outline"
+              className={
+                !gaConfig.configured
+                  ? 'border-[var(--border-color)] text-[var(--text-secondary)]'
+                  : gaOptedOut
+                    ? 'border-[var(--border-color)] text-[var(--text-secondary)]'
+                    : 'border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+              }
+            >
+              {!gaConfig.configured ? 'Not configured' : gaOptedOut ? 'Opted out' : 'Active'}
+            </Badge>
+          </div>
+          <p className="text-[11px] text-[var(--text-secondary)]">
+            Anonymous page-view and high-level feature metrics help us understand OER reach across
+            mlsascp.prof. Google Ads and personalization are permanently disabled, and no personal
+            data or typed text is collected. This setting is separate from the Research Study above
+            and syncs across mlsascp.prof apps.
+          </p>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={!gaConfig.configured}
+              onClick={() => {
+                const next = !gaOptedOut;
+                setGaOptOut(next);
+                onNotice?.(
+                  next
+                    ? 'Google Analytics opted out across mlsascp.prof.'
+                    : 'Google Analytics re-enabled across mlsascp.prof.',
+                );
+              }}
+            >
+              {gaOptedOut ? 'Enable' : 'Opt Out'}
+            </Button>
+          </div>
+        </section>
 
         <Separator />
 

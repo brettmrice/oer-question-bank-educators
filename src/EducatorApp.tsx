@@ -299,7 +299,7 @@ const SubscribedBankQuestionCard = memo(function SubscribedBankQuestionCard({
   return <QuestionCard {...cardProps} isFocused={isFocused} />;
 });
 
-export function App(): React.ReactElement {
+export function EducatorApp(): React.ReactElement {
   const { theme, toggleTheme } = useThemePreference({
     storageKey: 'oer_theme',
     legacyStorageKey: 'mls_oer_theme',
@@ -4789,4 +4789,4 @@ export function App(): React.ReactElement {
   );
 }
 
-export default App;
+export default EducatorApp;

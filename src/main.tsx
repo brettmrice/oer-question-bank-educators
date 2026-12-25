@@ -12,7 +12,7 @@ if (typeof document !== 'undefined') {
 
 const RootApp = isLearnerTarget
   ? lazy(() => import('@/learner/LearnerApp').then((mod) => ({ default: mod.LearnerApp })))
-  : lazy(() => import('@/App').then((mod) => ({ default: mod.App })));
+  : lazy(() => import('@/EducatorApp').then((mod) => ({ default: mod.EducatorApp })));
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

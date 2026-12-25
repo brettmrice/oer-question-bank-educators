@@ -1,4 +1,4 @@
-name: Deploy Static SPA to GitHub Pages
+name: Deploy Educators SPA to GitHub Pages
 
 on:
   push:
@@ -77,6 +77,7 @@ jobs:
           VITE_TELEMETRY_ENABLED: ${{ vars.VITE_TELEMETRY_ENABLED || 'false' }}
           VITE_TELEMETRY_API_URL: ${{ vars.VITE_TELEMETRY_API_URL || '' }}
           VITE_TELEMETRY_DATASET_REPO_URL: ${{ vars.VITE_TELEMETRY_DATASET_REPO_URL || '' }}
+          VITE_GA_MEASUREMENT_ID: ${{ vars.VITE_GA_MEASUREMENT_ID || '' }}
         run: npm run build
 
       - name: Setup GitHub Pages

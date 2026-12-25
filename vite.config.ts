@@ -15,6 +15,15 @@ function extractOrigin(rawUrl: string | undefined): string | null {
 }
 
 function buildProductionCsp(isLearner: boolean, env: Record<string, string>): string {
+  const hasGa = /^G-[A-Z0-9]+$/i.test((env.VITE_GA_MEASUREMENT_ID || '').trim());
+  const scriptOrigins = ["'self'", "'wasm-unsafe-eval'"];
+  const imgOrigins = [
+    "'self'",
+    'data:',
+    'blob:',
+    'https://avatars.githubusercontent.com',
+    'https://*.githubusercontent.com',
+  ];
   const connectOrigins = new Set<string>([
     "'self'",
     'https://api.github.com',
@@ -33,13 +42,25 @@ function buildProductionCsp(isLearner: boolean, env: Record<string, string>): st
     const origin = extractOrigin(envUrl);
     if (origin) connectOrigins.add(origin);
   }
+  if (hasGa) {
+    scriptOrigins.push('https://www.googletagmanager.com');
+    imgOrigins.push(
+      'https://www.google-analytics.com',
+      'https://*.google-analytics.com',
+      'https://www.googletagmanager.com',
+    );
+    connectOrigins.add('https://www.google-analytics.com');
+    connectOrigins.add('https://*.google-analytics.com');
+    connectOrigins.add('https://*.analytics.google.com');
+    connectOrigins.add('https://www.googletagmanager.com');
+  }
 
   return [
     "default-src 'self'",
-    "script-src 'self' 'wasm-unsafe-eval'",
+    `script-src ${scriptOrigins.join(' ')}`,
     "worker-src 'self' blob:",
     "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' data: blob: https://avatars.githubusercontent.com https://*.githubusercontent.com",
+    `img-src ${imgOrigins.join(' ')}`,
     "font-src 'self' data:",
     isLearner ? "frame-src 'none'" : 'frame-src https://giscus.app',
     `connect-src ${Array.from(connectOrigins).join(' ')}`,

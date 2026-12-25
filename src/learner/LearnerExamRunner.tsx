@@ -11,6 +11,7 @@ import {
 import { FormattedText } from '@/components/FormattedText';
 import { Badge, Button, Card } from '@/components/ui/primitives';
 import { selectNextEndlessPoolQuestion } from '@/lib/adaptiveEngine';
+import { trackGaEvent } from '@/lib/googleAnalytics';
 import { trackTelemetryEvent } from '@/lib/telemetry';
 import type { LearnerAttemptItemRecord, LearnerAttemptRecord } from '@/lib/db';
 import type { QuestionBenchmark } from '@/lib/learnerApi';
@@ -201,6 +202,15 @@ export function LearnerExamRunner({
 
   const startedAtRef = useRef<string>(resumeAttempt?.startedAt || new Date().toISOString());
   const questionStartMsRef = useRef<number>(Date.now());
+  const gaStartedAttemptRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (reviewMode || gaStartedAttemptRef.current === attemptId) return;
+    gaStartedAttemptRef.current = attemptId;
+    trackGaEvent('practice_exam_start', {
+      exam_type: mode,
+      question_count: activeQuestionsList.length,
+    });
+  }, [attemptId, mode, reviewMode, activeQuestionsList.length]);
   const activeQuestion = activeQuestionsList[currentIndex];
   const activeKey = activeQuestion ? itemKey(currentIndex, activeQuestion) : '';
 
@@ -387,6 +397,11 @@ export function LearnerExamRunner({
     setSubmitted(true);
     setStage('running');
     const record = buildAttemptRecord('completed', finalTimes);
+    trackGaEvent('practice_exam_complete', {
+      exam_type: mode,
+      question_count: record.totalQuestions,
+      score_pct: record.scorePct ?? undefined,
+    });
     trackTelemetryEvent('item', 'exam_submit', {
       mode,
       sourceType,

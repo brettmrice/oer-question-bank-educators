@@ -9,7 +9,7 @@ on:
       - "local.py"
       - ".github/workflows/publish-data.yml"
       - ".github/workflows/validate-prebuilt.yml"
-      - ".github/workflows/deploy-app.yml"
+      - ".github/workflows/deploy-educators.yml"
       - ".github/workflows/deploy-landing.yml"
       - ".github/workflows/test-pipeline.yml"
       - "landing/**"
@@ -60,6 +60,7 @@ jobs:
           VITE_TELEMETRY_ENABLED: ${{ vars.VITE_TELEMETRY_ENABLED || 'false' }}
           VITE_TELEMETRY_API_URL: ${{ vars.VITE_TELEMETRY_API_URL || '' }}
           VITE_TELEMETRY_DATASET_REPO_URL: ${{ vars.VITE_TELEMETRY_DATASET_REPO_URL || '' }}
+          VITE_GA_MEASUREMENT_ID: ${{ vars.VITE_GA_MEASUREMENT_ID || '' }}
         run: npm run build:learner
 
       - name: Write custom domain CNAME and .nojekyll

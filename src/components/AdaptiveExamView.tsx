@@ -47,6 +47,7 @@ import {
   queryAdaptivePoolIndex,
   resolveCandidateShards,
 } from '@/lib/duckdb';
+import { trackGaEvent } from '@/lib/googleAnalytics';
 import { cn, formatDisciplineName } from '@/lib/utils';
 import type {
   AdaptiveMode,
@@ -723,6 +724,9 @@ export function AdaptiveExamView({
       setHintRevealed(false);
       setShowNavigator(false);
       returnSetupPaneRef.current = 'config';
+      trackGaEvent('adaptive_exam_start', {
+        question_count_target: initialized.totalQuestions,
+      });
       setStage('running');
     } catch (err) {
       setQuestionLoading(false);
@@ -845,6 +849,10 @@ export function AdaptiveExamView({
 
       await saveAdaptiveAttempt(completed);
       await onComplete?.(completed);
+      trackGaEvent('adaptive_exam_complete', {
+        question_count: completed.totalQuestions,
+        passed: finalScaled.score >= adaptiveConfig.passingScore,
+      });
       setAttempt(completed);
       setStage('report');
       await refreshAttemptHistory();

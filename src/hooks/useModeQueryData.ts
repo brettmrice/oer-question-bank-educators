@@ -10,6 +10,7 @@ import {
   queryMatchingQuestionIds,
   queryQuestions,
 } from '@/lib/duckdb';
+import { trackGaEvent } from '@/lib/googleAnalytics';
 import type { HybridRankedItem } from '@/lib/hybridRanker';
 import {
   EMPTY_BLOOM_SELECTION,
@@ -218,10 +219,21 @@ export function useModeQueryData({
   onKeywordQuerySuccessRef.current = onKeywordQuerySuccess;
   const onKeywordQueryClearedRef = useRef(onKeywordQueryCleared);
   onKeywordQueryClearedRef.current = onKeywordQueryCleared;
+  const lastGaSearchKeyRef = useRef<string | null>(null);
   const recordLoadTimeRef = useRef(recordLoadTime);
   recordLoadTimeRef.current = recordLoadTime;
 
   const isSemanticActive = mode === 'search' && hasSearchSemantic;
+  useEffect(() => {
+    if (!isSemanticActive || semanticResults.length === 0) return;
+    const gaSearchKey = `semantic:${semanticResults.length}`;
+    if (lastGaSearchKeyRef.current === gaSearchKey) return;
+    lastGaSearchKeyRef.current = gaSearchKey;
+    trackGaEvent('search_used', {
+      search_mode: 'semantic',
+      result_count: semanticResults.length,
+    });
+  }, [isSemanticActive, semanticResults.length]);
   const hasSelectedTopics =
     filters.disciplines.length > 0 ||
     filters.topicCodes.length > 0 ||
@@ -411,7 +423,16 @@ export function useModeQueryData({
               : undefined,
           };
           onKeywordQuerySuccessRef.current?.(res.rawTotal, trimmedKeyword, snapshotFilters);
+          const gaSearchKey = `keyword:${trimmedKeyword.length}:${res.rawTotal}`;
+          if (lastGaSearchKeyRef.current !== gaSearchKey) {
+            lastGaSearchKeyRef.current = gaSearchKey;
+            trackGaEvent('search_used', {
+              search_mode: 'keyword',
+              result_count: res.rawTotal,
+            });
+          }
         } else if (!hasSearchKeyword) {
+          lastGaSearchKeyRef.current = null;
           onKeywordQueryClearedRef.current?.();
         }
       })

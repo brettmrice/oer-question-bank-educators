@@ -223,11 +223,11 @@ export interface QuizBuilderSidebarProps {
   onPreviewQuiz?: (quiz: QuizWorkspaceRecord, questions: QuestionRecord[]) => void | Promise<void>;
   onInspectQuestion?: (quizId: string, question: QuestionRecord, index: number) => void;
   onCollapse?: () => void;
-  /** Optional controlled managed quiz ID (lifted to App.tsx to sync all 3 columns). */
+  /** Optional controlled managed quiz ID (lifted to EducatorApp.tsx to sync all 3 columns). */
   managedQuizId?: string | null;
   /** Called when entering or exiting inline quiz management. */
   onManageQuizChange?: (quizId: string | null) => void;
-  /** Optional controlled managed Pre-Built quiz (lifted to App.tsx to sync all 3 columns). */
+  /** Optional controlled managed Pre-Built quiz (lifted to EducatorApp.tsx to sync all 3 columns). */
   managedPrebuilt?: PreBuiltQuizSummary | null;
   /** Called when entering or exiting inline Pre-Built management. */
   onManagePrebuiltChange?: (item: PreBuiltQuizSummary | null) => void;

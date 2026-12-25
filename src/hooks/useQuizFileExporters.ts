@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { trackGaEvent } from '@/lib/googleAnalytics';
 import { trackTelemetryEvent } from '@/lib/telemetry';
 import {
   sanitizeFilename,
@@ -100,6 +101,10 @@ export function useQuizFileExporters({
     const startedAt = Date.now();
     try {
       await task();
+      trackGaEvent('quiz_export', {
+        format: formatKey,
+        question_count: questions.length,
+      });
       trackTelemetryEvent('workflow', 'quiz_export', {
         format: formatKey,
         exportMode,

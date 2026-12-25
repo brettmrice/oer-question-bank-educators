@@ -1,6 +1,10 @@
 import { useEffect, useRef } from 'react';
 import type { GitHubSession } from '@/lib/githubAuth';
 import {
+  initGoogleAnalytics,
+  trackGaPageView,
+} from '@/lib/googleAnalytics';
+import {
   installGlobalTelemetryListeners,
   setTelemetryViewContext,
   syncTelemetryRepoAccess,
@@ -17,6 +21,7 @@ export function useTelemetryLifecycle(options: {
   const syncedUserRef = useRef<string | null>(null);
 
   useEffect(() => {
+    initGoogleAnalytics();
     const cleanup = installGlobalTelemetryListeners();
     return cleanup;
   }, []);
@@ -26,6 +31,7 @@ export function useTelemetryLifecycle(options: {
     if (lastViewRef.current !== viewKey) {
       const prevView = lastViewRef.current;
       lastViewRef.current = viewKey;
+      trackGaPageView(viewKey);
       trackTelemetryEvent('workflow', 'view_change', {
         view: viewKey,
         previousView: prevView,

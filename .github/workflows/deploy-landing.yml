@@ -40,6 +40,7 @@ jobs:
       - name: Stage static landing bundle
         env:
           LANDING_CNAME: ${{ vars.LANDING_CNAME || 'mlsascp.prof' }}
+          VITE_GA_MEASUREMENT_ID: ${{ vars.VITE_GA_MEASUREMENT_ID || '' }}
         run: |
           if ! [[ "$LANDING_CNAME" =~ ^[A-Za-z0-9.-]+$ ]]; then
             echo "::error::Invalid LANDING_CNAME value: $LANDING_CNAME"
@@ -51,6 +52,17 @@ jobs:
           cp public/favicon.svg dist-landing/favicon.svg
           cp public/favicon-400x400.png dist-landing/favicon-400x400.png
           cp public/_headers dist-landing/_headers
+          if [ -n "$VITE_GA_MEASUREMENT_ID" ]; then
+            if ! [[ "$VITE_GA_MEASUREMENT_ID" =~ ^[Gg]-[A-Za-z0-9]+$ ]]; then
+              echo "::error::Invalid VITE_GA_MEASUREMENT_ID format: $VITE_GA_MEASUREMENT_ID"
+              exit 1
+            fi
+            GA_ID_UPPER="$(printf '%s' "$VITE_GA_MEASUREMENT_ID" | tr '[:lower:]' '[:upper:]')"
+            sed -i "s|__GA_MEASUREMENT_ID__|${GA_ID_UPPER}|g" dist-landing/analytics.js
+            sed -i "s|script-src 'self';|script-src 'self' https://www.googletagmanager.com;|" dist-landing/index.html
+            sed -i "s|img-src 'self' data:;|img-src 'self' data: https://www.google-analytics.com https://*.google-analytics.com https://www.googletagmanager.com;|" dist-landing/index.html
+            sed -i "s|font-src 'self';|font-src 'self'; connect-src 'self' https://www.google-analytics.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com;|" dist-landing/index.html
+          fi
           LASTMOD="$(date -u +%Y-%m-%d)"
           sed -i "s|<loc>https://mlsascp.prof/</loc>|<loc>https://mlsascp.prof/</loc>\n    <lastmod>${LASTMOD}</lastmod>|" dist-landing/sitemap.xml
           printf '%s\n' "$LANDING_CNAME" > dist-landing/CNAME
@@ -58,7 +70,7 @@ jobs:
 
       - name: Verify staged landing bundle
         run: |
-          for file in index.html styles.css theme.js robots.txt sitemap.xml llms.txt favicon.svg favicon-400x400.png _headers CNAME .nojekyll; do
+          for file in index.html styles.css theme.js analytics.js robots.txt sitemap.xml llms.txt favicon.svg favicon-400x400.png _headers CNAME .nojekyll; do
             if [ ! -e "dist-landing/$file" ]; then
               echo "::error::Missing required landing asset: dist-landing/$file"
               exit 1
