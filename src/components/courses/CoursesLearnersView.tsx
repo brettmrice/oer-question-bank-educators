@@ -12,10 +12,12 @@ import {
 } from 'lucide-react';
 import { AssignQuizModal } from '@/components/courses/AssignQuizModal';
 import { CoursesHubLayout } from '@/components/courses/CoursesHubLayout';
+import { EducatorVerificationNotice } from '@/components/courses/EducatorVerificationNotice';
 import { PrebuiltCourseDetailView } from '@/components/courses/PrebuiltCourseDetailView';
 import { PrebuiltCoursesCatalog } from '@/components/courses/PrebuiltCoursesCatalog';
 import { LocalOnlyGitHubButton } from '@/components/LocalOnlyGitHubButton';
 import { Badge, Button, Card, Input } from '@/components/ui/primitives';
+import { refreshGitHubSessionEmails, type GitHubSession } from '@/lib/githubAuth';
 import {
   exportCanvasGradebookCsv,
   exportD2LGradebookCsv,
@@ -47,8 +49,10 @@ import {
   fetchCourseRoster,
   fetchCourseSharedAttempts,
   fetchEducatorCourses,
+  fetchLearnerProfile,
   fetchQuestionBenchmarks,
   isLearnerApiConfigured,
+  LearnerApiError,
   revokeCourseInvite,
   updateEducatorCourse,
   type EducatorCourseInvite,
@@ -68,6 +72,8 @@ export type EducatorCoursesSubTab = 'my-courses' | 'prebuilts';
 
 export interface CoursesLearnersViewProps {
   githubToken: string | null;
+  githubSession?: GitHubSession | null;
+  onSessionChange?: (session: GitHubSession | null) => void;
   githubAuthBusy?: boolean;
   onOpenSignIn?: () => void;
   manifest?: ManifestData | null;
@@ -82,6 +88,8 @@ export interface CoursesLearnersViewProps {
 
 export function CoursesLearnersView({
   githubToken,
+  githubSession = null,
+  onSessionChange,
   githubAuthBusy = false,
   onOpenSignIn,
   manifest = null,
@@ -115,6 +123,8 @@ export function CoursesLearnersView({
   const [newTerm, setNewTerm] = useState('');
   const [aggregation, setAggregation] = useState<GradeAggregation>('best');
   const [error, setError] = useState<string | null>(null);
+  const [educatorUnverified, setEducatorUnverified] = useState(false);
+  const [serverVerifiedEmails, setServerVerifiedEmails] = useState<string[] | null>(null);
   const [itemBenchmarks, setItemBenchmarks] = useState<Record<string, QuestionBenchmark>>({});
   const [expandedItemIds, setExpandedItemIds] = useState<Set<string>>(() => new Set());
 
@@ -123,14 +133,61 @@ export function CoursesLearnersView({
     try {
       setError(null);
       const res = await fetchEducatorCourses(githubToken);
+      setEducatorUnverified(false);
       setCourses(res.courses);
       setActiveCourseId((prev) =>
         prev && res.courses.some((c) => c.id === prev) ? prev : null,
       );
     } catch (err) {
+      if (err instanceof LearnerApiError && err.status === 403) {
+        setEducatorUnverified(true);
+        setCourses([]);
+        setActiveCourseId(null);
+        setError(null);
+        try {
+          const profile = await fetchLearnerProfile(githubToken);
+          setServerVerifiedEmails(profile.verifiedEmails ?? null);
+        } catch {
+          // fall back to SPA session emails
+        }
+        return;
+      }
       setError(err instanceof Error ? err.message : 'Unable to load courses.');
     }
   }, [githubToken]);
+
+  const handleCheckEducatorVerification = useCallback(async (): Promise<{
+    verified: boolean;
+    message?: string;
+  }> => {
+    const activeToken = githubSession?.accessToken ?? githubToken;
+    if (!activeToken) {
+      return { verified: false, message: 'Sign in with GitHub first.' };
+    }
+    if (githubSession) {
+      try {
+        const refreshed = await refreshGitHubSessionEmails(githubSession);
+        onSessionChange?.(refreshed);
+        setServerVerifiedEmails(refreshed.verifiedEmails ?? null);
+      } catch {
+        // Continue to check the learner-api Worker profile directly.
+      }
+    }
+    if (isLearnerApiConfigured()) {
+      const profile = await fetchLearnerProfile(activeToken, { refresh: true });
+      setServerVerifiedEmails(profile.verifiedEmails ?? null);
+      if (profile.isVerifiedEducator) {
+        setEducatorUnverified(false);
+        await loadCourses();
+        return { verified: true, message: 'Verified! Educator Courses unlocked.' };
+      }
+    }
+    return {
+      verified: false,
+      message:
+        'No verified NAACLS-accredited program or .edu email was found yet. Make sure the email is verified in GitHub Settings, then try again.',
+    };
+  }, [githubSession, githubToken, onSessionChange, loadCourses]);
 
   const detailReqSeqRef = React.useRef(0);
 
@@ -958,13 +1015,29 @@ export function CoursesLearnersView({
         </h3>
 
         {!githubToken ? (
-          <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)]/60 p-5 text-center text-sm text-[var(--text-secondary)]">
-            Sign in with GitHub using a verified <code>.edu</code> or allowlisted email to create courses and view linked learners.
-          </div>
+          <EducatorVerificationNotice githubSession={null} />
         ) : !isLearnerApiConfigured() ? (
           <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)]/60 p-5 text-center text-sm text-[var(--text-secondary)]">
             Learner API backend is not configured in this build. Set <code>VITE_LEARNER_API_URL</code> to enable live courses and assignments.
           </div>
+        ) : educatorUnverified ? (
+          <EducatorVerificationNotice
+            githubSession={
+              githubSession ?? {
+                accessToken: githubToken,
+                username: '',
+                name: null,
+                avatarUrl: null,
+                authMethod: 'oauth',
+                connectedAt: '',
+                scopes: [],
+                verifiedEmails: serverVerifiedEmails ?? [],
+              }
+            }
+            verifiedEmails={serverVerifiedEmails ?? githubSession?.verifiedEmails}
+            onCheckAgain={handleCheckEducatorVerification}
+            onNotice={onNotice}
+          />
         ) : (
           <div className="space-y-4">
             {error && (
@@ -1086,6 +1159,8 @@ export function CoursesLearnersView({
           open={Boolean(assignModalPayload)}
           onClose={() => setAssignModalPayload(null)}
           githubToken={githubToken}
+          githubSession={githubSession}
+          onSessionChange={onSessionChange}
           manifest={manifest}
           quizTitle={assignModalPayload.title}
           quizDescription={assignModalPayload.description}

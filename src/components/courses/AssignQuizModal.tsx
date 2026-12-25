@@ -1,11 +1,15 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Loader2, Send, X } from 'lucide-react';
+import { EducatorVerificationNotice } from '@/components/courses/EducatorVerificationNotice';
 import { Button, Card, Input } from '@/components/ui/primitives';
 import { fetchQuestionsByIds } from '@/lib/duckdb';
+import { refreshGitHubSessionEmails, type GitHubSession } from '@/lib/githubAuth';
 import {
   createCourseAssignment,
   fetchEducatorCourses,
+  fetchLearnerProfile,
   isLearnerApiConfigured,
+  LearnerApiError,
   type EducatorCourseSummary,
 } from '@/lib/learnerApi';
 import { fetchManifest } from '@/lib/manifest';
@@ -24,6 +28,8 @@ export interface AssignQuizModalProps {
   open: boolean;
   onClose: () => void;
   githubToken: string | null;
+  githubSession?: GitHubSession | null;
+  onSessionChange?: (session: GitHubSession | null) => void;
   manifest?: ManifestData | null;
   quizTitle: string;
   quizDescription?: string;
@@ -39,6 +45,8 @@ export function AssignQuizModal({
   open,
   onClose,
   githubToken,
+  githubSession = null,
+  onSessionChange,
   manifest = null,
   quizTitle,
   quizDescription = '',
@@ -60,18 +68,73 @@ export function AssignQuizModal({
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [educatorUnverified, setEducatorUnverified] = useState(false);
+  const [serverVerifiedEmails, setServerVerifiedEmails] = useState<string[] | null>(null);
+
+  const loadCourses = useCallback(() => {
+    if (!githubToken || !isLearnerApiConfigured()) return;
+    setLoading(true);
+    setError(null);
+    fetchEducatorCourses(githubToken)
+      .then((res) => {
+        setEducatorUnverified(false);
+        setCourses(res.courses.filter((c) => !c.archived));
+      })
+      .catch(async (err) => {
+        if (err instanceof LearnerApiError && err.status === 403) {
+          setEducatorUnverified(true);
+          setCourses([]);
+          setError(null);
+          try {
+            const profile = await fetchLearnerProfile(githubToken);
+            setServerVerifiedEmails(profile.verifiedEmails ?? null);
+          } catch {
+            // fall back to session emails
+          }
+          return;
+        }
+        setError(err instanceof Error ? err.message : 'Unable to load courses.');
+      })
+      .finally(() => setLoading(false));
+  }, [githubToken]);
 
   useEffect(() => {
     if (!open) return;
     setTitle(quizTitle);
     setError(null);
-    if (!githubToken || !isLearnerApiConfigured()) return;
-    setLoading(true);
-    fetchEducatorCourses(githubToken)
-      .then((res) => setCourses(res.courses.filter((c) => !c.archived)))
-      .catch((err) => setError(err instanceof Error ? err.message : 'Unable to load courses.'))
-      .finally(() => setLoading(false));
-  }, [open, githubToken, quizTitle]);
+    loadCourses();
+  }, [open, quizTitle, loadCourses]);
+
+  const handleCheckEducatorVerification = useCallback(async (): Promise<{
+    verified: boolean;
+    message?: string;
+  }> => {
+    const activeToken = githubSession?.accessToken ?? githubToken;
+    if (!activeToken) return { verified: false, message: 'Sign in with GitHub first.' };
+    if (githubSession) {
+      try {
+        const refreshed = await refreshGitHubSessionEmails(githubSession);
+        onSessionChange?.(refreshed);
+        setServerVerifiedEmails(refreshed.verifiedEmails ?? null);
+      } catch {
+        // continue to Worker check
+      }
+    }
+    if (isLearnerApiConfigured()) {
+      const profile = await fetchLearnerProfile(activeToken, { refresh: true });
+      setServerVerifiedEmails(profile.verifiedEmails ?? null);
+      if (profile.isVerifiedEducator) {
+        setEducatorUnverified(false);
+        loadCourses();
+        return { verified: true, message: 'Verified! You can now assign quizzes.' };
+      }
+    }
+    return {
+      verified: false,
+      message:
+        'No verified NAACLS-accredited program or .edu email was found yet. Make sure the email is verified in GitHub Settings, then try again.',
+    };
+  }, [githubSession, githubToken, onSessionChange, loadCourses]);
 
   if (!open) return null;
 
@@ -210,13 +273,35 @@ export function AssignQuizModal({
         </div>
 
         {!githubToken ? (
-          <p className="text-sm text-[var(--text-secondary)]">
-            Sign in with GitHub using a verified <code>.edu</code> or allowlisted email to assign quizzes to courses.
-          </p>
+          <EducatorVerificationNotice
+            githubSession={null}
+            compact
+            contextActionText="assign quizzes to courses"
+          />
         ) : !isLearnerApiConfigured() ? (
           <p className="text-sm text-[var(--text-secondary)]">
             Set <code>VITE_LEARNER_API_URL</code> to connect to the Cloudflare Worker + D1 backend.
           </p>
+        ) : educatorUnverified ? (
+          <EducatorVerificationNotice
+            githubSession={
+              githubSession ?? {
+                accessToken: githubToken,
+                username: '',
+                name: null,
+                avatarUrl: null,
+                authMethod: 'oauth',
+                connectedAt: '',
+                scopes: [],
+                verifiedEmails: serverVerifiedEmails ?? [],
+              }
+            }
+            verifiedEmails={serverVerifiedEmails ?? githubSession?.verifiedEmails}
+            onCheckAgain={handleCheckEducatorVerification}
+            onNotice={onAssigned}
+            compact
+            contextActionText="assign quizzes to courses"
+          />
         ) : (
           <form onSubmit={handleSubmit} className="space-y-4">
             <div className="space-y-1.5">

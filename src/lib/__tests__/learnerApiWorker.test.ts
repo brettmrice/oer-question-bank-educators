@@ -2343,4 +2343,92 @@ describe('learner-api worker (real SQLite + migrations)', () => {
     expect(meData.telemetryConsent).toBe('opted_out');
     expect(meData.telemetryConsentUpdatedAt).toBe('2026-12-24T12:00:00.000Z');
   });
+
+  it('bypasses auth cache on GET /api/me?refresh=1 to reflect newly verified educator emails immediately', async () => {
+    const db = createSqliteD1();
+    const env: LearnerApiEnv = {
+      DB: db,
+      ALLOWED_ORIGINS: 'https://educators.mlsascp.prof',
+    };
+    let emailList: Array<{ email: string; verified: boolean }> = [
+      { email: 'faculty@gmail.com', verified: true },
+    ];
+    const customFetch = vi.fn(async (url: RequestInfo | URL) => {
+      const target = String(url);
+      if (target === 'https://api.github.com/user') {
+        return new Response(JSON.stringify({ id: 999, login: 'refresh_user', name: 'Refresh User' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (target === 'https://api.github.com/user/emails') {
+        return new Response(JSON.stringify(emailList), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('not found', { status: 404 });
+    });
+
+    // First call caches unverified state
+    const res1 = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/me', {
+        method: 'GET',
+        headers: { Origin: 'https://educators.mlsascp.prof', Authorization: 'Bearer tok_refresh' },
+      }),
+      env,
+      customFetch,
+    );
+    expect(res1.status).toBe(200);
+    const data1 = (await res1.json()) as { isVerifiedEducator: boolean; verifiedEmails: string[] };
+    expect(data1.isVerifiedEducator).toBe(false);
+    expect(data1.verifiedEmails).toEqual(['faculty@gmail.com']);
+
+    // User verifies their .edu email on GitHub
+    emailList = [
+      { email: 'faculty@gmail.com', verified: true },
+      { email: 'faculty@augusta.edu', verified: true },
+    ];
+
+    // Normal GET still returns cached unverified state
+    const resCached = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/me', {
+        method: 'GET',
+        headers: { Origin: 'https://educators.mlsascp.prof', Authorization: 'Bearer tok_refresh' },
+      }),
+      env,
+      customFetch,
+    );
+    const dataCached = (await resCached.json()) as { isVerifiedEducator: boolean };
+    expect(dataCached.isVerifiedEducator).toBe(false);
+
+    // Refresh bypasses cache and updates it for subsequent requests
+    const resRefresh = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/me?refresh=1', {
+        method: 'GET',
+        headers: { Origin: 'https://educators.mlsascp.prof', Authorization: 'Bearer tok_refresh' },
+      }),
+      env,
+      customFetch,
+    );
+    expect(resRefresh.status).toBe(200);
+    const dataRefresh = (await resRefresh.json()) as {
+      isVerifiedEducator: boolean;
+      verifiedEmails: string[];
+    };
+    expect(dataRefresh.isVerifiedEducator).toBe(true);
+    expect(dataRefresh.verifiedEmails).toContain('faculty@augusta.edu');
+
+    // Subsequent normal GET now sees the freshly cached verified educator state
+    const resAfter = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/me', {
+        method: 'GET',
+        headers: { Origin: 'https://educators.mlsascp.prof', Authorization: 'Bearer tok_refresh' },
+      }),
+      env,
+      customFetch,
+    );
+    const dataAfter = (await resAfter.json()) as { isVerifiedEducator: boolean };
+    expect(dataAfter.isVerifiedEducator).toBe(true);
+  });
 });

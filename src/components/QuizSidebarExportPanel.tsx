@@ -587,6 +587,7 @@ export function QuizSidebarExportPanel({
           open={assignModalOpen}
           onClose={() => setAssignModalOpen(false)}
           githubToken={githubSession?.accessToken ?? null}
+          githubSession={githubSession}
           manifest={manifest}
           quizTitle={quiz.name}
           quizDescription={quiz.description}

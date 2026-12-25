@@ -34,7 +34,7 @@ export function CoursesHubLayout({
         variant === 'educator' && 'h-full min-h-0',
       )}
     >
-      {/* Pinned top segmented pill switcher: My Courses | Pre-builts */}
+      {/* Pinned top segmented pill switcher: My Courses | Pre-Builts */}
       <div
         className={cn(
           'z-20 flex w-full justify-center py-2.5',
@@ -86,7 +86,7 @@ export function CoursesHubLayout({
                 : 'text-[var(--text-secondary)] hover:bg-[var(--cream-surface-soft)] hover:text-[var(--text-primary)]',
             )}
           >
-            Pre-builts
+            Pre-Builts
           </button>
         </div>
       </div>

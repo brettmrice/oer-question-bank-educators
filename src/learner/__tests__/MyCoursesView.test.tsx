@@ -49,7 +49,7 @@ describe('MyCoursesView', () => {
 
     expect(screen.getByRole('heading', { name: 'My Courses' })).toBeInTheDocument();
     const myCoursesTab = screen.getByRole('tab', { name: 'My Courses' });
-    const prebuiltsTab = screen.getByRole('tab', { name: 'Pre-builts' });
+    const prebuiltsTab = screen.getByRole('tab', { name: 'Pre-Builts' });
     expect(myCoursesTab).toHaveAttribute('aria-selected', 'true');
     expect(prebuiltsTab).toHaveAttribute('aria-selected', 'false');
     expect(screen.getByTestId('my-courses-panel')).toHaveAttribute('aria-hidden', 'false');
@@ -149,5 +149,37 @@ describe('MyCoursesView', () => {
       name: /GitHub Settings/i,
     });
     expect(settingsLink).toHaveAttribute('href', 'https://github.com/settings/emails');
+    expect(
+      screen.getByRole('link', { name: /GitHub email verification guide/i }),
+    ).toHaveAttribute(
+      'href',
+      'https://docs.github.com/en/account-and-profile/how-tos/email-preferences/adding-an-email-address-to-your-github-account',
+    );
+  });
+
+  it('shows GitHub email verification help links in the signed-out Join a Course card', () => {
+    render(
+      <MyCoursesView
+        isSignedIn={false}
+        canJoinEducatorCourses={false}
+        enrollments={[]}
+        attempts={[]}
+        onGitHubLogin={vi.fn()}
+        onJoinCourse={vi.fn(async () => {})}
+        onUpdateIdentity={vi.fn(async () => {})}
+        onUnlinkCourse={vi.fn(async () => {})}
+        onUnshareAttempt={vi.fn(async () => {})}
+      />,
+    );
+
+    expect(
+      screen.getByRole('link', { name: /add and verify an email on GitHub/i }),
+    ).toHaveAttribute(
+      'href',
+      'https://docs.github.com/en/account-and-profile/how-tos/email-preferences/adding-an-email-address-to-your-github-account',
+    );
+    expect(
+      screen.getByRole('link', { name: /Open GitHub Email Settings/i }),
+    ).toHaveAttribute('href', 'https://github.com/settings/emails');
   });
 });

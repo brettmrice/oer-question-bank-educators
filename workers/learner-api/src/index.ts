@@ -117,7 +117,11 @@ export async function handleLearnerApiRequest(
     if (publicTelemetryRes) return publicTelemetryRes;
 
     // Authenticated Routes
-    const authResult = await authenticateGitHub(request, env, fetchFn);
+    const forceAuthRefresh =
+      request.method === 'GET' && path === '/api/me' && url.searchParams.get('refresh') === '1';
+    const authResult = await authenticateGitHub(request, env, fetchFn, {
+      forceRefresh: forceAuthRefresh,
+    });
     if (!authResult.ok) {
       if (authResult.reason === 'rate_limited') {
         return json({ error: 'rate_limited' }, 429, corsHeaders);

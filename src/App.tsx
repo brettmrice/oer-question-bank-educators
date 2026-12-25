@@ -3472,6 +3472,8 @@ export function App(): React.ReactElement {
         >
           <CoursesLearnersView
             githubToken={githubSession?.accessToken ?? null}
+            githubSession={githubSession}
+            onSessionChange={setGithubSession}
             githubAuthBusy={githubAuthBusy}
             onOpenSignIn={() => setLocalOnlyModalOpen(true)}
             manifest={manifest}

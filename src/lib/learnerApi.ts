@@ -314,8 +314,12 @@ export function serializeAttemptForApi(attempt: LearnerAttemptRecord) {
   };
 }
 
-export async function fetchLearnerProfile(token: string): Promise<LearnerProfileResponse> {
-  return apiFetch<LearnerProfileResponse>('/api/me', { token });
+export async function fetchLearnerProfile(
+  token: string,
+  options?: { refresh?: boolean },
+): Promise<LearnerProfileResponse> {
+  const path = options?.refresh ? '/api/me?refresh=1' : '/api/me';
+  return apiFetch<LearnerProfileResponse>(path, { token });
 }
 
 export async function updateLearnerSettings(

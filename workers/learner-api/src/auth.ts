@@ -45,6 +45,7 @@ export async function authenticateGitHub(
   request: Request,
   env: LearnerApiEnv,
   fetchFn: typeof fetch,
+  options?: { forceRefresh?: boolean },
 ): Promise<AuthResult> {
   const authHeader = request.headers.get('Authorization') ?? '';
   if (!authHeader.startsWith('Bearer ')) return { ok: false, reason: 'unauthorized' };
@@ -61,15 +62,28 @@ export async function authenticateGitHub(
     negativeAuthCache.delete(tokenHash);
   }
 
+  const forceRefresh = options?.forceRefresh === true;
+  if (forceRefresh) {
+    const ipAllowed = await checkRateLimit(env, request, 'gh-auth-refresh-ip', null, 20, 60_000);
+    const tokenAllowed = ipAllowed
+      ? await checkRateLimit(env, request, 'gh-auth-refresh', tokenHash, 10, 60_000)
+      : false;
+    if (!ipAllowed || !tokenAllowed) {
+      return { ok: false, reason: 'rate_limited' };
+    }
+  }
+
   const cacheKey = await sha256Hex(
     `${token}|${env.EDUCATOR_EMAIL_ALLOWLIST ?? ''}|${env.EDUCATOR_AUTO_ALLOW_EDU ?? ''}|${env.EDUCATOR_REQUIRE_APPROVAL ?? ''}`,
   );
-  const cached = authCache.get(cacheKey);
-  if (cached) {
-    if (cached.expiresAt > nowMs) {
-      return { ok: true, user: cached.user };
+  if (!forceRefresh) {
+    const cached = authCache.get(cacheKey);
+    if (cached) {
+      if (cached.expiresAt > nowMs) {
+        return { ok: true, user: cached.user };
+      }
+      authCache.delete(cacheKey);
     }
-    authCache.delete(cacheKey);
   }
 
   const authVerifyLimit = parsePositiveIntEnv(env.AUTH_VERIFY_RATE_LIMIT, 150, 10, 2000);

@@ -639,3 +639,151 @@ export function emailsShareEducatorDomain(studentEmail: string, educatorEmail: s
   const educatorRoot = getInstitutionalRootDomain(educatorDomain);
   return Boolean(studentRoot && educatorRoot && studentRoot === educatorRoot);
 }
+
+/**
+ * Common consumer/personal, privacy, regional free, and ISP email providers
+ * excluded from educator domain allowlist requests.
+ */
+export const CONSUMER_EMAIL_DOMAINS: ReadonlySet<string> = new Set([
+  // Google
+  'gmail.com',
+  'googlemail.com',
+  // Microsoft
+  'outlook.com',
+  'hotmail.com',
+  'live.com',
+  'msn.com',
+  'outlook.co.uk',
+  'hotmail.co.uk',
+  'live.co.uk',
+  // Yahoo / AOL
+  'yahoo.com',
+  'ymail.com',
+  'rocketmail.com',
+  'yahoo.co.uk',
+  'yahoo.ca',
+  'yahoo.co.jp',
+  'yahoo.fr',
+  'yahoo.de',
+  'yahoo.in',
+  'aol.com',
+  'aim.com',
+  // Apple
+  'icloud.com',
+  'me.com',
+  'mac.com',
+  // Privacy / independent
+  'proton.me',
+  'protonmail.com',
+  'protonmail.ch',
+  'pm.me',
+  'tuta.com',
+  'tuta.io',
+  'tutanota.com',
+  'tutanota.de',
+  'keemail.me',
+  'fastmail.com',
+  'fastmail.fm',
+  'hey.com',
+  'duck.com',
+  'zoho.com',
+  'zohomail.com',
+  'gmx.com',
+  'gmx.net',
+  'gmx.de',
+  'web.de',
+  'mail.com',
+  'email.com',
+  'inbox.com',
+  'hushmail.com',
+  'mailfence.com',
+  'posteo.de',
+  'posteo.net',
+  'runbox.com',
+  'startmail.com',
+  'disroot.org',
+  // Regional free providers
+  'yandex.com',
+  'yandex.ru',
+  'ya.ru',
+  'mail.ru',
+  'bk.ru',
+  'inbox.ru',
+  'list.ru',
+  'qq.com',
+  '163.com',
+  '126.com',
+  'sina.com',
+  'naver.com',
+  'daum.net',
+  'hanmail.net',
+  'rediffmail.com',
+  'orange.fr',
+  'free.fr',
+  'laposte.net',
+  'libero.it',
+  'virgilio.it',
+  't-online.de',
+  'seznam.cz',
+  'wp.pl',
+  'onet.pl',
+  'o2.pl',
+  // Major consumer ISPs
+  'comcast.net',
+  'xfinity.com',
+  'verizon.net',
+  'att.net',
+  'sbcglobal.net',
+  'bellsouth.net',
+  'cox.net',
+  'charter.net',
+  'spectrum.net',
+  'earthlink.net',
+  'optonline.net',
+  'optimum.net',
+  'frontier.com',
+  'windstream.net',
+  'centurylink.net',
+  'shaw.ca',
+  'rogers.com',
+  'bell.net',
+  'telus.net',
+  'sympatico.ca',
+  'btinternet.com',
+  'sky.com',
+  'virginmedia.com',
+  'talktalk.net',
+]);
+
+function isConsumerEmailDomain(domain: string): boolean {
+  if (CONSUMER_EMAIL_DOMAINS.has(domain)) return true;
+  for (const consumer of CONSUMER_EMAIL_DOMAINS) {
+    if (domain.endsWith('.' + consumer)) return true;
+  }
+  return false;
+}
+
+/**
+ * Returns deduplicated, sorted institutional domains extracted from GitHub-verified emails
+ * that are eligible to be requested for the educator allowlist (excluding noreply, consumer,
+ * student/alumni/guest subdomains, and already-allowlisted domains).
+ */
+export function getEligibleRequestDomains(
+  verifiedEmails: readonly string[],
+  extraAllowlist: readonly string[] = [],
+  options: { autoAllowEdu?: boolean } = {},
+): string[] {
+  const domains = new Set<string>();
+  for (const raw of verifiedEmails) {
+    const email = normalizeEmailAddress(raw);
+    if (!email) continue;
+    const domain = email.slice(email.lastIndexOf('@') + 1);
+    if (!domain) continue;
+    if (BLOCKED_ROOT_DOMAINS.has(domain)) continue;
+    if (isConsumerEmailDomain(domain)) continue;
+    if (STUDENT_SUBDOMAIN_RE.test(domain)) continue;
+    if (isVerifiedEducatorEmail(email, extraAllowlist, options)) continue;
+    domains.add(domain);
+  }
+  return Array.from(domains).sort();
+}

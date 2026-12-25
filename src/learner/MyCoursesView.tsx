@@ -3,6 +3,7 @@ import {
   BookOpen,
   CheckCircle2,
   ClipboardCheck,
+  ExternalLink,
   GraduationCap,
   Link2,
   Play,
@@ -31,6 +32,10 @@ const EMAIL_VERIFICATION_ERROR_CODES = new Set([
   'domain_email_mismatch',
   'invite_email_mismatch',
 ]);
+
+const GITHUB_EMAIL_DOCS_URL =
+  'https://docs.github.com/en/account-and-profile/how-tos/email-preferences/adding-an-email-address-to-your-github-account';
+const GITHUB_EMAIL_SETTINGS_URL = 'https://github.com/settings/emails';
 
 export type MyCoursesSubTab = 'my-courses' | 'prebuilts';
 
@@ -651,14 +656,24 @@ export function MyCoursesView({
               <div className="space-y-1 text-xs text-rose-600 dark:text-rose-400">
                 <p>{error}</p>
                 {errorCode && EMAIL_VERIFICATION_ERROR_CODES.has(errorCode) && (
-                  <p>
+                  <p className="flex flex-wrap items-center gap-x-3 gap-y-1">
                     <a
-                      href="https://github.com/settings/emails"
+                      href={GITHUB_EMAIL_SETTINGS_URL}
                       target="_blank"
-                      rel="noreferrer"
-                      className="underline font-medium hover:opacity-80"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 underline font-medium hover:opacity-80"
                     >
-                      Add and verify your institutional email in GitHub Settings →
+                      Add and verify your institutional email in GitHub Settings
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                    <a
+                      href={GITHUB_EMAIL_DOCS_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 underline font-medium hover:opacity-80"
+                    >
+                      GitHub email verification guide
+                      <ExternalLink className="h-3 w-3" />
                     </a>
                   </p>
                 )}
@@ -674,15 +689,35 @@ export function MyCoursesView({
         <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)]/60 p-4 sm:p-5">
           <div className="flex items-start gap-3">
             <GraduationCap className="mt-0.5 h-5 w-5 shrink-0 text-indigo-600 dark:text-indigo-400" />
-            <div>
+            <div className="space-y-1.5">
               <h3 className="text-sm font-semibold text-[var(--text-primary)]">
                 Join a Course with an Invite Code
               </h3>
               <p className="text-xs text-[var(--text-secondary)]">
                 {isSignedIn
-                  ? 'Joining an educator-managed course requires a verified institutional email (.edu or allowlisted domain) on GitHub.'
-                  : 'Sign in with GitHub using an institutional email to join an educator\u2019s course, receive assigned quizzes, and share attempts.'}
+                  ? 'Joining an educator-managed course requires a verified institutional email (.edu or allowlisted domain) on GitHub. After verifying your email in GitHub Settings, refresh the page or sign out and sign back in.'
+                  : 'Sign in with GitHub using a verified institutional email to join an educator\u2019s course, receive assigned quizzes, and share attempts.'}
               </p>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-0.5 text-xs">
+                <a
+                  href={GITHUB_EMAIL_DOCS_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+                >
+                  Learn how to add and verify an email on GitHub
+                  <ExternalLink className="h-3 w-3" />
+                </a>
+                <a
+                  href={GITHUB_EMAIL_SETTINGS_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+                >
+                  Open GitHub Email Settings
+                  <ExternalLink className="h-3 w-3" />
+                </a>
+              </div>
             </div>
           </div>
           {!isSignedIn && (

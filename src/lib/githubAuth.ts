@@ -749,3 +749,24 @@ export async function completeGitHubOAuthCallback(
     }
   }
 }
+
+/**
+ * Re-fetches the authenticated GitHub viewer profile and verified email list,
+ * persisting the updated session without resetting auth metadata.
+ */
+export async function refreshGitHubSessionEmails(
+  session: GitHubSession,
+): Promise<GitHubSession> {
+  const viewer = await fetchGitHubViewer(session.accessToken);
+  const updated: GitHubSession = {
+    ...session,
+    githubId: viewer.id ?? session.githubId,
+    username: viewer.login,
+    name: viewer.name,
+    avatarUrl: viewer.avatar_url,
+    scopes: viewer.scopes.length > 0 ? viewer.scopes : session.scopes,
+    verifiedEmails: viewer.verifiedEmails,
+  };
+  await saveGitHubSession(updated);
+  return updated;
+}

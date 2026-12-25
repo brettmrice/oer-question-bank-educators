@@ -90,7 +90,7 @@ const mockManifest: ManifestData = {
 };
 
 describe('Pre-Built Courses UI flow', () => {
-  it('switches between My Courses and Pre-builts, filters by category, joins, and launches leaf topic adaptive assessment', async () => {
+  it('switches between My Courses and Pre-Builts, filters by category, joins, and launches leaf topic adaptive assessment', async () => {
     const onJoinPrebuiltCourse = vi.fn();
     const onStartPrebuiltCourseNode = vi.fn();
 
@@ -116,8 +116,8 @@ describe('Pre-Built Courses UI flow', () => {
     // Guest sees Join a Course prompt inside My Courses
     expect(screen.getByText(/Join a Course with an Invite Code/i)).toBeInTheDocument();
 
-    // Switch to Pre-builts tab
-    fireEvent.click(screen.getByRole('tab', { name: 'Pre-builts' }));
+    // Switch to Pre-Builts tab
+    fireEvent.click(screen.getByRole('tab', { name: 'Pre-Builts' }));
     expect(screen.queryByRole('heading', { name: 'Pre-Built Courses' })).not.toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'All' })).toHaveAttribute('aria-selected', 'true');
     expect(screen.queryByText(/Computerized Adaptive Testing/i)).not.toBeInTheDocument();
@@ -178,18 +178,33 @@ describe('Pre-Built Courses UI flow', () => {
 
     const loginBanner = screen.getByTestId('educator-login-banner');
     expect(loginBanner).toBeInTheDocument();
+    expect(
+      screen.getByText(/verified email domain associated with a/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('link', { name: /NAACLS-accredited program/i }),
+    ).toHaveAttribute(
+      'href',
+      'https://naacls.org/naacls-program-search/',
+    );
+    expect(
+      screen.getByRole('link', { name: /add and verify an email on GitHub/i }),
+    ).toHaveAttribute(
+      'href',
+      'https://docs.github.com/en/account-and-profile/how-tos/email-preferences/adding-an-email-address-to-your-github-account',
+    );
     fireEvent.click(loginBanner.querySelector('button')!);
     expect(onOpenSignIn).toHaveBeenCalledTimes(1);
 
     expect(screen.queryByRole('button', { name: /Back to Explorer/i })).not.toBeInTheDocument();
     const myCoursesTab = screen.getByRole('tab', { name: 'My Courses' });
-    const prebuiltsTab = screen.getByRole('tab', { name: 'Pre-builts' });
+    const prebuiltsTab = screen.getByRole('tab', { name: 'Pre-Builts' });
     expect(myCoursesTab).toHaveAttribute('aria-selected', 'true');
     expect(prebuiltsTab).toHaveAttribute('aria-selected', 'false');
     expect(screen.getByTestId('my-courses-panel')).toHaveAttribute('aria-hidden', 'false');
     expect(screen.getByTestId('prebuilts-courses-panel')).toHaveAttribute('aria-hidden', 'true');
 
-    // Slide to Pre-builts panel
+    // Slide to Pre-Builts panel
     fireEvent.click(prebuiltsTab);
     expect(screen.getByTestId('my-courses-panel')).toHaveAttribute('aria-hidden', 'true');
     expect(screen.getByTestId('prebuilts-courses-panel')).toHaveAttribute('aria-hidden', 'false');
