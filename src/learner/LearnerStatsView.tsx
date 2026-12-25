@@ -6,9 +6,11 @@ import {
   Printer,
   Target,
   TrendingUp,
+  X,
 } from 'lucide-react';
 import { LocalOnlyGitHubButton } from '@/components/LocalOnlyGitHubButton';
-import { Badge, Button, Card } from '@/components/ui/primitives';
+import { Badge, Button, Card, Input } from '@/components/ui/primitives';
+import { SlidingPillIndicator, useSlidingIndicator } from '@/components/ui/SlidingIndicator';
 import type { LearnerAttemptRecord } from '@/lib/db';
 import {
   fetchQuestionBenchmarks,
@@ -26,11 +28,58 @@ import {
 import { cn } from '@/lib/utils';
 import type { ManifestData } from '@/types/question';
 
+type TimeUnit = 'days' | 'weeks' | 'months' | 'years';
+
+const UNIT_DAY_MULTIPLIER: Record<TimeUnit, number> = {
+  days: 1,
+  weeks: 7,
+  months: 30,
+  years: 365,
+};
+
+const UNIT_PRESETS: Record<TimeUnit, ReadonlyArray<number>> = {
+  days: [7, 14, 30, 90],
+  weeks: [1, 2, 4, 8],
+  months: [1, 3, 6, 12],
+  years: [1, 2, 3, 5],
+};
+
+function resolveRangeDays(unit: TimeUnit, preset: string, customRaw: string): number {
+  const count =
+    preset === 'custom'
+      ? (() => {
+          const parsed = Math.floor(Number(customRaw));
+          return Number.isFinite(parsed) && parsed >= 1 ? parsed : 1;
+        })()
+      : Number(preset);
+  return Math.min(36500, count * UNIT_DAY_MULTIPLIER[unit]);
+}
+
+type PrintSectionId = 'kpis' | 'disciplines' | 'trend' | 'bloomDifficulty' | 'hotspots';
+
+const PRINT_SECTIONS: ReadonlyArray<{ id: PrintSectionId; label: string }> = [
+  { id: 'kpis', label: 'Summary KPIs' },
+  { id: 'disciplines', label: 'Discipline Mastery & Benchmarks' },
+  { id: 'trend', label: 'Longitudinal Score Trend' },
+  { id: 'bloomDifficulty', label: 'Bloom & Difficulty Breakdown' },
+  { id: 'hotspots', label: 'Missed-Topic & Question Hotspots' },
+];
+
+const DEFAULT_PRINT_SECTIONS: Record<PrintSectionId, boolean> = {
+  kpis: true,
+  disciplines: true,
+  trend: true,
+  bloomDifficulty: true,
+  hotspots: true,
+};
+
 export interface LearnerStatsViewProps {
   attempts: LearnerAttemptRecord[];
   manifest: ManifestData | null;
   benchmarks: GlobalBenchmarkSummary | null;
   dailyGoalQuestions: number;
+  hasLinkedCourses?: boolean;
+  learnerUserInfo?: { name: string | null; username: string } | null;
   isSignedIn?: boolean;
   hideLoginBanner?: boolean;
   githubAuthBusy?: boolean;
@@ -43,6 +92,8 @@ export function LearnerStatsView({
   manifest,
   benchmarks,
   dailyGoalQuestions,
+  hasLinkedCourses = false,
+  learnerUserInfo = null,
   isSignedIn = false,
   hideLoginBanner = false,
   githubAuthBusy = false,
@@ -52,11 +103,72 @@ export function LearnerStatsView({
   const [visibility, setVisibility] = useState<StatsVisibilityFilter>('all');
   const [kind, setKind] = useState<StatsKindFilter>('all');
   const [dateRangeDays, setDateRangeDays] = useState<number | null>(null);
+  const [timeUnit, setTimeUnit] = useState<TimeUnit>('days');
+  const [amountPreset, setAmountPreset] = useState<string>('30');
+  const [customAmountInput, setCustomAmountInput] = useState<string>('14');
   const [hotspotBenchmarks, setHotspotBenchmarks] = useState<Record<string, QuestionBenchmark>>({});
+  const [printModalOpen, setPrintModalOpen] = useState(false);
+  const [guestPrintName, setGuestPrintName] = useState('');
+  const [guestPrintMeta, setGuestPrintMeta] = useState('');
+  const [printTimestamp, setPrintTimestamp] = useState<string | null>(null);
+  const [printSections, setPrintSections] =
+    useState<Record<PrintSectionId, boolean>>(DEFAULT_PRINT_SECTIONS);
+
+  const selectedPrintSectionCount = useMemo(
+    () => PRINT_SECTIONS.filter((s) => printSections[s.id]).length,
+    [printSections],
+  );
+  const allPrintSectionsSelected = selectedPrintSectionCount === PRINT_SECTIONS.length;
+
+  const togglePrintSection = (id: PrintSectionId) => {
+    setPrintSections((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const toggleAllPrintSections = () => {
+    const nextValue = !allPrintSectionsSelected;
+    setPrintSections({
+      kpis: nextValue,
+      disciplines: nextValue,
+      trend: nextValue,
+      bloomDifficulty: nextValue,
+      hotspots: nextValue,
+    });
+  };
+
+  const showAssignedOption = useMemo(
+    () => hasLinkedCourses || attempts.some((a) => a.sourceType === 'assigned'),
+    [hasLinkedCourses, attempts],
+  );
+  const effectiveKind: StatsKindFilter =
+    kind === 'assigned' && !showAssignedOption ? 'all' : kind;
+
+  const typeOptions = useMemo<ReadonlyArray<{ id: StatsKindFilter; label: string }>>(() => {
+    const base: Array<{ id: StatsKindFilter; label: string }> = [
+      { id: 'all', label: 'All' },
+      { id: 'prebuilt', label: 'Pre-Built' },
+      { id: 'custom', label: 'Custom' },
+    ];
+    if (showAssignedOption) {
+      base.push({ id: 'assigned', label: 'Assigned' });
+    }
+    return base;
+  }, [showAssignedOption]);
+
+  const timeMode: 'all' | 'range' = dateRangeDays === null ? 'all' : 'range';
+
+  const visibilitySlider = useSlidingIndicator<HTMLDivElement>(visibility);
+  const typeSlider = useSlidingIndicator<HTMLDivElement>(effectiveKind, [typeOptions.length]);
+  const timeSlider = useSlidingIndicator<HTMLDivElement>(timeMode, [timeUnit, amountPreset]);
 
   const stats = useMemo(
-    () => computeLearnerStats(attempts, { visibility, kind, dateRangeDays }, manifest, benchmarks),
-    [attempts, visibility, kind, dateRangeDays, manifest, benchmarks],
+    () =>
+      computeLearnerStats(
+        attempts,
+        { visibility, kind: effectiveKind, dateRangeDays },
+        manifest,
+        benchmarks,
+      ),
+    [attempts, visibility, effectiveKind, dateRangeDays, manifest, benchmarks],
   );
 
   useEffect(() => {
@@ -88,75 +200,303 @@ export function LearnerStatsView({
     URL.revokeObjectURL(url);
   };
 
+  const triggerBrowserPrint = () => {
+    setPrintTimestamp(new Date().toLocaleDateString());
+    window.setTimeout(() => {
+      window.print();
+    }, 0);
+  };
+
+  const handlePrintClick = () => {
+    setPrintModalOpen(true);
+  };
+
+  useEffect(() => {
+    if (!printModalOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPrintModalOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [printModalOpen]);
+
+  const activeFiltersSummary = useMemo(() => {
+    const visLabel =
+      visibility === 'private' ? 'Private' : visibility === 'shared' ? 'Shared' : 'All';
+    const typeLabel =
+      effectiveKind === 'prebuilt'
+        ? 'Pre-Built'
+        : effectiveKind === 'custom'
+          ? 'Custom'
+          : effectiveKind === 'assigned'
+            ? 'Assigned'
+            : 'All Types';
+    let timeLabel = 'All Time';
+    if (dateRangeDays !== null) {
+      const count =
+        amountPreset === 'custom'
+          ? (() => {
+              const parsed = Math.floor(Number(customAmountInput));
+              return Number.isFinite(parsed) && parsed >= 1 ? parsed : 1;
+            })()
+          : Number(amountPreset);
+      const unitLabel =
+        count === 1
+          ? timeUnit.slice(0, -1).charAt(0).toUpperCase() + timeUnit.slice(1, -1)
+          : timeUnit.charAt(0).toUpperCase() + timeUnit.slice(1);
+      timeLabel = `Last ${count} ${unitLabel}`;
+    }
+    return `${visLabel} · ${typeLabel} · ${timeLabel}`;
+  }, [visibility, effectiveKind, dateRangeDays, amountPreset, customAmountInput, timeUnit]);
+
+  const printLearnerLine = useMemo(() => {
+    const trimmedMeta = guestPrintMeta.trim();
+    if (learnerUserInfo) {
+      const base = learnerUserInfo.name
+        ? `${learnerUserInfo.name} (@${learnerUserInfo.username})`
+        : `@${learnerUserInfo.username}`;
+      return trimmedMeta ? `${base} · ${trimmedMeta}` : base;
+    }
+    const trimmedName = guestPrintName.trim();
+    if (trimmedName) {
+      return trimmedMeta ? `${trimmedName} · ${trimmedMeta}` : trimmedName;
+    }
+    return trimmedMeta ? `Local Guest · ${trimmedMeta}` : 'Local Guest';
+  }, [learnerUserInfo, guestPrintName, guestPrintMeta]);
+
   const goalPct = Math.min(100, Math.round((stats.todayAnsweredCount / Math.max(1, dailyGoalQuestions)) * 100));
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
+    <div className="space-y-6 pb-20 sm:pb-6 print:space-y-4 print:pb-0">
+      {/* Print-only user info row */}
+      <div
+        data-testid="stats-print-user-line"
+        className="hidden items-center justify-between border-b border-slate-300 pb-2 text-xs text-slate-700 print:flex"
+      >
+        <span>
+          <strong className="font-semibold text-slate-900">Learner:</strong> {printLearnerLine}
+        </span>
+        <span>Printed: {printTimestamp ?? new Date().toLocaleDateString()}</span>
+      </div>
+
+      {/* Centered Header & Filters Card */}
+      <Card
+        data-tour-id="learner-stats-root"
+        className="relative mx-auto w-fit max-w-full space-y-4 px-6 py-5 text-center sm:px-8 sm:py-6 print:w-full print:space-y-1 print:border-0 print:p-0 print:shadow-none"
+      >
+        <div className="space-y-1 px-6 print:px-0">
           <h1 className="text-xl font-bold tracking-tight text-[var(--text-primary)] sm:text-2xl">
             Stats &amp; Global Benchmarks
           </h1>
-          <p className="text-sm text-[var(--text-secondary)]">
+          <p className="mx-auto max-w-2xl text-sm text-[var(--text-secondary)] print:hidden">
             Track accuracy, pace, ASCP blueprint readiness, and anonymous peer comparisons across all attempts.
           </p>
+          <p
+            data-testid="stats-print-filters"
+            className="hidden text-xs font-medium text-slate-600 print:block"
+          >
+            {activeFiltersSummary}
+          </p>
         </div>
-        <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" onClick={handleDownloadCsv} className="gap-1.5">
-            <Download className="h-3.5 w-3.5" />
-            Export CSV
-          </Button>
-          <Button variant="secondary" size="sm" onClick={() => window.print()} className="gap-1.5">
-            <Printer className="h-3.5 w-3.5" />
-            Print Report
-          </Button>
-        </div>
-      </div>
 
-      {/* Filters */}
-      <div className="flex flex-wrap items-center gap-3">
-        <div className="flex rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] p-0.5 text-xs">
-          {(['all', 'private', 'shared'] as StatsVisibilityFilter[]).map((v) => (
+        {/* Filters — styled to match Certification Category sliding pill toggles */}
+        <div className="flex flex-wrap items-center justify-center gap-3 print:hidden">
+          <div
+            ref={visibilitySlider.containerRef}
+            role="tablist"
+            aria-label="Visibility filter"
+            className="relative inline-flex flex-wrap items-center justify-center gap-1 rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)] p-1"
+          >
+            <SlidingPillIndicator
+              style={visibilitySlider.indicatorStyle}
+              animated={visibilitySlider.isAnimated}
+              className="rounded-lg bg-[var(--cream-icon-surface)] shadow-xs ring-1 ring-[var(--cream-border)]"
+            />
+            {(['all', 'private', 'shared'] as StatsVisibilityFilter[]).map((v) => {
+              const isActive = visibility === v;
+              return (
+                <button
+                  key={v}
+                  ref={visibilitySlider.setItemRef(v)}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  onClick={() => setVisibility(v)}
+                  className={cn(
+                    'relative z-10 rounded-lg px-3 py-1 text-xs font-semibold capitalize transition-colors cursor-pointer',
+                    isActive
+                      ? cn(
+                          'text-[var(--cream-text)]',
+                          !visibilitySlider.hasIndicator &&
+                            'bg-[var(--cream-icon-surface)] shadow-xs ring-1 ring-[var(--cream-border)]',
+                        )
+                      : 'text-[var(--text-secondary)] hover:bg-[var(--cream-surface-soft)] hover:text-[var(--text-primary)]',
+                  )}
+                >
+                  {v}
+                </button>
+              );
+            })}
+          </div>
+
+          <div
+            ref={typeSlider.containerRef}
+            role="tablist"
+            aria-label="Assessment type filter"
+            className="relative inline-flex flex-wrap items-center justify-center gap-1 rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)] p-1"
+          >
+            <SlidingPillIndicator
+              style={typeSlider.indicatorStyle}
+              animated={typeSlider.isAnimated}
+              className="rounded-lg bg-[var(--cream-icon-surface)] shadow-xs ring-1 ring-[var(--cream-border)]"
+            />
+            {typeOptions.map((opt) => {
+              const isActive = effectiveKind === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  ref={typeSlider.setItemRef(opt.id)}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  onClick={() => setKind(opt.id)}
+                  className={cn(
+                    'relative z-10 rounded-lg px-3 py-1 text-xs font-semibold transition-colors cursor-pointer',
+                    isActive
+                      ? cn(
+                          'text-[var(--cream-text)]',
+                          !typeSlider.hasIndicator &&
+                            'bg-[var(--cream-icon-surface)] shadow-xs ring-1 ring-[var(--cream-border)]',
+                        )
+                      : 'text-[var(--text-secondary)] hover:bg-[var(--cream-surface-soft)] hover:text-[var(--text-primary)]',
+                  )}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div
+            ref={timeSlider.containerRef}
+            role="tablist"
+            aria-label="Time range filter"
+            className="relative inline-flex flex-wrap items-center justify-center gap-1 rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)] p-1"
+          >
+            <SlidingPillIndicator
+              style={timeSlider.indicatorStyle}
+              animated={timeSlider.isAnimated}
+              className="rounded-lg bg-[var(--cream-icon-surface)] shadow-xs ring-1 ring-[var(--cream-border)]"
+            />
             <button
-              key={v}
+              ref={timeSlider.setItemRef('all')}
               type="button"
-              onClick={() => setVisibility(v)}
+              role="tab"
+              aria-selected={timeMode === 'all'}
+              onClick={() => setDateRangeDays(null)}
               className={cn(
-                'rounded-md px-2.5 py-1 capitalize',
-                visibility === v
-                  ? 'bg-indigo-600 font-medium text-white'
-                  : 'text-[var(--text-secondary)]',
+                'relative z-10 rounded-lg px-3 py-1 text-xs font-semibold transition-colors cursor-pointer',
+                timeMode === 'all'
+                  ? cn(
+                      'text-[var(--cream-text)]',
+                      !timeSlider.hasIndicator &&
+                        'bg-[var(--cream-icon-surface)] shadow-xs ring-1 ring-[var(--cream-border)]',
+                    )
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--cream-surface-soft)] hover:text-[var(--text-primary)]',
               )}
             >
-              {v}
+              All
             </button>
-          ))}
+            <div
+              ref={timeSlider.setItemRef('range')}
+              className={cn(
+                'relative z-10 inline-flex items-center gap-1.5 rounded-lg px-2.5 py-0.5 text-xs font-semibold transition-colors',
+                timeMode === 'range'
+                  ? cn(
+                      'text-[var(--cream-text)]',
+                      !timeSlider.hasIndicator &&
+                        'bg-[var(--cream-icon-surface)] shadow-xs ring-1 ring-[var(--cream-border)]',
+                    )
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--cream-surface-soft)] hover:text-[var(--text-primary)]',
+              )}
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={timeMode === 'range'}
+                onClick={() =>
+                  setDateRangeDays(resolveRangeDays(timeUnit, amountPreset, customAmountInput))
+                }
+                className="cursor-pointer focus:outline-none"
+              >
+                Last
+              </button>
+              <select
+                aria-label="Days preset"
+                value={amountPreset}
+                onChange={(e) => {
+                  const nextPreset = e.target.value;
+                  setAmountPreset(nextPreset);
+                  setDateRangeDays(resolveRangeDays(timeUnit, nextPreset, customAmountInput));
+                }}
+                className="h-6 rounded-md border border-[var(--border-color)] bg-[var(--bg-surface)] px-1.5 text-xs font-semibold text-[var(--text-primary)] focus:border-indigo-500 focus:outline-none cursor-pointer"
+              >
+                {UNIT_PRESETS[timeUnit].map((n) => (
+                  <option key={n} value={String(n)}>
+                    {n}
+                  </option>
+                ))}
+                <option value="custom">Custom</option>
+              </select>
+              {amountPreset === 'custom' && (
+                <input
+                  type="number"
+                  min={1}
+                  max={3650}
+                  aria-label="Custom days"
+                  value={customAmountInput}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setCustomAmountInput(nextVal);
+                    setDateRangeDays(resolveRangeDays(timeUnit, 'custom', nextVal));
+                  }}
+                  className="h-6 w-14 rounded-md border border-[var(--border-color)] bg-[var(--bg-surface)] px-1.5 text-center text-xs font-semibold text-[var(--text-primary)] tabular-nums focus:border-indigo-500 focus:outline-none"
+                />
+              )}
+              <select
+                aria-label="Time unit"
+                value={timeUnit}
+                onChange={(e) => {
+                  const nextUnit = e.target.value as TimeUnit;
+                  const nextPreset =
+                    amountPreset !== 'custom' &&
+                    !UNIT_PRESETS[nextUnit].includes(Number(amountPreset))
+                      ? String(UNIT_PRESETS[nextUnit][0])
+                      : amountPreset;
+                  setTimeUnit(nextUnit);
+                  setAmountPreset(nextPreset);
+                  setDateRangeDays(resolveRangeDays(nextUnit, nextPreset, customAmountInput));
+                }}
+                className="h-6 rounded-md border border-[var(--border-color)] bg-[var(--bg-surface)] px-1.5 text-xs font-semibold text-[var(--text-primary)] focus:border-indigo-500 focus:outline-none cursor-pointer"
+              >
+                <option value="days">Days</option>
+                <option value="weeks">Weeks</option>
+                <option value="months">Months</option>
+                <option value="years">Years</option>
+              </select>
+            </div>
+          </div>
         </div>
-        <select
-          value={kind}
-          onChange={(e) => setKind(e.target.value as StatsKindFilter)}
-          className="h-8 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)]"
-        >
-          <option value="all">All types</option>
-          <option value="assigned">Assigned</option>
-          <option value="prebuilt">Pre-built</option>
-          <option value="custom">Custom</option>
-          <option value="adaptive">Adaptive</option>
-        </select>
-        <select
-          value={dateRangeDays === null ? 'all' : String(dateRangeDays)}
-          onChange={(e) => setDateRangeDays(e.target.value === 'all' ? null : Number(e.target.value))}
-          className="h-8 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)]"
-        >
-          <option value="all">All time</option>
-          <option value="7">Last 7 days</option>
-          <option value="30">Last 30 days</option>
-          <option value="90">Last 90 days</option>
-        </select>
-      </div>
+      </Card>
 
       {/* KPI Hero Row */}
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div
+        data-testid="stats-section-kpis"
+        className={cn(
+          'grid gap-4 sm:grid-cols-2 lg:grid-cols-4',
+          !printSections.kpis && 'print:hidden',
+        )}
+      >
         <Card className="p-5">
           <div className="text-xs font-medium text-[var(--text-secondary)]">Overall Accuracy</div>
           <div className="mt-1 flex items-baseline gap-2">
@@ -228,7 +568,10 @@ export function LearnerStatsView({
       </div>
 
       {/* Discipline Mastery vs Global Benchmarks */}
-      <Card className="space-y-4 p-6">
+      <Card
+        data-testid="stats-section-disciplines"
+        className={cn('space-y-4 p-6', !printSections.disciplines && 'print:hidden')}
+      >
         <div className="flex items-center justify-between">
           <h2 className="text-base font-semibold text-[var(--text-primary)]">
             Discipline Mastery vs. Global Peer Benchmarks
@@ -284,7 +627,10 @@ export function LearnerStatsView({
 
       {/* Longitudinal Score Trend (SVG) */}
       {stats.trend.length >= 2 && (
-        <Card className="space-y-3 p-6">
+        <Card
+          data-testid="stats-section-trend"
+          className={cn('space-y-3 p-6', !printSections.trend && 'print:hidden')}
+        >
           <h2 className="text-base font-semibold text-[var(--text-primary)]">
             Longitudinal Score Trend
           </h2>
@@ -334,8 +680,16 @@ export function LearnerStatsView({
       )}
 
       {/* Bloom & Difficulty + Hotspots */}
-      <div className="grid gap-6 lg:grid-cols-2">
-        <Card className="space-y-4 p-6">
+      <div
+        className={cn(
+          'grid gap-6 lg:grid-cols-2',
+          !printSections.bloomDifficulty && !printSections.hotspots && 'print:hidden',
+        )}
+      >
+        <Card
+          data-testid="stats-section-bloomDifficulty"
+          className={cn('space-y-4 p-6', !printSections.bloomDifficulty && 'print:hidden')}
+        >
           <h2 className="text-base font-semibold text-[var(--text-primary)]">
             Bloom&apos;s Taxonomy &amp; Difficulty
           </h2>
@@ -366,7 +720,10 @@ export function LearnerStatsView({
           )}
         </Card>
 
-        <Card className="space-y-4 p-6">
+        <Card
+          data-testid="stats-section-hotspots"
+          className={cn('space-y-4 p-6', !printSections.hotspots && 'print:hidden')}
+        >
           <div className="flex items-center gap-2">
             <Target className="h-4 w-4 text-rose-500" />
             <h2 className="text-base font-semibold text-[var(--text-primary)]">
@@ -468,6 +825,193 @@ export function LearnerStatsView({
               githubAuthBusy={githubAuthBusy}
             />
           </div>
+        </div>
+      )}
+      {/* Floating Bottom-Right Export / Print Dock */}
+      <div
+        data-tour-id="learner-stats-export"
+        className="fixed bottom-20 right-4 z-30 flex items-center gap-1.5 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface-blur)] p-1.5 shadow-lg backdrop-blur-md sm:bottom-4 print:hidden"
+      >
+        <Button variant="ghost" size="sm" onClick={handleDownloadCsv} className="gap-1.5 rounded-xl">
+          <Download className="h-3.5 w-3.5" />
+          Export CSV
+        </Button>
+        <Button variant="ghost" size="sm" onClick={handlePrintClick} className="gap-1.5 rounded-xl">
+          <Printer className="h-3.5 w-3.5" />
+          Print Report
+        </Button>
+      </div>
+
+      {/* Print Info Modal for signed-out learners */}
+      {printModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 print:hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Print Report Details"
+        >
+          <div
+            className="fixed inset-0 bg-slate-900/50 backdrop-blur-[1px]"
+            onClick={() => setPrintModalOpen(false)}
+            aria-hidden="true"
+          />
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (selectedPrintSectionCount === 0) return;
+              setPrintModalOpen(false);
+              triggerBrowserPrint();
+            }}
+            className="relative z-10 w-full max-w-md space-y-4 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-5 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h2 className="text-base font-bold text-[var(--text-primary)]">
+                  Print Report Details
+                </h2>
+                <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+                  Customize learner details and sections included in the printed report.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPrintModalOpen(false)}
+                aria-label="Close modal"
+                className="rounded-md p-1 text-[var(--text-secondary)] hover:bg-[var(--cream-surface-soft)] hover:text-[var(--text-primary)] cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              {learnerUserInfo ? (
+                <div className="rounded-lg border border-[var(--border-color)] bg-[var(--bg-primary)] px-3 py-2 text-xs text-[var(--text-secondary)]">
+                  Signed in as{' '}
+                  <strong className="font-semibold text-[var(--text-primary)]">
+                    {learnerUserInfo.name
+                      ? `${learnerUserInfo.name} (@${learnerUserInfo.username})`
+                      : `@${learnerUserInfo.username}`}
+                  </strong>
+                </div>
+              ) : (
+                <div className="space-y-1">
+                  <label
+                    htmlFor="print-learner-name"
+                    className="block text-xs font-medium text-[var(--text-primary)]"
+                  >
+                    Name
+                  </label>
+                  <Input
+                    id="print-learner-name"
+                    value={guestPrintName}
+                    onChange={(e) => setGuestPrintName(e.target.value)}
+                    placeholder="Enter your name"
+                    autoFocus
+                  />
+                </div>
+              )}
+              <div className="space-y-1">
+                <label
+                  htmlFor="print-learner-meta"
+                  className="block text-xs font-medium text-[var(--text-primary)]"
+                >
+                  Student ID / Course <span className="text-[var(--text-secondary)]">(optional)</span>
+                </label>
+                <Input
+                  id="print-learner-meta"
+                  value={guestPrintMeta}
+                  onChange={(e) => setGuestPrintMeta(e.target.value)}
+                  placeholder="Optional ID or course"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-2 border-t border-[var(--border-color)] pt-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
+                  Sections to Print
+                </span>
+                <button
+                  type="button"
+                  onClick={toggleAllPrintSections}
+                  className="text-xs font-medium text-indigo-700 hover:underline dark:text-indigo-300 cursor-pointer"
+                >
+                  {allPrintSectionsSelected ? 'Select none' : 'Select all'}
+                </button>
+              </div>
+              <div className="divide-y divide-[var(--border-color)] rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)]/40">
+                {PRINT_SECTIONS.map((section) => {
+                  const checked = printSections[section.id];
+                  return (
+                    <button
+                      key={section.id}
+                      type="button"
+                      role="switch"
+                      aria-checked={checked}
+                      onClick={() => togglePrintSection(section.id)}
+                      className="flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-xs font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--cream-surface-soft)] first:rounded-t-xl last:rounded-b-xl cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                    >
+                      <span>{section.label}</span>
+                      <span
+                        aria-hidden="true"
+                        className={cn(
+                          'relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors',
+                          checked
+                            ? 'bg-indigo-600'
+                            : 'bg-slate-300 dark:bg-slate-600',
+                        )}
+                      >
+                        <span
+                          className={cn(
+                            'inline-block h-3 w-3 transform rounded-full bg-white shadow-xs transition-transform',
+                            checked ? 'translate-x-3.5' : 'translate-x-0.5',
+                          )}
+                        />
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              {learnerUserInfo ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setPrintModalOpen(false)}
+                >
+                  Cancel
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={selectedPrintSectionCount === 0}
+                  onClick={() => {
+                    setGuestPrintName('');
+                    setGuestPrintMeta('');
+                    setPrintModalOpen(false);
+                    triggerBrowserPrint();
+                  }}
+                >
+                  Skip &amp; Print
+                </Button>
+              )}
+              <Button
+                type="submit"
+                variant="primary"
+                size="sm"
+                disabled={selectedPrintSectionCount === 0}
+                className="gap-1.5"
+              >
+                <Printer className="h-3.5 w-3.5" />
+                Print Report
+              </Button>
+            </div>
+          </form>
         </div>
       )}
     </div>

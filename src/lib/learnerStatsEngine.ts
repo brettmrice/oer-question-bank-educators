@@ -98,7 +98,11 @@ export function filterAttemptsForStats(
     const isShared = Boolean(a.assignmentId || (a.shares && a.shares.length > 0));
     if (filter.visibility === 'private' && isShared) return false;
     if (filter.visibility === 'shared' && !isShared) return false;
-    if (filter.kind !== 'all' && a.sourceType !== filter.kind) return false;
+    if (filter.kind === 'prebuilt') {
+      if (a.sourceType !== 'prebuilt' && a.sourceType !== 'adaptive') return false;
+    } else if (filter.kind !== 'all' && a.sourceType !== filter.kind) {
+      return false;
+    }
     if (cutoffMs !== null) {
       const ts = Date.parse(a.completedAt ?? a.updatedAt);
       if (Number.isFinite(ts) && ts < cutoffMs) return false;
