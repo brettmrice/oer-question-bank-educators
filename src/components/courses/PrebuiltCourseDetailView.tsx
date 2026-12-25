@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
   CheckCircle2,
+  CheckSquare,
   ChevronDown,
   ChevronRight,
   GraduationCap,
@@ -10,6 +11,7 @@ import {
   Play,
   Plus,
   Send,
+  Square,
   Trash2,
   X,
 } from 'lucide-react';
@@ -298,6 +300,24 @@ export function PrebuiltCourseDetailView({
               <span className="inline-block h-6 w-6 shrink-0" />
             )}
 
+            {depth > 0 && (() => {
+              const isAttempted = prog
+                ? prog.attemptsCount > 0 ||
+                  (prog.totalCount > 0 && prog.attemptedCount >= prog.totalCount)
+                : false;
+              return isAttempted ? (
+                <CheckSquare
+                  className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400"
+                  aria-label="Attempted"
+                />
+              ) : (
+                <Square
+                  className="h-4 w-4 shrink-0 text-[var(--text-secondary)]/60"
+                  aria-label="Not attempted"
+                />
+              );
+            })()}
+
             <div className="min-w-0 text-left">
               <div className="flex flex-wrap items-center gap-2">
                 <span
@@ -321,7 +341,7 @@ export function PrebuiltCourseDetailView({
                 <NodeProgressBadge prog={prog} />
               </div>
 
-              {!isLeaf && prog && prog.totalCount > 0 && prog.attemptedCount > 0 && (
+              {depth > 0 && !isLeaf && prog && prog.totalCount > 0 && prog.attemptedCount > 0 && (
                 <div className="mt-1 flex items-center gap-2">
                   <div className="h-1 w-24 overflow-hidden rounded-full bg-[var(--bg-primary)]">
                     <div
@@ -367,6 +387,36 @@ export function PrebuiltCourseDetailView({
             </Button>
           </div>
         </div>
+
+        {/* Full-width Discipline Progress bar matching Course Progress (always visible when collapsed or expanded) */}
+        {depth === 0 && (() => {
+          const disciplineTotal =
+            prog && prog.totalCount > 0
+              ? prog.totalCount
+              : hasChildren
+                ? node.children.length
+                : 1;
+          const disciplineAttempted = prog ? prog.attemptedCount : 0;
+          const disciplinePct = prog ? Math.min(100, Math.max(0, prog.pct)) : 0;
+          return (
+            <div className="space-y-1.5 border-t border-[var(--border-color)]/60 px-4 py-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-medium text-[var(--text-primary)]">
+                  Discipline Progress: {disciplineAttempted} / {disciplineTotal} topics attempted
+                </span>
+                <span className="font-mono font-semibold text-[var(--text-secondary)]">
+                  {disciplinePct}%
+                </span>
+              </div>
+              <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--bg-primary)]">
+                <div
+                  className="h-full rounded-full bg-emerald-500 transition-all"
+                  style={{ width: `${disciplinePct}%` }}
+                />
+              </div>
+            </div>
+          );
+        })()}
 
         {isExpanded && (
           <div>

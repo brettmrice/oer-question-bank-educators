@@ -125,7 +125,7 @@ export function PrebuiltCoursesCatalog({
                       <div className="flex items-center justify-between text-[11px] text-[var(--text-secondary)]">
                         <span className="inline-flex items-center gap-1 tabular-nums">
                           <BookOpen className="h-3.5 w-3.5" />
-                          {course.topicCount} topics • {course.poolQuestionCount.toLocaleString()} Qs
+                          {totalTopics} topics • {course.poolQuestionCount.toLocaleString()} Qs
                         </span>
                         <span className="inline-flex items-center gap-0.5 font-semibold text-indigo-600 dark:text-indigo-400">
                           {isJoined ? 'Open' : 'View'}

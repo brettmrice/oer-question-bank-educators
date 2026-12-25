@@ -7,7 +7,12 @@ import {
   hydrateTopicNodeFromFacets,
   resolveCourseNodeQuizById,
 } from '@/lib/prebuiltCourses';
-import type { AscpPathFacet, ManifestData, ShardManifest } from '@/types/question';
+import type {
+  AscpPathFacet,
+  ManifestData,
+  PreBuiltQuizSummary,
+  ShardManifest,
+} from '@/types/question';
 
 function makeShard(
   topicCode: string,
@@ -187,7 +192,64 @@ describe('prebuiltCourses', () => {
     expect(progress.byNodeId[leaf.id].bestScaledScore).toBe(460);
     expect(progress.byNodeId[leaf.id].passed).toBe(true);
     expect(progress.attemptedCount).toBe(1);
-    expect(progress.totalCount).toBe(1);
-    expect(progress.pct).toBe(100);
+    expect(progress.totalCount).toBe(2);
+    expect(progress.pct).toBe(50);
+  });
+
+  it('uses level2TopicsByGuideline when present so Specialist certs show more topics than Scientist certs', () => {
+    const manifest = makeManifest();
+    manifest.disciplines.BB.level2TopicsByGuideline = {
+      BB: {
+        'Blood Products': {
+          Components: ['RBCs'],
+        },
+      },
+      SBB: {
+        'Blood Products': {
+          Components: ['RBCs', 'Granulocytes'],
+        },
+      },
+    };
+    const bbShard = manifest.shards.find((s) => s.disciplineCode === 'BB')!;
+    bbShard.guidelineHistogram = { MLS: 100, BB: 80, SBB: 120 };
+
+    const prebuilts: PreBuiltQuizSummary[] = [
+      {
+        id: 'adaptive-bb',
+        title: 'BB | Blood Bank Technologist',
+        section: 'Scientist',
+        description: '',
+        category: 'adaptive',
+        questionCount: 100,
+        topicCodes: ['BB_01'],
+        adaptiveConfig: {
+          guidelineCode: 'BB',
+          shortLabel: 'BB',
+          quotaDimension: 'topic',
+          disciplineWeights: [{ disciplineCode: 'BB_01', topicCodes: ['BB_01'], targetPct: 100 }],
+        },
+      } as unknown as PreBuiltQuizSummary,
+      {
+        id: 'adaptive-sbb',
+        title: 'SBB | Specialist in Blood Banking',
+        section: 'Specialist',
+        description: '',
+        category: 'adaptive',
+        questionCount: 100,
+        topicCodes: ['BB_01'],
+        adaptiveConfig: {
+          guidelineCode: 'SBB',
+          shortLabel: 'SBB',
+          quotaDimension: 'topic',
+          disciplineWeights: [{ disciplineCode: 'BB_01', topicCodes: ['BB_01'], targetPct: 100 }],
+        },
+      } as unknown as PreBuiltQuizSummary,
+    ];
+
+    const catalog = buildPrebuiltCourseCatalog(manifest, prebuilts);
+    const bb = catalog.find((c) => c.guidelineCode === 'BB')!;
+    const sbb = catalog.find((c) => c.guidelineCode === 'SBB')!;
+    expect(computeCourseProgress(bb, []).totalCount).toBe(1);
+    expect(computeCourseProgress(sbb, []).totalCount).toBe(2);
   });
 });

@@ -18,6 +18,7 @@ export interface DisciplineManifest {
   blueprintWeights: Record<string, BlueprintWeight>;
   totalMappedTopics: number;
   level2Topics: Record<string, Record<string, string[]>>;
+  level2TopicsByGuideline?: Record<string, Record<string, Record<string, string[]>>>;
 }
 
 export interface GuidelineShardStats {

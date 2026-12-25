@@ -137,7 +137,9 @@ function buildSubtopicAndLeafChildren(
   topicSegments: string[],
   level2Keys: string[],
 ): CourseAssessmentNode[] {
-  const discTree = manifest.disciplines[shard.disciplineCode]?.level2Topics;
+  const discManifest = manifest.disciplines[shard.disciplineCode];
+  const discTree =
+    discManifest?.level2TopicsByGuideline?.[guidelineCode] ?? discManifest?.level2Topics;
   if (!discTree || level2Keys.length === 0) return [];
 
   const subtopicNodes: CourseAssessmentNode[] = [];
@@ -819,23 +821,13 @@ export function computeCourseProgress(
 
   walk(course.rootNode);
 
-  // Use top-level topic count progress for concise "X / Y topics attempted" display.
-  const collectTopics = (node: CourseAssessmentNode): CourseAssessmentNode[] => {
-    if (node.level === 'topic') return [node];
-    return node.children.flatMap(collectTopics);
-  };
-  const topicNodes = collectTopics(course.rootNode);
-  const totalTopics = Math.max(1, topicNodes.length);
-  const attemptedTopics = topicNodes.filter((t) => {
-    const prog = byNodeId[t.id];
-    return Boolean(prog && (prog.attemptsCount > 0 || prog.attemptedCount > 0));
-  }).length;
+  const rootProg = byNodeId[course.rootNode.id];
 
   return {
     courseId: course.id,
     byNodeId,
-    attemptedCount: attemptedTopics,
-    totalCount: topicNodes.length,
-    pct: topicNodes.length > 0 ? Math.round((attemptedTopics / totalTopics) * 100) : 0,
+    attemptedCount: rootProg?.attemptedCount ?? 0,
+    totalCount: rootProg?.totalCount ?? 0,
+    pct: rootProg?.pct ?? 0,
   };
 }

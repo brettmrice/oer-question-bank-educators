@@ -396,6 +396,7 @@ def build_ascp_tree(mappings: GuidelineMappings) -> dict[str, Any]:
             "blueprintWeights": weights_json,
             "totalMappedTopics": disc_info.total_mapped_topics,
             "level2Topics": {},
+            "level2TopicsByGuideline": {},
         }
 
     for entry in mappings.entries:
@@ -406,5 +407,11 @@ def build_ascp_tree(mappings: GuidelineMappings) -> dict[str, Any]:
         sub = l2.setdefault(entry.ascp_subtopic, [])
         if entry.leaf_topic not in sub:
             sub.append(entry.leaf_topic)
+        for guideline_code in entry.guidelines:
+            g_l2 = disc_node["level2TopicsByGuideline"].setdefault(guideline_code, {})
+            g_sub_map = g_l2.setdefault(entry.level2_name, {})
+            g_sub = g_sub_map.setdefault(entry.ascp_subtopic, [])
+            if entry.leaf_topic not in g_sub:
+                g_sub.append(entry.leaf_topic)
 
     return tree
