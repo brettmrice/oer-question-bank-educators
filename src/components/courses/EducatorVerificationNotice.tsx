@@ -238,7 +238,7 @@ export function EducatorVerificationNotice({
         body,
         labels,
       });
-      setSubmittedIssueUrl(sanitizeGitHubUrl(created.html_url));
+      setSubmittedIssueUrl(sanitizeGitHubUrl(created.html_url) ?? null);
       onNotice?.(`Domain allowlist request submitted for ${domain}.`);
     } catch (err) {
       const url = buildFallbackIssueUrl({ title, body, labels });
