@@ -48,6 +48,7 @@ import {
   resolveCandidateShards,
 } from '@/lib/duckdb';
 import { trackGaEvent } from '@/lib/googleAnalytics';
+import { recordQuestionResponse } from '@/lib/questionResponseCounter';
 import { cn, formatDisciplineName } from '@/lib/utils';
 import type {
   AdaptiveMode,
@@ -915,6 +916,7 @@ export function AdaptiveExamView({
   const handleSelectOption = (label: string) => {
     if (!attempt || !currentItem) return;
     if (attempt.mode === 'tutor' && currentItem.locked) return;
+    recordQuestionResponse(attempt.id, currentItem.questionId);
 
     void updateCurrentAttempt((prev) => {
       const nextItems = prev.items.map((item, idx) => {

@@ -63,10 +63,17 @@
     var main = document.getElementById('dashboard');
     var raw = main ? (main.getAttribute('data-base-url') || '').trim() : '';
     if (!raw || raw.indexOf('__STATS_DATA_BASE_URL__') !== -1) {
-      state.isDemo = true;
-      return './demo-data';
+      return null;
     }
     return raw.replace(/\/+$/, '');
+  }
+
+  function isDemoForced() {
+    try {
+      return new URLSearchParams(window.location.search).get('demo') === '1';
+    } catch (_) {
+      return false;
+    }
   }
 
   function showError(msg) {
@@ -182,8 +189,13 @@
     var courseEl = document.getElementById('kpi-courses');
 
     if (practice) {
-      if (qEl) qEl.textContent = formatNumber(practice.questionsAnswered);
-      if (qSub) qSub.textContent = formatNumber(practice.distinctQuestionsPracticed) + ' distinct items practiced';
+      var questionsVal =
+        practice.questionsAnsweredRanges &&
+        typeof practice.questionsAnsweredRanges[state.range] === 'number'
+          ? practice.questionsAnsweredRanges[state.range]
+          : Math.max(practice.questionsAnswered || 0, practice.examQuestionsCompleted || 0);
+      if (qEl) qEl.textContent = formatNumber(questionsVal);
+      if (qSub) qSub.textContent = labelMap[state.range];
       if (exEl) exEl.textContent = formatNumber(practice.quizExports);
       if (exSub) exSub.textContent = practice.telemetryConfigured ? 'From telemetry D1' : 'Telemetry DB not connected';
       if (examEl) examEl.textContent = formatNumber(practice.completedExams);
@@ -506,12 +518,6 @@
   }
 
   document.addEventListener('DOMContentLoaded', function () {
-    var baseUrl = resolveBaseUrl();
-    if (state.isDemo) {
-      var badge = document.getElementById('demo-badge');
-      if (badge) badge.hidden = false;
-    }
-
     var archiveLink = document.getElementById('archive-link');
     if (archiveLink) {
       var href = archiveLink.getAttribute('href') || '';
@@ -535,27 +541,153 @@
       });
     });
 
+    var activeBaseUrl = null;
+    var liveBaseUrl = null;
+    var demoBtn = document.getElementById('demo-badge');
     var refreshBtn = document.getElementById('refresh-btn');
+
+    function syncDemoButton() {
+      if (!demoBtn) return;
+      if (state.isDemo) {
+        demoBtn.classList.add('is-active');
+        demoBtn.setAttribute('aria-pressed', 'true');
+        demoBtn.textContent = 'Demo Data: On';
+        demoBtn.disabled = !liveBaseUrl;
+        demoBtn.title = liveBaseUrl
+          ? 'Showing demo data — click to switch to live data'
+          : 'Showing demo data (no live data source available)';
+      } else {
+        demoBtn.classList.remove('is-active');
+        demoBtn.setAttribute('aria-pressed', 'false');
+        demoBtn.textContent = 'Demo Data';
+        demoBtn.disabled = false;
+        demoBtn.title = 'Preview demo data';
+      }
+    }
+
+    function updateDemoQueryParam(isDemo) {
+      try {
+        var url = new URL(window.location.href);
+        if (isDemo) {
+          url.searchParams.set('demo', '1');
+        } else {
+          url.searchParams.delete('demo');
+        }
+        window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+      } catch (_) {
+        // Ignore history API errors in restricted environments
+      }
+    }
+
+    function refreshAll() {
+      if (!activeBaseUrl) return Promise.resolve();
+      if (refreshBtn) {
+        refreshBtn.disabled = true;
+        refreshBtn.textContent = 'Refreshing…';
+      }
+      var restore = function () {
+        if (refreshBtn) {
+          refreshBtn.disabled = false;
+          refreshBtn.textContent = 'Refresh Now';
+        }
+      };
+      return Promise.all([
+        loadRealtime(activeBaseUrl),
+        loadHistory(activeBaseUrl),
+      ]).then(restore, restore);
+    }
+
     if (refreshBtn) {
-      refreshBtn.addEventListener('click', function () {
-        loadRealtime(baseUrl);
-        loadHistory(baseUrl);
+      refreshBtn.addEventListener('click', refreshAll);
+    }
+
+    if (demoBtn) {
+      demoBtn.addEventListener('click', function () {
+        if (!state.isDemo) {
+          state.isDemo = true;
+          activeBaseUrl = './demo-data';
+          updateDemoQueryParam(true);
+          syncDemoButton();
+          refreshAll();
+        } else if (liveBaseUrl) {
+          state.isDemo = false;
+          activeBaseUrl = liveBaseUrl;
+          updateDemoQueryParam(false);
+          syncDemoButton();
+          refreshAll();
+        }
       });
     }
 
-    loadRealtime(baseUrl);
-    loadHistory(baseUrl);
+    function startPolling(baseUrl, initialHistory) {
+      activeBaseUrl = baseUrl;
+      syncDemoButton();
 
-    window.setInterval(function () {
-      state.countdown = Math.max(0, state.countdown - 1);
-      var metaEl = document.getElementById('realtime-meta');
-      if (metaEl && state.realtime) {
-        metaEl.textContent =
-          'Updated ' + formatTimestamp(state.realtime.generatedAt) + ' · Next check in ' + state.countdown + 's';
+      loadRealtime(baseUrl);
+      if (initialHistory) {
+        state.history = initialHistory;
+        showError('');
+        renderHistory(initialHistory);
+      } else {
+        loadHistory(baseUrl);
       }
-    }, 1000);
 
-    window.setInterval(function () { loadRealtime(baseUrl); }, REALTIME_POLL_MS);
-    window.setInterval(function () { loadHistory(baseUrl); }, HISTORY_POLL_MS);
+      window.setInterval(function () {
+        state.countdown = Math.max(0, state.countdown - 1);
+        var metaEl = document.getElementById('realtime-meta');
+        if (metaEl && state.realtime) {
+          metaEl.textContent =
+            'Updated ' + formatTimestamp(state.realtime.generatedAt) + ' · Next check in ' + state.countdown + 's';
+        }
+      }, 1000);
+
+      window.setInterval(function () { loadRealtime(activeBaseUrl); }, REALTIME_POLL_MS);
+      window.setInterval(function () { loadHistory(activeBaseUrl); }, HISTORY_POLL_MS);
+    }
+
+    var configuredBaseUrl = resolveBaseUrl();
+    if (configuredBaseUrl) {
+      liveBaseUrl = configuredBaseUrl;
+      if (isDemoForced()) {
+        state.isDemo = true;
+        startPolling('./demo-data', null);
+      } else {
+        state.isDemo = false;
+        startPolling(configuredBaseUrl, null);
+      }
+      return;
+    }
+
+    if (isDemoForced()) {
+      state.isDemo = true;
+      startPolling('./demo-data', null);
+      fetch('./live-data/history.json', { cache: 'no-store' })
+        .then(function (res) {
+          if (res.ok) {
+            liveBaseUrl = './live-data';
+            syncDemoButton();
+          }
+        })
+        .catch(function () {
+          // No local live snapshot available; keep demo button disabled
+        });
+      return;
+    }
+
+    fetch('./live-data/history.json', { cache: 'no-store' })
+      .then(function (res) {
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return res.json();
+      })
+      .then(function (data) {
+        liveBaseUrl = './live-data';
+        state.isDemo = false;
+        startPolling('./live-data', data);
+      })
+      .catch(function () {
+        liveBaseUrl = null;
+        state.isDemo = true;
+        startPolling('./demo-data', null);
+      });
   });
 })();

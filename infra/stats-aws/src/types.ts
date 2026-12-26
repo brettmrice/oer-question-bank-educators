@@ -58,6 +58,12 @@ export interface EventCount {
 export interface PracticeStats {
   generatedAt: string;
   questionsAnswered: number;
+  questionsAnsweredRanges?: {
+    '7d': number;
+    '30d': number;
+    '90d': number;
+    allTime: number;
+  };
   distinctQuestionsPracticed: number;
   completedExams: number;
   examQuestionsCompleted: number;

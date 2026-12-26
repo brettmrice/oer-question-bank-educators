@@ -64,7 +64,13 @@
   ],
   "practiceStats": {
     "generatedAt": "2026-12-25T23:00:00.000Z",
-    "questionsAnswered": 48920,
+    "questionsAnswered": 186420,
+    "questionsAnsweredRanges": {
+      "7d": 11240,
+      "30d": 48920,
+      "90d": 124600,
+      "allTime": 186420
+    },
     "distinctQuestionsPracticed": 1840,
     "completedExams": 1425,
     "examQuestionsCompleted": 41250,

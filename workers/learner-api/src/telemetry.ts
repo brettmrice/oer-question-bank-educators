@@ -3,7 +3,7 @@ import type {
   LearnerApiEnv,
   VerifiedGitHubUser,
 } from './types';
-import { json, parseJsonBodyOrError } from './utils';
+import { checkRateLimit, json, parseJsonBodyOrError } from './utils';
 
 const MAX_EVENTS_PER_BATCH = 100;
 const MAX_PAYLOAD_BYTES = 4_096;
@@ -227,6 +227,44 @@ export async function handlePublicTelemetryRoute(
   env: LearnerApiEnv,
   corsHeaders: Record<string, string>,
 ): Promise<Response | null> {
+  if (path === '/api/telemetry/question-responses') {
+    if (request.method !== 'POST') {
+      return json({ error: 'method_not_allowed' }, 405, corsHeaders);
+    }
+    if (!(await checkRateLimit(env, request, 'question-resp-ip', null, 60, 60_000))) {
+      return json({ error: 'rate_limited' }, 429, corsHeaders);
+    }
+
+    const parsed = await parseJsonBodyOrError(request, corsHeaders);
+    if (!parsed.ok) return parsed.response;
+    const rawCount =
+      parsed.body && typeof parsed.body === 'object' && !Array.isArray(parsed.body)
+        ? (parsed.body as Record<string, unknown>).count
+        : undefined;
+    if (
+      typeof rawCount !== 'number' ||
+      !Number.isInteger(rawCount) ||
+      rawCount < 1 ||
+      rawCount > 100
+    ) {
+      return json({ error: 'invalid_count' }, 400, corsHeaders);
+    }
+
+    const nowIso = new Date().toISOString();
+    const day = nowIso.slice(0, 10);
+    await env.DB.prepare(
+      `INSERT INTO daily_question_responses (day, response_count, updated_at)
+       VALUES (?1, ?2, ?3)
+       ON CONFLICT(day) DO UPDATE SET
+         response_count = response_count + excluded.response_count,
+         updated_at = excluded.updated_at`,
+    )
+      .bind(day, rawCount, nowIso)
+      .run();
+
+    return json({ ok: true, accepted: rawCount }, 202, corsHeaders);
+  }
+
   if (path === '/api/telemetry/events') {
     if (request.method !== 'POST') {
       return json({ error: 'method_not_allowed' }, 405, corsHeaders);
@@ -414,45 +452,88 @@ export async function handlePublicTelemetryRoute(
       return json({ error: 'unauthorized' }, 401, corsHeaders);
     }
 
-    const [questionStatsRow, attemptStatsRow, courseStatsRow, telemetryStatsRow] =
-      await Promise.all([
-        env.DB.prepare(
-          `SELECT COALESCE(SUM(attempt_count), 0) AS questions_answered,
-                  COUNT(*) AS distinct_questions_practiced
-           FROM global_question_stats`,
-        ).first<{ questions_answered: number | null; distinct_questions_practiced: number | null }>(),
-        env.DB.prepare(
-          `SELECT COUNT(*) AS completed_exams,
-                  COALESCE(SUM(total_questions), 0) AS exam_questions_completed
-           FROM learner_attempts
-           WHERE status = 'completed'`,
-        ).first<{ completed_exams: number | null; exam_questions_completed: number | null }>(),
-        env.DB.prepare(
-          `SELECT COUNT(*) AS active_courses
-           FROM courses
-           WHERE archived = 0`,
-        ).first<{ active_courses: number | null }>(),
-        env.TELEMETRY_DB
-          ? env.TELEMETRY_DB.prepare(
-              `SELECT COUNT(*) AS total_events,
-                      COUNT(DISTINCT session_id) AS telemetry_sessions,
-                      COALESCE(SUM(CASE WHEN event_name = 'quiz_export' THEN 1 ELSE 0 END), 0) AS quiz_exports
-               FROM telemetry_events`,
-            ).first<{
-              total_events: number | null;
-              telemetry_sessions: number | null;
-              quiz_exports: number | null;
-            }>()
-          : Promise.resolve(null),
-      ]);
+    const [
+      questionStatsRow,
+      attemptStatsRow,
+      courseStatsRow,
+      telemetryStatsRow,
+      dailyRespRow,
+    ] = await Promise.all([
+      env.DB.prepare(
+        `SELECT COALESCE(SUM(attempt_count), 0) AS questions_answered,
+                COUNT(*) AS distinct_questions_practiced
+         FROM global_question_stats`,
+      ).first<{ questions_answered: number | null; distinct_questions_practiced: number | null }>(),
+      env.DB.prepare(
+        `SELECT COUNT(*) AS completed_exams,
+                COALESCE(SUM(total_questions), 0) AS exam_questions_completed,
+                COALESCE(SUM(CASE WHEN completed_at >= datetime('now', '-7 days') THEN total_questions ELSE 0 END), 0) AS exam_questions_7d,
+                COALESCE(SUM(CASE WHEN completed_at >= datetime('now', '-30 days') THEN total_questions ELSE 0 END), 0) AS exam_questions_30d,
+                COALESCE(SUM(CASE WHEN completed_at >= datetime('now', '-90 days') THEN total_questions ELSE 0 END), 0) AS exam_questions_90d
+         FROM learner_attempts
+         WHERE status = 'completed'`,
+      ).first<{
+        completed_exams: number | null;
+        exam_questions_completed: number | null;
+        exam_questions_7d: number | null;
+        exam_questions_30d: number | null;
+        exam_questions_90d: number | null;
+      }>(),
+      env.DB.prepare(
+        `SELECT COUNT(*) AS active_courses
+         FROM courses
+         WHERE archived = 0`,
+      ).first<{ active_courses: number | null }>(),
+      env.TELEMETRY_DB
+        ? env.TELEMETRY_DB.prepare(
+            `SELECT COUNT(*) AS total_events,
+                    COUNT(DISTINCT session_id) AS telemetry_sessions,
+                    COALESCE(SUM(CASE WHEN event_name = 'quiz_export' THEN 1 ELSE 0 END), 0) AS quiz_exports
+             FROM telemetry_events`,
+          ).first<{
+            total_events: number | null;
+            telemetry_sessions: number | null;
+            quiz_exports: number | null;
+          }>()
+        : Promise.resolve(null),
+      env.DB.prepare(
+        `SELECT COALESCE(SUM(response_count), 0) AS total_all_time,
+                COALESCE(SUM(CASE WHEN day >= date('now', '-6 days') THEN response_count ELSE 0 END), 0) AS total_7d,
+                COALESCE(SUM(CASE WHEN day >= date('now', '-29 days') THEN response_count ELSE 0 END), 0) AS total_30d,
+                COALESCE(SUM(CASE WHEN day >= date('now', '-89 days') THEN response_count ELSE 0 END), 0) AS total_90d
+         FROM daily_question_responses`,
+      )
+        .first<{
+          total_all_time: number | null;
+          total_7d: number | null;
+          total_30d: number | null;
+          total_90d: number | null;
+        }>()
+        .catch(() => null),
+    ]);
+
+    const benchmarkQuestionsAnswered = Number(questionStatsRow?.questions_answered ?? 0);
+    const examQuestionsCompleted = Number(attemptStatsRow?.exam_questions_completed ?? 0);
+    const daily7d = Number(dailyRespRow?.total_7d ?? 0);
+    const daily30d = Number(dailyRespRow?.total_30d ?? 0);
+    const daily90d = Number(dailyRespRow?.total_90d ?? 0);
+    const dailyAllTime = Number(dailyRespRow?.total_all_time ?? 0);
+
+    const questionsAnsweredRanges = {
+      '7d': Math.max(daily7d, Number(attemptStatsRow?.exam_questions_7d ?? 0)),
+      '30d': Math.max(daily30d, Number(attemptStatsRow?.exam_questions_30d ?? 0)),
+      '90d': Math.max(daily90d, Number(attemptStatsRow?.exam_questions_90d ?? 0)),
+      allTime: Math.max(dailyAllTime, examQuestionsCompleted, benchmarkQuestionsAnswered),
+    };
 
     return json(
       {
         generatedAt: new Date().toISOString(),
-        questionsAnswered: Number(questionStatsRow?.questions_answered ?? 0),
+        questionsAnswered: questionsAnsweredRanges.allTime,
+        questionsAnsweredRanges,
         distinctQuestionsPracticed: Number(questionStatsRow?.distinct_questions_practiced ?? 0),
         completedExams: Number(attemptStatsRow?.completed_exams ?? 0),
-        examQuestionsCompleted: Number(attemptStatsRow?.exam_questions_completed ?? 0),
+        examQuestionsCompleted,
         activeCourses: Number(courseStatsRow?.active_courses ?? 0),
         telemetryConfigured: Boolean(env.TELEMETRY_DB),
         quizExports: Number(telemetryStatsRow?.quiz_exports ?? 0),

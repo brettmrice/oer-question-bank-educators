@@ -16,6 +16,7 @@ htmlcov/
 # Local ETL Output & Scratch
 local_data/
 scratch/
+stats/live-data/
 
 # Node, Frontend & Build Output
 node_modules/

@@ -74,12 +74,29 @@ export async function fetchPracticeStats(
     }
 
     const data = (await response.json()) as Partial<PracticeStats>;
+    const rawRanges = data.questionsAnsweredRanges;
+    const questionsAnsweredRanges =
+      rawRanges &&
+      typeof rawRanges === 'object' &&
+      typeof rawRanges['7d'] === 'number' &&
+      typeof rawRanges['30d'] === 'number' &&
+      typeof rawRanges['90d'] === 'number' &&
+      typeof rawRanges.allTime === 'number'
+        ? {
+            '7d': Number(rawRanges['7d']),
+            '30d': Number(rawRanges['30d']),
+            '90d': Number(rawRanges['90d']),
+            allTime: Number(rawRanges.allTime),
+          }
+        : undefined;
+
     return {
       generatedAt:
         typeof data.generatedAt === 'string'
           ? data.generatedAt
           : new Date().toISOString(),
       questionsAnswered: Number(data.questionsAnswered ?? 0),
+      ...(questionsAnsweredRanges ? { questionsAnsweredRanges } : {}),
       distinctQuestionsPracticed: Number(data.distinctQuestionsPracticed ?? 0),
       completedExams: Number(data.completedExams ?? 0),
       examQuestionsCompleted: Number(data.examQuestionsCompleted ?? 0),

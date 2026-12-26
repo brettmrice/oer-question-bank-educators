@@ -12,6 +12,7 @@ import { FormattedText } from '@/components/FormattedText';
 import { Badge, Button, Card } from '@/components/ui/primitives';
 import { selectNextEndlessPoolQuestion } from '@/lib/adaptiveEngine';
 import { trackGaEvent } from '@/lib/googleAnalytics';
+import { recordQuestionResponse } from '@/lib/questionResponseCounter';
 import { trackTelemetryEvent } from '@/lib/telemetry';
 import type { LearnerAttemptItemRecord, LearnerAttemptRecord } from '@/lib/db';
 import type { QuestionBenchmark } from '@/lib/learnerApi';
@@ -845,6 +846,7 @@ export function LearnerExamRunner({
           onSelectOption={(label) => {
             if (reviewMode || isTutorChecked) return;
             setAnswers((prev) => ({ ...prev, [activeKey]: label }));
+            recordQuestionResponse(attemptId || 'learner-session', activeQuestion.id);
           }}
           onToggleEliminate={(label) => {
             if (reviewMode) return;

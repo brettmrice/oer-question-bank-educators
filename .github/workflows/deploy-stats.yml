@@ -62,9 +62,7 @@ jobs:
               exit 1
             fi
             sed -i "s|__STATS_DATA_BASE_URL__|${CLEAN_BASE_URL}|g" dist-stats/index.html
-            sed -i "s|__STATS_DATA_ORIGIN__|${DATA_ORIGIN}|g" dist-stats/index.html
-          else
-            sed -i "s| __STATS_DATA_ORIGIN__||g" dist-stats/index.html
+            sed -i "s|connect-src 'self';|connect-src 'self' ${DATA_ORIGIN};|g" dist-stats/index.html
           fi
 
           if [ -n "$STATS_ARCHIVE_REPO" ]; then
