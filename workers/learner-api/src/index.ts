@@ -57,8 +57,11 @@ export async function handleLearnerApiRequest(
     );
   }
 
-  // Server-to-server telemetry export (e.g., GitHub Actions) does not send an Origin header.
-  if (request.method === 'GET' && path === '/api/telemetry/export') {
+  // Server-to-server telemetry export and impact summary (e.g., GitHub Actions, AWS Lambda) do not send an Origin header.
+  if (
+    request.method === 'GET' &&
+    (path === '/api/telemetry/export' || path === '/api/telemetry/impact-summary')
+  ) {
     if (request.headers.get('Origin') && !corsHeaders) {
       return new Response(JSON.stringify({ error: 'origin_not_allowed' }), {
         status: 403,

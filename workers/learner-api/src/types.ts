@@ -28,6 +28,8 @@ export interface LearnerApiEnv {
   TELEMETRY_DB?: D1DatabaseLike;
   /** Optional Bearer token protecting GET /api/telemetry/export. */
   TELEMETRY_EXPORT_TOKEN?: string;
+  /** Optional Bearer token protecting GET /api/telemetry/impact-summary (falls back to TELEMETRY_EXPORT_TOKEN). */
+  IMPACT_SUMMARY_TOKEN?: string;
   /** Optional private GitHub repository (owner/repo) storing exported telemetry snapshots. */
   TELEMETRY_DATASET_REPO?: string;
   /** Optional fine-grained GitHub token with Administration:write (or repo collaborator) access. */

@@ -1,0 +1,229 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Public OER Impact Dashboard JSON pipeline (EventBridge -> Lambda -> S3/CloudFront)
+
+Parameters:
+  StatsOrigin:
+    Type: String
+    Default: https://stats.mlsascp.prof
+    Description: Allowed CORS origin for the public impact dashboard.
+  Ga4PropertyId:
+    Type: String
+    Description: Numeric GA4 Property ID (e.g., 123456789).
+  Ga4CredentialsParam:
+    Type: String
+    Default: /mlsascp-stats/ga4-service-account-json
+    Description: SSM Parameter Store SecureString name holding the GA4 service account JSON.
+  Ga4StartDate:
+    Type: String
+    Default: '2024-01-01'
+    Description: Start date (YYYY-MM-DD) for all-time GA4 impact totals.
+  LearnerApiSummaryUrl:
+    Type: String
+    Default: ''
+    Description: Optional URL for learner-api GET /api/telemetry/impact-summary.
+  LearnerApiTokenParam:
+    Type: String
+    Default: /mlsascp-stats/learner-api-token
+    Description: SSM Parameter Store SecureString name holding the Bearer token for learner-api.
+  MinCellThreshold:
+    Type: Number
+    Default: 5
+    MinValue: 2
+    Description: Small-cell privacy suppression threshold for public region buckets.
+  RealtimeScheduleExpression:
+    Type: String
+    Default: rate(2 minutes)
+    Description: EventBridge Scheduler expression for realtime.json refreshes.
+  HistoryScheduleExpression:
+    Type: String
+    Default: rate(1 hour)
+    Description: EventBridge Scheduler expression for history.json refreshes.
+
+Resources:
+  StatsDataBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      CorsConfiguration:
+        CorsRules:
+          - AllowedOrigins:
+              - !Ref StatsOrigin
+            AllowedMethods:
+              - GET
+              - HEAD
+            AllowedHeaders:
+              - '*'
+            MaxAge: 3600
+
+  StatsCloudFrontOAC:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub '${AWS::StackName}-oac'
+        Description: OAC for private stats JSON bucket
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  StatsResponseHeadersPolicy:
+    Type: AWS::CloudFront::ResponseHeadersPolicy
+    Properties:
+      ResponseHeadersPolicyConfig:
+        Name: !Sub '${AWS::StackName}-cors-security'
+        CorsConfig:
+          AccessControlAllowCredentials: false
+          AccessControlAllowHeaders:
+            Items:
+              - '*'
+          AccessControlAllowMethods:
+            Items:
+              - GET
+              - HEAD
+              - OPTIONS
+          AccessControlAllowOrigins:
+            Items:
+              - !Ref StatsOrigin
+          AccessControlMaxAgeSec: 3600
+          OriginOverride: true
+        SecurityHeadersConfig:
+          ContentTypeOptions:
+            Override: true
+
+  StatsCachePolicy:
+    Type: AWS::CloudFront::CachePolicy
+    Properties:
+      CachePolicyConfig:
+        Name: !Sub '${AWS::StackName}-json-cache'
+        MinTTL: 30
+        DefaultTTL: 60
+        MaxTTL: 3600
+        ParametersInCacheKeyAndForwardedToOrigin:
+          EnableAcceptEncodingBrotli: true
+          EnableAcceptEncodingGzip: true
+          CookiesConfig:
+            CookieBehavior: none
+          HeadersConfig:
+            HeaderBehavior: none
+          QueryStringsConfig:
+            QueryStringBehavior: none
+
+  StatsDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: !Sub 'MLSASCP OER public stats JSON (${AWS::StackName})'
+        HttpVersion: http2and3
+        PriceClass: PriceClass_100
+        Origins:
+          - Id: StatsS3Origin
+            DomainName: !GetAtt StatsDataBucket.RegionalDomainName
+            OriginAccessControlId: !GetAtt StatsCloudFrontOAC.Id
+            S3OriginConfig:
+              OriginAccessIdentity: ''
+        DefaultCacheBehavior:
+          TargetOriginId: StatsS3Origin
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods:
+            - GET
+            - HEAD
+            - OPTIONS
+          CachedMethods:
+            - GET
+            - HEAD
+          Compress: true
+          CachePolicyId: !Ref StatsCachePolicy
+          ResponseHeadersPolicyId: !Ref StatsResponseHeadersPolicy
+
+  StatsDataBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref StatsDataBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AllowCloudFrontServicePrincipalReadOnly
+            Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource:
+              - !Sub '${StatsDataBucket.Arn}/realtime.json'
+              - !Sub '${StatsDataBucket.Arn}/history.json'
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub 'arn:aws:cloudfront::${AWS::AccountId}:distribution/${StatsDistribution}'
+
+  StatsUpdaterFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Runtime: nodejs22.x
+      Architectures:
+        - arm64
+      MemorySize: 256
+      Timeout: 30
+      CodeUri: dist
+      Handler: handler.handler
+      Environment:
+        Variables:
+          STATS_BUCKET: !Ref StatsDataBucket
+          GA4_PROPERTY_ID: !Ref Ga4PropertyId
+          GA4_CREDENTIALS_PARAM: !Ref Ga4CredentialsParam
+          GA4_START_DATE: !Ref Ga4StartDate
+          LEARNER_API_SUMMARY_URL: !Ref LearnerApiSummaryUrl
+          LEARNER_API_TOKEN_PARAM: !Ref LearnerApiTokenParam
+          MIN_CELL_THRESHOLD: !Ref MinCellThreshold
+      Policies:
+        - Statement:
+            - Sid: WriteStatsJsonObjects
+              Effect: Allow
+              Action:
+                - s3:PutObject
+              Resource:
+                - !Sub '${StatsDataBucket.Arn}/realtime.json'
+                - !Sub '${StatsDataBucket.Arn}/history.json'
+            - Sid: ReadStatsParameters
+              Effect: Allow
+              Action:
+                - ssm:GetParameter
+              Resource:
+                - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${Ga4CredentialsParam}'
+                - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${LearnerApiTokenParam}'
+      Events:
+        RealtimeSchedule:
+          Type: ScheduleV2
+          Properties:
+            Name: !Sub '${AWS::StackName}-realtime'
+            Description: Refresh realtime.json from GA4 Realtime API
+            ScheduleExpression: !Ref RealtimeScheduleExpression
+            Input: '{"mode":"realtime"}'
+        HistorySchedule:
+          Type: ScheduleV2
+          Properties:
+            Name: !Sub '${AWS::StackName}-history'
+            Description: Refresh history.json from GA4 Data API and learner-api
+            ScheduleExpression: !Ref HistoryScheduleExpression
+            Input: '{"mode":"history"}'
+
+Outputs:
+  CloudFrontDomainName:
+    Description: CloudFront distribution domain name serving realtime.json and history.json
+    Value: !GetAtt StatsDistribution.DomainName
+  StatsDataBaseUrl:
+    Description: Base HTTPS URL to set as STATS_DATA_BASE_URL in GitHub Actions variables
+    Value: !Sub 'https://${StatsDistribution.DomainName}'
+  BucketName:
+    Description: Private S3 bucket holding stats JSON snapshots
+    Value: !Ref StatsDataBucket
+  LambdaFunctionArn:
+    Description: ARN of the stats updater Lambda function
+    Value: !GetAtt StatsUpdaterFunction.Arn

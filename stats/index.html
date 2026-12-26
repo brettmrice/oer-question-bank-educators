@@ -1,0 +1,281 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' __STATS_DATA_ORIGIN__; object-src 'none'; base-uri 'self'; form-action 'self'"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <link rel="apple-touch-icon" href="./favicon-400x400.png" />
+    <link rel="canonical" href="https://stats.mlsascp.prof/" />
+    <meta name="theme-color" content="#F7F8FA" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#18191E" media="(prefers-color-scheme: dark)" />
+    <title>Impact Dashboard | Laboratory Science OER</title>
+    <meta
+      name="description"
+      content="Privacy-preserving public impact dashboard for Laboratory Science OER (mlsascp.prof): active visitors, global reach, portal usage, and practice statistics."
+    />
+    <link rel="stylesheet" href="./styles.css" />
+    <script src="./theme.js"></script>
+    <script src="./dashboard.js" defer></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#dashboard">Skip to dashboard</a>
+
+    <header class="site-header">
+      <div class="container header-inner">
+        <a class="brand" href="https://mlsascp.prof/" aria-label="Laboratory Science OER home">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 36 36" width="36" height="36" fill="none">
+              <rect
+                x="0.5"
+                y="0.5"
+                width="35"
+                height="35"
+                rx="7.5"
+                class="brand-mark-bg"
+                stroke-width="1"
+              />
+              <g
+                transform="translate(8, 8) scale(0.8333333333)"
+                fill="none"
+                class="brand-mark-stroke"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="M12 7v14" />
+                <path
+                  d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"
+                />
+              </g>
+            </svg>
+          </span>
+          <span class="brand-text">Laboratory Science OER</span>
+        </a>
+
+        <nav class="header-actions" aria-label="Portal links">
+          <a class="header-link" href="https://mlsascp.prof/">Home</a>
+          <a class="header-link" href="https://learners.mlsascp.prof/">Learners</a>
+          <a class="header-link" href="https://educators.mlsascp.prof/">Educators</a>
+          <a
+            id="archive-link"
+            class="header-link"
+            href="__STATS_ARCHIVE_URL__"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Open Data
+          </a>
+          <button
+            id="theme-toggle"
+            class="icon-button"
+            type="button"
+            aria-label="Toggle color theme"
+            aria-pressed="false"
+            title="Toggle light/dark theme"
+          >
+            <svg
+              class="icon icon-sun"
+              viewBox="0 0 24 24"
+              width="18"
+              height="18"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 2v2" />
+              <path d="M12 20v2" />
+              <path d="m4.93 4.93 1.41 1.41" />
+              <path d="m17.66 17.66 1.41 1.41" />
+              <path d="M2 12h2" />
+              <path d="M20 12h2" />
+              <path d="m6.34 17.66-1.41 1.41" />
+              <path d="m19.07 4.93-1.41 1.41" />
+            </svg>
+            <svg
+              class="icon icon-moon"
+              viewBox="0 0 24 24"
+              width="18"
+              height="18"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+            </svg>
+          </button>
+        </nav>
+      </div>
+    </header>
+
+    <main id="dashboard" data-base-url="__STATS_DATA_BASE_URL__">
+      <div class="container dashboard-shell">
+        <div class="hero-row">
+          <div>
+            <p class="eyebrow">Public Impact Report</p>
+            <h1 class="page-title">MLS OER Reach &amp; Activity</h1>
+            <p class="page-subtitle">
+              Aggregated, privacy-safe usage metrics across the Landing, Learner, and Educator portals.
+            </p>
+          </div>
+          <div class="hero-badges">
+            <span id="demo-badge" class="badge badge--demo" hidden>Demo Data Preview</span>
+            <button id="refresh-btn" class="btn-secondary" type="button">Refresh Now</button>
+          </div>
+        </div>
+
+        <div id="error-banner" class="error-banner" role="alert" hidden></div>
+
+        <!-- 1. Live Pulse Banner -->
+        <section class="card pulse-card" aria-labelledby="pulse-heading">
+          <div class="pulse-main">
+            <div class="pulse-label-row">
+              <span class="pulse-dot" aria-hidden="true"></span>
+              <h2 id="pulse-heading" class="section-label">Active Now (Rolling 30 Minutes)</h2>
+            </div>
+            <div class="pulse-value-row">
+              <span id="active-now-count" class="pulse-count">--</span>
+              <span class="pulse-unit">active visitors</span>
+            </div>
+            <div id="realtime-portals" class="pulse-portals"></div>
+            <p id="realtime-meta" class="meta-text">Loading live snapshot…</p>
+          </div>
+          <div class="pulse-chart-wrap">
+            <div class="chart-caption">Active users per minute (last 30 min)</div>
+            <div id="sparkline-container" class="sparkline-container" aria-label="30-minute active user sparkline"></div>
+          </div>
+        </section>
+
+        <!-- 2. KPI Summary Grid -->
+        <section aria-labelledby="kpi-heading">
+          <div class="section-header-row">
+            <h2 id="kpi-heading" class="section-title">Impact Overview</h2>
+            <div class="range-switcher" role="group" aria-label="Time range">
+              <button type="button" class="range-btn" data-range="7d">7d</button>
+              <button type="button" class="range-btn is-active" data-range="30d" aria-pressed="true">30d</button>
+              <button type="button" class="range-btn" data-range="90d">90d</button>
+              <button type="button" class="range-btn" data-range="allTime">All Time</button>
+            </div>
+          </div>
+
+          <div class="kpi-grid">
+            <article class="card kpi-card">
+              <span class="kpi-label">Visitors</span>
+              <span id="kpi-visitors" class="kpi-value">--</span>
+              <span id="kpi-visitors-sub" class="kpi-sub">Selected window</span>
+            </article>
+            <article class="card kpi-card">
+              <span class="kpi-label">Page Views</span>
+              <span id="kpi-pageviews" class="kpi-value">--</span>
+              <span id="kpi-pageviews-sub" class="kpi-sub">Selected window</span>
+            </article>
+            <article class="card kpi-card">
+              <span class="kpi-label">Questions Answered</span>
+              <span id="kpi-questions" class="kpi-value">--</span>
+              <span id="kpi-questions-sub" class="kpi-sub">De-identified D1 benchmark</span>
+            </article>
+            <article class="card kpi-card">
+              <span class="kpi-label">Quizzes Exported</span>
+              <span id="kpi-exports" class="kpi-value">--</span>
+              <span id="kpi-exports-sub" class="kpi-sub">Educator LMS &amp; file exports</span>
+            </article>
+            <article class="card kpi-card">
+              <span class="kpi-label">Completed Exams</span>
+              <span id="kpi-exams" class="kpi-value">--</span>
+              <span id="kpi-exams-sub" class="kpi-sub">Practice &amp; assigned attempts</span>
+            </article>
+            <article class="card kpi-card">
+              <span class="kpi-label">Active Courses</span>
+              <span id="kpi-courses" class="kpi-value">--</span>
+              <span id="kpi-courses-sub" class="kpi-sub">Linked educator courses</span>
+            </article>
+          </div>
+        </section>
+
+        <!-- 3. Daily Traffic Trend Chart -->
+        <section class="card chart-card" aria-labelledby="trend-heading">
+          <div class="section-header-row">
+            <div>
+              <h2 id="trend-heading" class="section-title">Daily Traffic Trend</h2>
+              <p class="meta-text">Rolling 90-day daily visitors and page views</p>
+            </div>
+            <div class="legend">
+              <span class="legend-item"><span class="legend-swatch swatch-visitors"></span>Visitors</span>
+              <span class="legend-item"><span class="legend-swatch swatch-views"></span>Page Views</span>
+            </div>
+          </div>
+          <div id="trend-readout" class="trend-readout">Hover or tap a day to inspect values.</div>
+          <div id="trend-chart" class="trend-chart" aria-label="Daily visitors and page views chart"></div>
+        </section>
+
+        <!-- 4. Portal Breakdown -->
+        <section class="card" aria-labelledby="portal-heading">
+          <div class="section-header-row">
+            <div>
+              <h2 id="portal-heading" class="section-title">Portal Breakdown</h2>
+              <p id="portal-sub" class="meta-text">Share of visitors across mlsascp.prof portals</p>
+            </div>
+          </div>
+          <div id="portal-bar" class="stacked-bar" aria-label="Portal visitor share"></div>
+          <div id="portal-cards" class="portal-cards"></div>
+        </section>
+
+        <!-- 5. Geographic Reach -->
+        <section class="two-col" aria-labelledby="geo-heading">
+          <div class="card">
+            <h2 id="geo-heading" class="section-title">Top Countries</h2>
+            <p id="country-note" class="meta-text">Country-level aggregates</p>
+            <div id="countries-list" class="bar-list"></div>
+          </div>
+          <div class="card">
+            <h2 class="section-title">Top U.S. States</h2>
+            <p id="state-note" class="meta-text">State-level aggregates</p>
+            <div id="states-list" class="bar-list"></div>
+          </div>
+        </section>
+
+        <!-- 6. Top Pages & Feature Activity -->
+        <section class="two-col" aria-labelledby="pages-heading">
+          <div class="card">
+            <h2 id="pages-heading" class="section-title">Top OER Pages (30d)</h2>
+            <p class="meta-text">Query strings are stripped before aggregation</p>
+            <div id="pages-list" class="table-wrap"></div>
+          </div>
+          <div class="card">
+            <h2 class="section-title">Feature Activity</h2>
+            <p class="meta-text">All-time GA4 privacy-filtered events</p>
+            <div id="events-list" class="bar-list"></div>
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <div>
+          <strong>Privacy &amp; Open Data Policy</strong>
+          <p class="meta-text">
+            No cities, IP addresses, user/session IDs, or raw search terms are published.
+            Any geographic bucket or event group with fewer than <span id="footer-threshold">5</span> users is suppressed or rolled into &ldquo;Other&rdquo;.
+            Historical data is refreshed hourly; live counts refresh every ~1–2 minutes.
+          </p>
+        </div>
+        <div class="footer-meta">
+          <span id="history-updated">History updated: --</span>
+          <a href="https://creativecommons.org/publicdomain/zero/1.0/" target="_blank" rel="noopener noreferrer">CC0 1.0 Public Domain</a>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

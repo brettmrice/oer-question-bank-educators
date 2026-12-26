@@ -399,6 +399,71 @@ export async function handlePublicTelemetryRoute(
     });
   }
 
+  if (path === '/api/telemetry/impact-summary') {
+    if (request.method !== 'GET') {
+      return json({ error: 'method_not_allowed' }, 405, corsHeaders);
+    }
+    const configuredToken =
+      env.IMPACT_SUMMARY_TOKEN?.trim() || env.TELEMETRY_EXPORT_TOKEN?.trim() || '';
+    if (!configuredToken) {
+      return json({ error: 'impact_summary_not_configured' }, 503, corsHeaders);
+    }
+    const authHeader = request.headers.get('Authorization') ?? '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!token || !constantTimeEquals(token, configuredToken)) {
+      return json({ error: 'unauthorized' }, 401, corsHeaders);
+    }
+
+    const [questionStatsRow, attemptStatsRow, courseStatsRow, telemetryStatsRow] =
+      await Promise.all([
+        env.DB.prepare(
+          `SELECT COALESCE(SUM(attempt_count), 0) AS questions_answered,
+                  COUNT(*) AS distinct_questions_practiced
+           FROM global_question_stats`,
+        ).first<{ questions_answered: number | null; distinct_questions_practiced: number | null }>(),
+        env.DB.prepare(
+          `SELECT COUNT(*) AS completed_exams,
+                  COALESCE(SUM(total_questions), 0) AS exam_questions_completed
+           FROM learner_attempts
+           WHERE status = 'completed'`,
+        ).first<{ completed_exams: number | null; exam_questions_completed: number | null }>(),
+        env.DB.prepare(
+          `SELECT COUNT(*) AS active_courses
+           FROM courses
+           WHERE archived = 0`,
+        ).first<{ active_courses: number | null }>(),
+        env.TELEMETRY_DB
+          ? env.TELEMETRY_DB.prepare(
+              `SELECT COUNT(*) AS total_events,
+                      COUNT(DISTINCT session_id) AS telemetry_sessions,
+                      COALESCE(SUM(CASE WHEN event_name = 'quiz_export' THEN 1 ELSE 0 END), 0) AS quiz_exports
+               FROM telemetry_events`,
+            ).first<{
+              total_events: number | null;
+              telemetry_sessions: number | null;
+              quiz_exports: number | null;
+            }>()
+          : Promise.resolve(null),
+      ]);
+
+    return json(
+      {
+        generatedAt: new Date().toISOString(),
+        questionsAnswered: Number(questionStatsRow?.questions_answered ?? 0),
+        distinctQuestionsPracticed: Number(questionStatsRow?.distinct_questions_practiced ?? 0),
+        completedExams: Number(attemptStatsRow?.completed_exams ?? 0),
+        examQuestionsCompleted: Number(attemptStatsRow?.exam_questions_completed ?? 0),
+        activeCourses: Number(courseStatsRow?.active_courses ?? 0),
+        telemetryConfigured: Boolean(env.TELEMETRY_DB),
+        quizExports: Number(telemetryStatsRow?.quiz_exports ?? 0),
+        telemetrySessions: Number(telemetryStatsRow?.telemetry_sessions ?? 0),
+        telemetryEvents: Number(telemetryStatsRow?.total_events ?? 0),
+      },
+      200,
+      { ...corsHeaders, 'Cache-Control': 'no-store' },
+    );
+  }
+
   return null;
 }
 

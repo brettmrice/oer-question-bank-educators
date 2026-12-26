@@ -1,0 +1,77 @@
+{
+  "generatedAt": "2026-12-25T23:00:00.000Z",
+  "minCellThreshold": 5,
+  "ranges": {
+    "7d": { "visitors": 412, "pageViews": 1940, "sessions": 620 },
+    "30d": { "visitors": 1684, "pageViews": 8410, "sessions": 2590 },
+    "90d": { "visitors": 4520, "pageViews": 24180, "sessions": 7120 },
+    "allTime": { "visitors": 11840, "pageViews": 63200, "sessions": 18450 }
+  },
+  "daily": [
+    { "date": "2026-12-12", "visitors": 48, "pageViews": 215, "sessions": 71 },
+    { "date": "2026-12-13", "visitors": 52, "pageViews": 240, "sessions": 79 },
+    { "date": "2026-12-14", "visitors": 65, "pageViews": 310, "sessions": 96 },
+    { "date": "2026-12-15", "visitors": 71, "pageViews": 345, "sessions": 108 },
+    { "date": "2026-12-16", "visitors": 63, "pageViews": 298, "sessions": 92 },
+    { "date": "2026-12-17", "visitors": 59, "pageViews": 280, "sessions": 88 },
+    { "date": "2026-12-18", "visitors": 54, "pageViews": 256, "sessions": 80 },
+    { "date": "2026-12-19", "visitors": 49, "pageViews": 229, "sessions": 74 },
+    { "date": "2026-12-20", "visitors": 44, "pageViews": 202, "sessions": 66 },
+    { "date": "2026-12-21", "visitors": 61, "pageViews": 294, "sessions": 90 },
+    { "date": "2026-12-22", "visitors": 68, "pageViews": 328, "sessions": 101 },
+    { "date": "2026-12-23", "visitors": 74, "pageViews": 359, "sessions": 112 },
+    { "date": "2026-12-24", "visitors": 58, "pageViews": 270, "sessions": 86 },
+    { "date": "2026-12-25", "visitors": 58, "pageViews": 258, "sessions": 85 }
+  ],
+  "portals": {
+    "30d": { "landing": 410, "educator": 324, "learner": 950, "other": 0 },
+    "allTime": { "landing": 2890, "educator": 2150, "learner": 6800, "other": 0 }
+  },
+  "countries": [
+    { "label": "United States", "users": 9820 },
+    { "label": "Canada", "users": 640 },
+    { "label": "United Kingdom", "users": 312 },
+    { "label": "Philippines", "users": 248 },
+    { "label": "India", "users": 190 },
+    { "label": "Other", "users": 630 }
+  ],
+  "suppressedCountryBuckets": 14,
+  "usStates": [
+    { "label": "Georgia", "users": 2840 },
+    { "label": "Texas", "users": 1120 },
+    { "label": "Florida", "users": 890 },
+    { "label": "California", "users": 740 },
+    { "label": "North Carolina", "users": 610 },
+    { "label": "Ohio", "users": 480 },
+    { "label": "Other", "users": 3140 }
+  ],
+  "suppressedUsStateBuckets": 19,
+  "topPages": [
+    { "host": "learners.mlsascp.prof", "path": "/", "pageViews": 3840, "users": 910 },
+    { "host": "educators.mlsascp.prof", "path": "/", "pageViews": 1920, "users": 318 },
+    { "host": "mlsascp.prof", "path": "/", "pageViews": 1650, "users": 410 },
+    { "host": "learners.mlsascp.prof", "path": "/practice", "pageViews": 620, "users": 280 },
+    { "host": "educators.mlsascp.prof", "path": "/builder", "pageViews": 380, "users": 142 }
+  ],
+  "events": [
+    { "eventName": "search_used", "count": 4820, "users": 1430 },
+    { "eventName": "practice_exam_start", "count": 3290, "users": 1180 },
+    { "eventName": "practice_exam_complete", "count": 2140, "users": 860 },
+    { "eventName": "landing_portal_click", "count": 2080, "users": 1610 },
+    { "eventName": "adaptive_exam_start", "count": 940, "users": 420 },
+    { "eventName": "adaptive_exam_complete", "count": 610, "users": 310 },
+    { "eventName": "quiz_export", "count": 485, "users": 192 }
+  ],
+  "practiceStats": {
+    "generatedAt": "2026-12-25T23:00:00.000Z",
+    "questionsAnswered": 48920,
+    "distinctQuestionsPracticed": 1840,
+    "completedExams": 1425,
+    "examQuestionsCompleted": 41250,
+    "activeCourses": 12,
+    "telemetryConfigured": true,
+    "quizExports": 312,
+    "telemetrySessions": 2480,
+    "telemetryEvents": 18420
+  }
+}

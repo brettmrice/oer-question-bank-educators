@@ -1,0 +1,50 @@
+{
+  "generatedAt": "2026-12-25T23:10:00.000Z",
+  "windowMinutes": 30,
+  "activeUsers": 18,
+  "minutesTrend": [
+    { "minutesAgo": 29, "activeUsers": 2 },
+    { "minutesAgo": 28, "activeUsers": 1 },
+    { "minutesAgo": 27, "activeUsers": 3 },
+    { "minutesAgo": 26, "activeUsers": 2 },
+    { "minutesAgo": 25, "activeUsers": 4 },
+    { "minutesAgo": 24, "activeUsers": 3 },
+    { "minutesAgo": 23, "activeUsers": 2 },
+    { "minutesAgo": 22, "activeUsers": 5 },
+    { "minutesAgo": 21, "activeUsers": 4 },
+    { "minutesAgo": 20, "activeUsers": 3 },
+    { "minutesAgo": 19, "activeUsers": 2 },
+    { "minutesAgo": 18, "activeUsers": 1 },
+    { "minutesAgo": 17, "activeUsers": 3 },
+    { "minutesAgo": 16, "activeUsers": 4 },
+    { "minutesAgo": 15, "activeUsers": 5 },
+    { "minutesAgo": 14, "activeUsers": 6 },
+    { "minutesAgo": 13, "activeUsers": 4 },
+    { "minutesAgo": 12, "activeUsers": 3 },
+    { "minutesAgo": 11, "activeUsers": 5 },
+    { "minutesAgo": 10, "activeUsers": 6 },
+    { "minutesAgo": 9, "activeUsers": 4 },
+    { "minutesAgo": 8, "activeUsers": 3 },
+    { "minutesAgo": 7, "activeUsers": 5 },
+    { "minutesAgo": 6, "activeUsers": 7 },
+    { "minutesAgo": 5, "activeUsers": 6 },
+    { "minutesAgo": 4, "activeUsers": 5 },
+    { "minutesAgo": 3, "activeUsers": 4 },
+    { "minutesAgo": 2, "activeUsers": 6 },
+    { "minutesAgo": 1, "activeUsers": 5 },
+    { "minutesAgo": 0, "activeUsers": 7 }
+  ],
+  "portals": {
+    "landing": 4,
+    "educator": 3,
+    "learner": 11,
+    "other": 0
+  },
+  "portalSource": "app_mode",
+  "countries": [
+    { "label": "United States", "users": 13 },
+    { "label": "Other", "users": 5 }
+  ],
+  "suppressedCountryBuckets": 2,
+  "minCellThreshold": 5
+}

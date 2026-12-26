@@ -1,0 +1,99 @@
+name: Archive Public Impact Stats Snapshot
+
+on:
+  schedule:
+    - cron: '15 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  archive:
+    runs-on: ubuntu-latest
+    env:
+      STATS_DATA_BASE_URL: ${{ vars.STATS_DATA_BASE_URL || '' }}
+      STATS_ARCHIVE_REPO: ${{ vars.STATS_ARCHIVE_REPO || '' }}
+      STATS_ARCHIVE_PUSH_TOKEN: ${{ secrets.STATS_ARCHIVE_PUSH_TOKEN || '' }}
+      CURRENT_REPO: ${{ github.repository }}
+    steps:
+      - name: Check archive configuration
+        id: check
+        run: |
+          if [[ -z "${STATS_DATA_BASE_URL}" || -z "${STATS_ARCHIVE_REPO}" || -z "${STATS_ARCHIVE_PUSH_TOKEN}" ]]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Impact stats archive variables/secrets are not configured; skipping run."
+          elif [[ "${STATS_ARCHIVE_REPO}" == "${CURRENT_REPO}" ]]; then
+            echo "::error::Refusing to push daily impact snapshots onto the source repository (${CURRENT_REPO})."
+            exit 1
+          elif ! [[ "${STATS_ARCHIVE_REPO}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+            echo "::error::Invalid STATS_ARCHIVE_REPO format: ${STATS_ARCHIVE_REPO}"
+            exit 1
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Fetch history.json and build CSV exports
+        if: steps.check.outputs.configured == 'true'
+        run: |
+          python3 - <<'PY'
+          import csv
+          import datetime
+          import json
+          import os
+          import urllib.request
+
+          base = os.environ["STATS_DATA_BASE_URL"].rstrip("/")
+          url = f"{base}/history.json"
+          with urllib.request.urlopen(url, timeout=20) as resp:
+              data = json.loads(resp.read().decode("utf-8"))
+
+          today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+          os.makedirs("archive_out/latest", exist_ok=True)
+          os.makedirs("archive_out/snapshots", exist_ok=True)
+
+          pretty = json.dumps(data, indent=2) + "\n"
+          with open("archive_out/latest/history.json", "w", encoding="utf-8") as f:
+              f.write(pretty)
+          with open(f"archive_out/snapshots/{today}.json", "w", encoding="utf-8") as f:
+              f.write(pretty)
+
+          with open("archive_out/latest/daily_traffic.csv", "w", newline="", encoding="utf-8") as f:
+              writer = csv.writer(f)
+              writer.writerow(["date", "visitors", "page_views", "sessions"])
+              for row in data.get("daily", []):
+                  writer.writerow([
+                      row.get("date", ""),
+                      row.get("visitors", 0),
+                      row.get("pageViews", 0),
+                      row.get("sessions", 0),
+                  ])
+
+          with open("archive_out/latest/regions.csv", "w", newline="", encoding="utf-8") as f:
+              writer = csv.writer(f)
+              writer.writerow(["scope", "label", "users"])
+              for row in data.get("countries", []):
+                  writer.writerow(["country", row.get("label", ""), row.get("users", 0)])
+              for row in data.get("usStates", []):
+                  writer.writerow(["us_state", row.get("label", ""), row.get("users", 0)])
+          PY
+
+      - name: Commit snapshot to public archive repo
+        if: steps.check.outputs.configured == 'true'
+        run: |
+          AUTH_B64="$(printf 'x-access-token:%s' "${STATS_ARCHIVE_PUSH_TOKEN}" | base64 | tr -d '\n')"
+          echo "::add-mask::${AUTH_B64}"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH_B64}" clone "https://github.com/${STATS_ARCHIVE_REPO}.git" archive_repo
+          mkdir -p archive_repo/latest archive_repo/snapshots
+          cp -r archive_out/latest/. archive_repo/latest/
+          cp -r archive_out/snapshots/. archive_repo/snapshots/
+          cd archive_repo
+          git config user.name "oer-stats-bot"
+          git config user.email "oer-stats-bot@users.noreply.github.com"
+          git add latest/ snapshots/
+          if git diff --cached --quiet; then
+            echo "No impact stats changes to commit."
+          else
+            git commit -m "chore: daily impact stats snapshot ($(date -u +%Y-%m-%d))"
+            git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH_B64}" push origin HEAD
+          fi

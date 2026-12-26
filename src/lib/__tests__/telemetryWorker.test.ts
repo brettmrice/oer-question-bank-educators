@@ -320,4 +320,136 @@ describe('worker telemetry endpoints', () => {
       repoUrl: 'https://github.com/owner/oer-research-data',
     });
   });
+
+  it('rejects GET /api/telemetry/impact-summary when unconfigured or token is invalid', async () => {
+    const unconfiguredEnv: LearnerApiEnv = {
+      DB: createMainDbStub(),
+      ALLOWED_ORIGINS: 'https://educators.mlsascp.prof',
+    };
+    const res503 = await handleLearnerApiRequest(
+      new Request('https://api.example/api/telemetry/impact-summary', {
+        method: 'GET',
+      }),
+      unconfiguredEnv,
+    );
+    expect(res503.status).toBe(503);
+
+    const configuredEnv: LearnerApiEnv = {
+      DB: createMainDbStub(),
+      ALLOWED_ORIGINS: 'https://educators.mlsascp.prof',
+      IMPACT_SUMMARY_TOKEN: 'secret-impact-token',
+    };
+    const res401 = await handleLearnerApiRequest(
+      new Request('https://api.example/api/telemetry/impact-summary', {
+        method: 'GET',
+        headers: { Authorization: 'Bearer wrong-token' },
+      }),
+      configuredEnv,
+    );
+    expect(res401.status).toBe(401);
+
+    const resMissing = await handleLearnerApiRequest(
+      new Request('https://api.example/api/telemetry/impact-summary', {
+        method: 'GET',
+      }),
+      configuredEnv,
+    );
+    expect(resMissing.status).toBe(401);
+  });
+
+  it('serves server-to-server GET /api/telemetry/impact-summary with D1 and telemetry aggregates', async () => {
+    const createAggregateMainDb = (): D1DatabaseLike => {
+      const makeStmt = (sql: string): D1PreparedStatementLike => ({
+        bind: () => makeStmt(sql),
+        first: async <T,>() => {
+          if (sql.includes('FROM global_question_stats')) {
+            return { questions_answered: 1420, distinct_questions_practiced: 310 } as T;
+          }
+          if (sql.includes('FROM learner_attempts')) {
+            return { completed_exams: 88, exam_questions_completed: 2640 } as T;
+          }
+          if (sql.includes('FROM courses')) {
+            return { active_courses: 6 } as T;
+          }
+          return null;
+        },
+        all: async () => ({ results: [] }),
+        run: async () => ({ success: true }),
+      });
+      return {
+        prepare: (sql: string) => makeStmt(sql),
+        batch: async () => [],
+      };
+    };
+
+    const telemetryDb: D1DatabaseLike = {
+      prepare: () => ({
+        bind() {
+          return this;
+        },
+        first: async <T,>() =>
+          ({ total_events: 512, telemetry_sessions: 74, quiz_exports: 19 }) as T,
+        all: async () => ({ results: [] }),
+        run: async () => ({ success: true }),
+      }),
+      batch: async () => [],
+    };
+
+    // Works with TELEMETRY_EXPORT_TOKEN fallback and no Origin header
+    const envWithFallback: LearnerApiEnv = {
+      DB: createAggregateMainDb(),
+      TELEMETRY_DB: telemetryDb,
+      ALLOWED_ORIGINS: 'https://educators.mlsascp.prof',
+      TELEMETRY_EXPORT_TOKEN: 'export-fallback-token',
+    };
+    const okRes = await handleLearnerApiRequest(
+      new Request('https://api.example/api/telemetry/impact-summary', {
+        method: 'GET',
+        headers: { Authorization: 'Bearer export-fallback-token' },
+      }),
+      envWithFallback,
+    );
+    expect(okRes.status).toBe(200);
+    expect(okRes.headers.get('Cache-Control')).toBe('no-store');
+    const body = (await okRes.json()) as Record<string, unknown>;
+    expect(body).toMatchObject({
+      questionsAnswered: 1420,
+      distinctQuestionsPracticed: 310,
+      completedExams: 88,
+      examQuestionsCompleted: 2640,
+      activeCourses: 6,
+      telemetryConfigured: true,
+      quizExports: 19,
+      telemetrySessions: 74,
+      telemetryEvents: 512,
+    });
+    expect(typeof body.generatedAt).toBe('string');
+
+    // Works gracefully when TELEMETRY_DB is not bound and IMPACT_SUMMARY_TOKEN is used
+    const envNoTelemetry: LearnerApiEnv = {
+      DB: createAggregateMainDb(),
+      ALLOWED_ORIGINS: 'https://educators.mlsascp.prof',
+      IMPACT_SUMMARY_TOKEN: 'dedicated-impact-token',
+    };
+    const resNoTel = await handleLearnerApiRequest(
+      new Request('https://api.example/api/telemetry/impact-summary', {
+        method: 'GET',
+        headers: { Authorization: 'Bearer dedicated-impact-token' },
+      }),
+      envNoTelemetry,
+    );
+    expect(resNoTel.status).toBe(200);
+    const bodyNoTel = (await resNoTel.json()) as Record<string, unknown>;
+    expect(bodyNoTel).toMatchObject({
+      questionsAnswered: 1420,
+      distinctQuestionsPracticed: 310,
+      completedExams: 88,
+      examQuestionsCompleted: 2640,
+      activeCourses: 6,
+      telemetryConfigured: false,
+      quizExports: 0,
+      telemetrySessions: 0,
+      telemetryEvents: 0,
+    });
+  });
 });
