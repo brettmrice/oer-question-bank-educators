@@ -5,11 +5,15 @@ import type {
   DailyPoint,
   EventCount,
   HistorySnapshot,
+  LiveTrendBucket,
+  LiveWindowSnapshot,
   MinutePoint,
+  OriginCount,
   PortalBreakdown,
   RangeTotals,
   RealtimeSnapshot,
   TopPage,
+  VisitorOriginData,
 } from './types';
 
 const TRACKED_EVENTS = [
@@ -96,7 +100,7 @@ export async function getGa4Client(
 export async function fetchRealtimeSnapshot(
   client: Ga4ClientLike,
   propertyId: string,
-  minCellCount = 5,
+  minCellCount = 1,
 ): Promise<RealtimeSnapshot> {
   const property = `properties/${propertyId}`;
 
@@ -173,6 +177,220 @@ export async function fetchRealtimeSnapshot(
     );
   }
 
+  const win30m: LiveWindowSnapshot = {
+    activeUsers,
+    portals,
+    trend: minutesTrend.map((p) => ({
+      label: `${p.minutesAgo}m ago`,
+      activeUsers: p.activeUsers,
+    })),
+  };
+
+  let windows:
+    | {
+        '30m': LiveWindowSnapshot;
+        '1h': LiveWindowSnapshot;
+        '12h': LiveWindowSnapshot;
+        '24h': LiveWindowSnapshot;
+      }
+    | undefined;
+
+  try {
+    const tz = process.env.GA4_TIMEZONE?.trim() || 'America/New_York';
+    const localParts = (d: Date) => {
+      const parts = new Intl.DateTimeFormat('en-US', {
+        timeZone: tz,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hourCycle: 'h23',
+      }).formatToParts(d);
+      const map: Record<string, string> = {};
+      for (const p of parts) {
+        if (p.type !== 'literal') map[p.type] = p.value;
+      }
+      const hour = map.hour === '24' ? '00' : map.hour;
+      return {
+        dateHour: `${map.year}${map.month}${map.day}${hour}`,
+        dateHourMinute: `${map.year}${map.month}${map.day}${hour}${map.minute}`,
+        hourLabel: `${Number(hour) % 12 === 0 ? 12 : Number(hour) % 12}${Number(hour) < 12 ? 'am' : 'pm'}`,
+      };
+    };
+
+    const [[hourRes], [minRes]] = await Promise.all([
+      client.runReport({
+        property,
+        dateRanges: [{ startDate: 'yesterday', endDate: 'today' }],
+        dimensions: [{ name: 'dateHour' }, { name: 'hostName' }],
+        metrics: [{ name: 'activeUsers' }],
+        limit: 200,
+      }),
+      client.runReport({
+        property,
+        dateRanges: [{ startDate: 'yesterday', endDate: 'today' }],
+        dimensions: [{ name: 'dateHourMinute' }, { name: 'hostName' }],
+        metrics: [{ name: 'activeUsers' }],
+        limit: 250,
+      }),
+    ]);
+
+    const nowMs = Date.now();
+    // Build hourly maps
+    const hourUsers = new Map<string, number>();
+    const hourPortals = new Map<string, PortalBreakdown>();
+    for (const row of hourRes.rows ?? []) {
+      const key = (row.dimensionValues?.[0]?.value ?? '').trim();
+      const host = row.dimensionValues?.[1]?.value;
+      if (!key || isLocalhostValue(host)) continue;
+      const u = parseMetricInt(row.metricValues?.[0]?.value);
+      hourUsers.set(key, (hourUsers.get(key) ?? 0) + u);
+      let b = hourPortals.get(key);
+      if (!b) {
+        b = emptyPortalBreakdown();
+        hourPortals.set(key, b);
+      }
+      b[classifyPortal(null, host)] += u;
+    }
+
+    // Build 1h window (12 × 5-minute buckets), merging 30m Realtime into trailing 6 buckets
+    const minUsers = new Map<string, number>();
+    const minPortals = new Map<string, PortalBreakdown>();
+    for (const row of minRes.rows ?? []) {
+      const key = (row.dimensionValues?.[0]?.value ?? '').trim();
+      const host = row.dimensionValues?.[1]?.value;
+      if (!key || isLocalhostValue(host)) continue;
+      const u = parseMetricInt(row.metricValues?.[0]?.value);
+      minUsers.set(key, (minUsers.get(key) ?? 0) + u);
+      let b = minPortals.get(key);
+      if (!b) {
+        b = emptyPortalBreakdown();
+        minPortals.set(key, b);
+      }
+      b[classifyPortal(null, host)] += u;
+    }
+
+    const rtByMinAgo = new Map<number, number>();
+    for (const p of minutesTrend) {
+      rtByMinAgo.set(p.minutesAgo, p.activeUsers);
+    }
+
+    // Attach per-minute portal breakdown to 30m window where available
+    win30m.trend = minutesTrend.map((p) => {
+      const lp = localParts(new Date(nowMs - p.minutesAgo * 60_000));
+      const mp = minPortals.get(lp.dateHourMinute);
+      return {
+        label: `${p.minutesAgo}m ago`,
+        activeUsers: p.activeUsers,
+        portals: mp
+          ? { landing: mp.landing, educator: mp.educator, learner: mp.learner, other: mp.other }
+          : emptyPortalBreakdown(),
+      };
+    });
+
+    const trend1h: LiveTrendBucket[] = [];
+    const portals1h = emptyPortalBreakdown();
+    let total1h = 0;
+    for (let b = 11; b >= 0; b -= 1) {
+      let bucketUsers = 0;
+      let rtMax = 0;
+      const bucketPortals = emptyPortalBreakdown();
+      for (let m = b * 5 + 4; m >= b * 5; m -= 1) {
+        const lp = localParts(new Date(nowMs - m * 60_000));
+        bucketUsers += minUsers.get(lp.dateHourMinute) ?? 0;
+        if (m <= 29) {
+          rtMax = Math.max(rtMax, rtByMinAgo.get(m) ?? 0);
+        }
+        const mp = minPortals.get(lp.dateHourMinute);
+        if (mp) {
+          bucketPortals.landing += mp.landing;
+          bucketPortals.educator += mp.educator;
+          bucketPortals.learner += mp.learner;
+          bucketPortals.other += mp.other;
+          portals1h.landing += mp.landing;
+          portals1h.educator += mp.educator;
+          portals1h.learner += mp.learner;
+          portals1h.other += mp.other;
+        }
+      }
+      const mergedUsers = Math.max(bucketUsers, rtMax);
+      total1h += mergedUsers;
+      trend1h.push({
+        label: `${b * 5}–${b * 5 + 5}m ago`,
+        activeUsers: mergedUsers,
+        portals: bucketPortals,
+      });
+    }
+
+    if (win30m.portals) {
+      portals1h.landing = Math.max(portals1h.landing, win30m.portals.landing);
+      portals1h.educator = Math.max(portals1h.educator, win30m.portals.educator);
+      portals1h.learner = Math.max(portals1h.learner, win30m.portals.learner);
+      portals1h.other = Math.max(portals1h.other, win30m.portals.other);
+    }
+
+    const win1h: LiveWindowSnapshot = {
+      activeUsers: Math.max(win30m.activeUsers, total1h),
+      portals: portals1h,
+      trend: trend1h,
+    };
+
+    const buildHourWindow = (count: number, minActive: number): LiveWindowSnapshot => {
+      const trend: LiveTrendBucket[] = [];
+      const sumPortals = emptyPortalBreakdown();
+      let total = 0;
+      for (let i = count - 1; i >= 0; i -= 1) {
+        const dt = new Date(nowMs - i * 3600_000);
+        const lp = localParts(dt);
+        let u = hourUsers.get(lp.dateHour) ?? 0;
+        const bp = hourPortals.get(lp.dateHour);
+        const bucketPortals: PortalBreakdown = bp
+          ? { landing: bp.landing, educator: bp.educator, learner: bp.learner, other: bp.other }
+          : emptyPortalBreakdown();
+        if (i === 0) {
+          u = Math.max(u, win1h.activeUsers);
+          bucketPortals.landing = Math.max(bucketPortals.landing, portals1h.landing);
+          bucketPortals.educator = Math.max(bucketPortals.educator, portals1h.educator);
+          bucketPortals.learner = Math.max(bucketPortals.learner, portals1h.learner);
+          bucketPortals.other = Math.max(bucketPortals.other, portals1h.other);
+        }
+        trend.push({
+          label: `${i === 0 ? 'This hour' : `${i}h ago`} (${lp.hourLabel})`,
+          activeUsers: u,
+          portals: bucketPortals,
+        });
+        total += u;
+        sumPortals.landing += bucketPortals.landing;
+        sumPortals.educator += bucketPortals.educator;
+        sumPortals.learner += bucketPortals.learner;
+        sumPortals.other += bucketPortals.other;
+      }
+      return {
+        activeUsers: Math.max(minActive, total),
+        portals: sumPortals,
+        trend,
+      };
+    };
+
+    const win12h = buildHourWindow(12, win1h.activeUsers);
+    const win24h = buildHourWindow(24, win12h.activeUsers);
+
+    windows = {
+      '30m': win30m,
+      '1h': win1h,
+      '12h': win12h,
+      '24h': win24h,
+    };
+  } catch (err) {
+    console.warn(
+      JSON.stringify({
+        event: 'ga4_live_windows_unavailable',
+        reason: err instanceof Error ? err.message : String(err),
+      }),
+    );
+  }
+
   return {
     generatedAt: new Date().toISOString(),
     windowMinutes: 30,
@@ -183,6 +401,7 @@ export async function fetchRealtimeSnapshot(
     countries,
     suppressedCountryBuckets,
     minCellThreshold: minCellCount,
+    ...(windows ? { windows } : {}),
   };
 }
 
@@ -195,40 +414,245 @@ function parseRangeTotals(res: Ga4RunResponse): RangeTotals {
   };
 }
 
-function parsePortalBreakdown(res: Ga4RunResponse): PortalBreakdown {
+const LOCALHOST_RE = /^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|::1)(:\d+)?$/i;
+
+function isLocalhostValue(raw: string | null | undefined): boolean {
+  const s = (raw ?? '').trim();
+  return LOCALHOST_RE.test(s);
+}
+
+function parsePortalBreakdown(res: Ga4RunResponse, metricIndex = 0): PortalBreakdown {
   const breakdown = emptyPortalBreakdown();
   for (const row of res.rows ?? []) {
     const host = row.dimensionValues?.[0]?.value;
+    if (isLocalhostValue(host)) continue;
     const portal = classifyPortal(null, host);
-    breakdown[portal] += parseMetricInt(row.metricValues?.[0]?.value);
+    breakdown[portal] += parseMetricInt(row.metricValues?.[metricIndex]?.value);
   }
   return breakdown;
+}
+
+function normalizeSourceLabel(raw: string | null | undefined): string {
+  const label = sanitizeLabel(raw, 'Unknown');
+  const lower = label.toLowerCase();
+  if (lower === '(direct)' || lower === '(none)') return 'Direct';
+  if (lower === '(not set)') return 'Unknown';
+  return label;
+}
+
+function parseChannelGroups(res: Ga4RunResponse): OriginCount[] {
+  const merged = new Map<string, OriginCount>();
+  for (const row of res.rows ?? []) {
+    const label = sanitizeLabel(row.dimensionValues?.[0]?.value, '');
+    const users = parseMetricInt(row.metricValues?.[0]?.value);
+    const sessions = parseMetricInt(row.metricValues?.[1]?.value);
+    if (!label || users <= 0) continue;
+    const key = label.toLowerCase();
+    const prev = merged.get(key);
+    if (prev) {
+      prev.users += users;
+      prev.sessions += sessions;
+    } else {
+      merged.set(key, { label, users, sessions });
+    }
+  }
+  return Array.from(merged.values()).sort((a, b) => b.users - a.users);
+}
+
+function parseReferringSources(
+  res: Ga4RunResponse,
+  minCellCount: number,
+): { sources: OriginCount[]; suppressedSourceBuckets: number } {
+  const merged = new Map<string, OriginCount>();
+  for (const row of res.rows ?? []) {
+    const rawSource = row.dimensionValues?.[0]?.value;
+    if (isLocalhostValue(rawSource)) continue;
+    const label = normalizeSourceLabel(rawSource);
+    const users = parseMetricInt(row.metricValues?.[0]?.value);
+    const sessions = parseMetricInt(row.metricValues?.[1]?.value);
+    if (users <= 0) continue;
+    const key = label.toLowerCase();
+    const prev = merged.get(key);
+    if (prev) {
+      prev.users += users;
+      prev.sessions += sessions;
+    } else {
+      merged.set(key, { label, users, sessions });
+    }
+  }
+  const all = Array.from(merged.values()).sort((a, b) => b.users - a.users);
+  const sources: OriginCount[] = [];
+  let suppressedSourceBuckets = 0;
+  for (const item of all) {
+    if (item.users >= minCellCount) {
+      sources.push(item);
+    } else {
+      suppressedSourceBuckets += 1;
+    }
+  }
+  return { sources, suppressedSourceBuckets };
 }
 
 export async function fetchHistorySnapshot(
   client: Ga4ClientLike,
   propertyId: string,
-  minCellCount = 5,
+  minCellCount = 1,
   allTimeStartDate = '2024-01-01',
 ): Promise<Omit<HistorySnapshot, 'practiceStats'>> {
   const property = `properties/${propertyId}`;
 
+  async function fetchRangeDetails(startDate: string) {
+    const [
+      [channelsRes],
+      [sourcesRes],
+      [countriesRes],
+      [usStatesRes],
+      [topPagesRes],
+      [eventsRes],
+    ] = await Promise.all([
+      client.runReport({
+        property,
+        dateRanges: [{ startDate, endDate: 'today' }],
+        dimensions: [{ name: 'sessionDefaultChannelGroup' }],
+        metrics: [{ name: 'activeUsers' }, { name: 'sessions' }],
+        orderBys: [{ metric: { metricName: 'activeUsers' }, desc: true }],
+        limit: 20,
+      }),
+      client.runReport({
+        property,
+        dateRanges: [{ startDate, endDate: 'today' }],
+        dimensions: [{ name: 'sessionSource' }],
+        metrics: [{ name: 'activeUsers' }, { name: 'sessions' }],
+        orderBys: [{ metric: { metricName: 'activeUsers' }, desc: true }],
+        limit: 40,
+      }),
+      client.runReport({
+        property,
+        dateRanges: [{ startDate, endDate: 'today' }],
+        dimensions: [{ name: 'country' }],
+        metrics: [{ name: 'activeUsers' }],
+        orderBys: [{ metric: { metricName: 'activeUsers' }, desc: true }],
+        limit: 100,
+      }),
+      client.runReport({
+        property,
+        dateRanges: [{ startDate, endDate: 'today' }],
+        dimensions: [{ name: 'region' }],
+        metrics: [{ name: 'activeUsers' }],
+        dimensionFilter: {
+          filter: {
+            fieldName: 'country',
+            stringFilter: { matchType: 'EXACT', value: 'United States' },
+          },
+        },
+        orderBys: [{ metric: { metricName: 'activeUsers' }, desc: true }],
+        limit: 60,
+      }),
+      client.runReport({
+        property,
+        dateRanges: [{ startDate, endDate: 'today' }],
+        dimensions: [{ name: 'hostName' }, { name: 'pagePath' }],
+        metrics: [{ name: 'screenPageViews' }, { name: 'activeUsers' }],
+        orderBys: [{ metric: { metricName: 'screenPageViews' }, desc: true }],
+        limit: 40,
+      }),
+      client.runReport({
+        property,
+        dateRanges: [{ startDate, endDate: 'today' }],
+        dimensions: [{ name: 'eventName' }],
+        metrics: [{ name: 'eventCount' }, { name: 'activeUsers' }],
+        dimensionFilter: {
+          filter: {
+            fieldName: 'eventName',
+            inListFilter: { values: TRACKED_EVENTS },
+          },
+        },
+        orderBys: [{ metric: { metricName: 'eventCount' }, desc: true }],
+        limit: 20,
+      }),
+    ]);
+
+    const rawCountries = (countriesRes.rows ?? []).map((row) => ({
+      label: sanitizeLabel(row.dimensionValues?.[0]?.value, 'Unknown'),
+      users: parseMetricInt(row.metricValues?.[0]?.value),
+    }));
+    const { items: countries, suppressedBuckets: suppressedCountryBuckets } = suppressSmallCells(
+      rawCountries,
+      minCellCount,
+    );
+
+    const rawUsStates = (usStatesRes.rows ?? []).map((row) => ({
+      label: sanitizeLabel(row.dimensionValues?.[0]?.value, 'Unknown'),
+      users: parseMetricInt(row.metricValues?.[0]?.value),
+    }));
+    const { items: usStates, suppressedBuckets: suppressedUsStateBuckets } = suppressSmallCells(
+      rawUsStates,
+      minCellCount,
+    );
+
+    const pageMap = new Map<string, TopPage>();
+    for (const row of topPagesRes.rows ?? []) {
+      const host = sanitizeLabel(row.dimensionValues?.[0]?.value, 'mlsascp.prof').toLowerCase();
+      if (isLocalhostValue(host)) continue;
+      const path = stripQueryString(row.dimensionValues?.[1]?.value);
+      const key = `${host}|${path}`;
+      const prev = pageMap.get(key);
+      const pageViews = parseMetricInt(row.metricValues?.[0]?.value);
+      const users = parseMetricInt(row.metricValues?.[1]?.value);
+      if (prev) {
+        prev.pageViews += pageViews;
+        prev.users += users;
+      } else {
+        pageMap.set(key, { host, path, pageViews, users });
+      }
+    }
+    const topPages = Array.from(pageMap.values())
+      .filter((p) => p.pageViews > 0)
+      .sort((a, b) => b.pageViews - a.pageViews)
+      .slice(0, 15);
+
+    const events: EventCount[] = (eventsRes.rows ?? [])
+      .map((row) => ({
+        eventName: sanitizeLabel(row.dimensionValues?.[0]?.value, ''),
+        count: parseMetricInt(row.metricValues?.[0]?.value),
+        users: parseMetricInt(row.metricValues?.[1]?.value),
+      }))
+      .filter((e) => e.eventName.length > 0 && e.users >= minCellCount);
+
+    const sourcesParsed = parseReferringSources(sourcesRes, minCellCount);
+    const origin: VisitorOriginData = {
+      channels: parseChannelGroups(channelsRes),
+      sources: sourcesParsed.sources,
+      suppressedSourceBuckets: sourcesParsed.suppressedSourceBuckets,
+    };
+
+    return {
+      origin,
+      countries,
+      suppressedCountryBuckets,
+      usStates,
+      suppressedUsStateBuckets,
+      topPages,
+      events,
+    };
+  }
+
+  // Batch top-level queries (10 concurrent, within GA4 Data API's 10-concurrent-request limit)
   const [
     [dailyRes],
+    [dailyPortalsRes],
     [totals7dRes],
     [totals30dRes],
     [totals90dRes],
     [totalsAllRes],
+    [portals7dRes],
     [portals30dRes],
+    [portals90dRes],
     [portalsAllRes],
-    [countriesRes],
-    [usStatesRes],
-    [topPagesRes],
-    [eventsRes],
   ] = await Promise.all([
     client.runReport({
       property,
-      dateRanges: [{ startDate: '89daysAgo', endDate: 'today' }],
+      dateRanges: [{ startDate: allTimeStartDate, endDate: 'today' }],
       dimensions: [{ name: 'date' }],
       metrics: [
         { name: 'activeUsers' },
@@ -236,7 +660,15 @@ export async function fetchHistorySnapshot(
         { name: 'sessions' },
       ],
       orderBys: [{ dimension: { dimensionName: 'date' } }],
-      limit: 100,
+      limit: 1000,
+    }),
+    client.runReport({
+      property,
+      dateRanges: [{ startDate: allTimeStartDate, endDate: 'today' }],
+      dimensions: [{ name: 'date' }, { name: 'hostName' }],
+      metrics: [{ name: 'activeUsers' }],
+      orderBys: [{ dimension: { dimensionName: 'date' } }],
+      limit: 2000,
     }),
     client.runReport({
       property,
@@ -260,117 +692,65 @@ export async function fetchHistorySnapshot(
     }),
     client.runReport({
       property,
+      dateRanges: [{ startDate: '6daysAgo', endDate: 'today' }],
+      dimensions: [{ name: 'hostName' }],
+      metrics: [{ name: 'activeUsers' }, { name: 'screenPageViews' }],
+      limit: 25,
+    }),
+    client.runReport({
+      property,
       dateRanges: [{ startDate: '29daysAgo', endDate: 'today' }],
       dimensions: [{ name: 'hostName' }],
-      metrics: [{ name: 'activeUsers' }],
+      metrics: [{ name: 'activeUsers' }, { name: 'screenPageViews' }],
+      limit: 25,
+    }),
+    client.runReport({
+      property,
+      dateRanges: [{ startDate: '89daysAgo', endDate: 'today' }],
+      dimensions: [{ name: 'hostName' }],
+      metrics: [{ name: 'activeUsers' }, { name: 'screenPageViews' }],
       limit: 25,
     }),
     client.runReport({
       property,
       dateRanges: [{ startDate: allTimeStartDate, endDate: 'today' }],
       dimensions: [{ name: 'hostName' }],
-      metrics: [{ name: 'activeUsers' }],
+      metrics: [{ name: 'activeUsers' }, { name: 'screenPageViews' }],
       limit: 25,
-    }),
-    client.runReport({
-      property,
-      dateRanges: [{ startDate: allTimeStartDate, endDate: 'today' }],
-      dimensions: [{ name: 'country' }],
-      metrics: [{ name: 'activeUsers' }],
-      orderBys: [{ metric: { metricName: 'activeUsers' }, desc: true }],
-      limit: 100,
-    }),
-    client.runReport({
-      property,
-      dateRanges: [{ startDate: allTimeStartDate, endDate: 'today' }],
-      dimensions: [{ name: 'region' }],
-      metrics: [{ name: 'activeUsers' }],
-      dimensionFilter: {
-        filter: {
-          fieldName: 'country',
-          stringFilter: { matchType: 'EXACT', value: 'United States' },
-        },
-      },
-      orderBys: [{ metric: { metricName: 'activeUsers' }, desc: true }],
-      limit: 60,
-    }),
-    client.runReport({
-      property,
-      dateRanges: [{ startDate: '29daysAgo', endDate: 'today' }],
-      dimensions: [{ name: 'hostName' }, { name: 'pagePath' }],
-      metrics: [{ name: 'screenPageViews' }, { name: 'activeUsers' }],
-      orderBys: [{ metric: { metricName: 'screenPageViews' }, desc: true }],
-      limit: 40,
-    }),
-    client.runReport({
-      property,
-      dateRanges: [{ startDate: allTimeStartDate, endDate: 'today' }],
-      dimensions: [{ name: 'eventName' }],
-      metrics: [{ name: 'eventCount' }, { name: 'activeUsers' }],
-      dimensionFilter: {
-        filter: {
-          fieldName: 'eventName',
-          inListFilter: { values: TRACKED_EVENTS },
-        },
-      },
-      orderBys: [{ metric: { metricName: 'eventCount' }, desc: true }],
-      limit: 20,
     }),
   ]);
 
-  const daily: DailyPoint[] = (dailyRes.rows ?? []).map((row) => ({
-    date: formatGa4Date(row.dimensionValues?.[0]?.value),
-    visitors: parseMetricInt(row.metricValues?.[0]?.value),
-    pageViews: parseMetricInt(row.metricValues?.[1]?.value),
-    sessions: parseMetricInt(row.metricValues?.[2]?.value),
-  }));
+  // Run each range window sequentially (6 concurrent requests each <= GA4 quota of 10)
+  const details7d = await fetchRangeDetails('6daysAgo');
+  const details30d = await fetchRangeDetails('29daysAgo');
+  const details90d = await fetchRangeDetails('89daysAgo');
+  const detailsAll = await fetchRangeDetails(allTimeStartDate);
 
-  const rawCountries = (countriesRes.rows ?? []).map((row) => ({
-    label: sanitizeLabel(row.dimensionValues?.[0]?.value, 'Unknown'),
-    users: parseMetricInt(row.metricValues?.[0]?.value),
-  }));
-  const { items: countries, suppressedBuckets: suppressedCountryBuckets } = suppressSmallCells(
-    rawCountries,
-    minCellCount,
-  );
-
-  const rawUsStates = (usStatesRes.rows ?? []).map((row) => ({
-    label: sanitizeLabel(row.dimensionValues?.[0]?.value, 'Unknown'),
-    users: parseMetricInt(row.metricValues?.[0]?.value),
-  }));
-  const { items: usStates, suppressedBuckets: suppressedUsStateBuckets } = suppressSmallCells(
-    rawUsStates,
-    minCellCount,
-  );
-
-  // Merge paths after stripping query strings so URL variants collapse cleanly.
-  const pageMap = new Map<string, TopPage>();
-  for (const row of topPagesRes.rows ?? []) {
-    const host = sanitizeLabel(row.dimensionValues?.[0]?.value, 'mlsascp.prof').toLowerCase();
-    const path = stripQueryString(row.dimensionValues?.[1]?.value);
-    const key = `${host}|${path}`;
-    const prev = pageMap.get(key);
-    const pageViews = parseMetricInt(row.metricValues?.[0]?.value);
-    const users = parseMetricInt(row.metricValues?.[1]?.value);
-    if (prev) {
-      prev.pageViews += pageViews;
-      prev.users += users;
-    } else {
-      pageMap.set(key, { host, path, pageViews, users });
+  const dailyPortalsMap = new Map<string, PortalBreakdown>();
+  for (const row of dailyPortalsRes.rows ?? []) {
+    const dateKey = formatGa4Date(row.dimensionValues?.[0]?.value);
+    if (!dateKey) continue;
+    const host = row.dimensionValues?.[1]?.value;
+    if (isLocalhostValue(host)) continue;
+    const portal = classifyPortal(null, host);
+    let bucket = dailyPortalsMap.get(dateKey);
+    if (!bucket) {
+      bucket = emptyPortalBreakdown();
+      dailyPortalsMap.set(dateKey, bucket);
     }
+    bucket[portal] += parseMetricInt(row.metricValues?.[0]?.value);
   }
-  const topPages = Array.from(pageMap.values())
-    .filter((p) => p.pageViews > 0)
-    .sort((a, b) => b.pageViews - a.pageViews)
-    .slice(0, 15);
 
-  const events: EventCount[] = (eventsRes.rows ?? [])
-    .map((row) => ({
-      eventName: sanitizeLabel(row.dimensionValues?.[0]?.value, ''),
-      count: parseMetricInt(row.metricValues?.[0]?.value),
-      users: parseMetricInt(row.metricValues?.[1]?.value),
-    }))
-    .filter((e) => e.eventName.length > 0 && e.users >= minCellCount);
+  const daily: DailyPoint[] = (dailyRes.rows ?? []).map((row) => {
+    const date = formatGa4Date(row.dimensionValues?.[0]?.value);
+    return {
+      date,
+      visitors: parseMetricInt(row.metricValues?.[0]?.value),
+      pageViews: parseMetricInt(row.metricValues?.[1]?.value),
+      sessions: parseMetricInt(row.metricValues?.[2]?.value),
+      portals: dailyPortalsMap.get(date) ?? emptyPortalBreakdown(),
+    };
+  });
 
   return {
     generatedAt: new Date().toISOString(),
@@ -383,14 +763,52 @@ export async function fetchHistorySnapshot(
     },
     daily,
     portals: {
-      '30d': parsePortalBreakdown(portals30dRes),
-      allTime: parsePortalBreakdown(portalsAllRes),
+      '7d': parsePortalBreakdown(portals7dRes, 0),
+      '30d': parsePortalBreakdown(portals30dRes, 0),
+      '90d': parsePortalBreakdown(portals90dRes, 0),
+      allTime: parsePortalBreakdown(portalsAllRes, 0),
     },
-    countries,
-    suppressedCountryBuckets,
-    usStates,
-    suppressedUsStateBuckets,
-    topPages,
-    events,
+    portalPageViews: {
+      '7d': parsePortalBreakdown(portals7dRes, 1),
+      '30d': parsePortalBreakdown(portals30dRes, 1),
+      '90d': parsePortalBreakdown(portals90dRes, 1),
+      allTime: parsePortalBreakdown(portalsAllRes, 1),
+    },
+    visitorOrigin: {
+      '7d': details7d.origin,
+      '30d': details30d.origin,
+      '90d': details90d.origin,
+      allTime: detailsAll.origin,
+    },
+    countries: detailsAll.countries,
+    countriesByRange: {
+      '7d': details7d.countries,
+      '30d': details30d.countries,
+      '90d': details90d.countries,
+      allTime: detailsAll.countries,
+    },
+    suppressedCountryBuckets: detailsAll.suppressedCountryBuckets,
+    usStates: detailsAll.usStates,
+    usStatesByRange: {
+      '7d': details7d.usStates,
+      '30d': details30d.usStates,
+      '90d': details90d.usStates,
+      allTime: detailsAll.usStates,
+    },
+    suppressedUsStateBuckets: detailsAll.suppressedUsStateBuckets,
+    topPages: details30d.topPages,
+    topPagesByRange: {
+      '7d': details7d.topPages,
+      '30d': details30d.topPages,
+      '90d': details90d.topPages,
+      allTime: detailsAll.topPages,
+    },
+    events: detailsAll.events,
+    eventsByRange: {
+      '7d': details7d.events,
+      '30d': details30d.events,
+      '90d': details90d.events,
+      allTime: detailsAll.events,
+    },
   };
 }

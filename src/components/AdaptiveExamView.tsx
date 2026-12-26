@@ -916,7 +916,7 @@ export function AdaptiveExamView({
   const handleSelectOption = (label: string) => {
     if (!attempt || !currentItem) return;
     if (attempt.mode === 'tutor' && currentItem.locked) return;
-    recordQuestionResponse(attempt.id, currentItem.questionId);
+    recordQuestionResponse(attempt.id, currentItem.questionId, label === currentItem.correctOption);
 
     void updateCurrentAttempt((prev) => {
       const nextItems = prev.items.map((item, idx) => {

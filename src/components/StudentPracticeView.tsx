@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -15,7 +15,6 @@ import {
 } from '@/components/AssessmentDeliveryShell';
 import { FormattedText } from '@/components/FormattedText';
 import { Badge, Button, Card } from '@/components/ui/primitives';
-import { recordQuestionResponse } from '@/lib/questionResponseCounter';
 import {
   hasQuizSectionsOrGroups,
   normalizeQuizStructure,
@@ -67,9 +66,6 @@ export function StudentPracticeView({
   const [submitted, setSubmitted] = useState(false);
   const [attemptNonce, setAttemptNonce] = useState<number>(
     () => Math.floor(Math.random() * 1_000_000) + 1,
-  );
-  const practiceSessionKeyRef = useRef<string>(
-    `practice_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
   );
 
   const { hasSections, hasGroups } = hasQuizSectionsOrGroups(structure);
@@ -146,7 +142,6 @@ export function StudentPracticeView({
     setShowNavigator(false);
     setSubmitted(false);
     setAttemptNonce((prev) => prev + 1);
-    practiceSessionKeyRef.current = `practice_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -401,7 +396,6 @@ export function StudentPracticeView({
           onSelectOption={(label) => {
             if (isRevealed) return;
             setAnswers((prev) => ({ ...prev, [activeQ.id]: label }));
-            recordQuestionResponse(practiceSessionKeyRef.current, activeQ.id);
           }}
           onToggleEliminate={(label) => toggleEliminate(activeQ.id, label)}
           canGoPrevious={currentIndex > 0}

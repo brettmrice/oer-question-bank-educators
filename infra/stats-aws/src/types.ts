@@ -5,6 +5,18 @@ export interface RegionCount {
   users: number;
 }
 
+export interface OriginCount {
+  label: string;
+  users: number;
+  sessions: number;
+}
+
+export interface VisitorOriginData {
+  channels: OriginCount[];
+  sources: OriginCount[];
+  suppressedSourceBuckets: number;
+}
+
 export interface PortalBreakdown {
   landing: number;
   educator: number;
@@ -17,6 +29,18 @@ export interface MinutePoint {
   activeUsers: number;
 }
 
+export interface LiveTrendBucket {
+  label: string;
+  activeUsers: number;
+  portals?: PortalBreakdown;
+}
+
+export interface LiveWindowSnapshot {
+  activeUsers: number;
+  portals: PortalBreakdown | null;
+  trend: LiveTrendBucket[];
+}
+
 export interface RealtimeSnapshot {
   generatedAt: string;
   windowMinutes: number;
@@ -27,6 +51,12 @@ export interface RealtimeSnapshot {
   countries: RegionCount[];
   suppressedCountryBuckets: number;
   minCellThreshold: number;
+  windows?: {
+    '30m': LiveWindowSnapshot;
+    '1h': LiveWindowSnapshot;
+    '12h': LiveWindowSnapshot;
+    '24h': LiveWindowSnapshot;
+  };
 }
 
 export interface RangeTotals {
@@ -40,6 +70,7 @@ export interface DailyPoint {
   visitors: number;
   pageViews: number;
   sessions: number;
+  portals?: PortalBreakdown;
 }
 
 export interface TopPage {
@@ -64,6 +95,13 @@ export interface PracticeStats {
     '90d': number;
     allTime: number;
   };
+  questionsPercentCorrect?: number | null;
+  questionsPercentCorrectRanges?: {
+    '7d': number | null;
+    '30d': number | null;
+    '90d': number | null;
+    allTime: number | null;
+  };
   distinctQuestionsPracticed: number;
   completedExams: number;
   examQuestionsCompleted: number;
@@ -85,15 +123,53 @@ export interface HistorySnapshot {
   };
   daily: DailyPoint[];
   portals: {
+    '7d'?: PortalBreakdown;
     '30d': PortalBreakdown;
+    '90d'?: PortalBreakdown;
     allTime: PortalBreakdown;
   };
+  portalPageViews?: {
+    '7d'?: PortalBreakdown;
+    '30d': PortalBreakdown;
+    '90d'?: PortalBreakdown;
+    allTime: PortalBreakdown;
+  };
+  visitorOrigin?: {
+    '7d'?: VisitorOriginData;
+    '30d': VisitorOriginData;
+    '90d'?: VisitorOriginData;
+    allTime: VisitorOriginData;
+  };
   countries: RegionCount[];
+  countriesByRange?: {
+    '7d': RegionCount[];
+    '30d': RegionCount[];
+    '90d': RegionCount[];
+    allTime: RegionCount[];
+  };
   suppressedCountryBuckets: number;
   usStates: RegionCount[];
+  usStatesByRange?: {
+    '7d': RegionCount[];
+    '30d': RegionCount[];
+    '90d': RegionCount[];
+    allTime: RegionCount[];
+  };
   suppressedUsStateBuckets: number;
   topPages: TopPage[];
+  topPagesByRange?: {
+    '7d': TopPage[];
+    '30d': TopPage[];
+    '90d': TopPage[];
+    allTime: TopPage[];
+  };
   events: EventCount[];
+  eventsByRange?: {
+    '7d': EventCount[];
+    '30d': EventCount[];
+    '90d': EventCount[];
+    allTime: EventCount[];
+  };
   practiceStats: PracticeStats | null;
 }
 

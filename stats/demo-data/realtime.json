@@ -3,36 +3,126 @@
   "windowMinutes": 30,
   "activeUsers": 18,
   "minutesTrend": [
-    { "minutesAgo": 29, "activeUsers": 2 },
-    { "minutesAgo": 28, "activeUsers": 1 },
-    { "minutesAgo": 27, "activeUsers": 3 },
-    { "minutesAgo": 26, "activeUsers": 2 },
-    { "minutesAgo": 25, "activeUsers": 4 },
-    { "minutesAgo": 24, "activeUsers": 3 },
-    { "minutesAgo": 23, "activeUsers": 2 },
-    { "minutesAgo": 22, "activeUsers": 5 },
-    { "minutesAgo": 21, "activeUsers": 4 },
-    { "minutesAgo": 20, "activeUsers": 3 },
-    { "minutesAgo": 19, "activeUsers": 2 },
-    { "minutesAgo": 18, "activeUsers": 1 },
-    { "minutesAgo": 17, "activeUsers": 3 },
-    { "minutesAgo": 16, "activeUsers": 4 },
-    { "minutesAgo": 15, "activeUsers": 5 },
-    { "minutesAgo": 14, "activeUsers": 6 },
-    { "minutesAgo": 13, "activeUsers": 4 },
-    { "minutesAgo": 12, "activeUsers": 3 },
-    { "minutesAgo": 11, "activeUsers": 5 },
-    { "minutesAgo": 10, "activeUsers": 6 },
-    { "minutesAgo": 9, "activeUsers": 4 },
-    { "minutesAgo": 8, "activeUsers": 3 },
-    { "minutesAgo": 7, "activeUsers": 5 },
-    { "minutesAgo": 6, "activeUsers": 7 },
-    { "minutesAgo": 5, "activeUsers": 6 },
-    { "minutesAgo": 4, "activeUsers": 5 },
-    { "minutesAgo": 3, "activeUsers": 4 },
-    { "minutesAgo": 2, "activeUsers": 6 },
-    { "minutesAgo": 1, "activeUsers": 5 },
-    { "minutesAgo": 0, "activeUsers": 7 }
+    {
+      "minutesAgo": 29,
+      "activeUsers": 2
+    },
+    {
+      "minutesAgo": 28,
+      "activeUsers": 1
+    },
+    {
+      "minutesAgo": 27,
+      "activeUsers": 3
+    },
+    {
+      "minutesAgo": 26,
+      "activeUsers": 2
+    },
+    {
+      "minutesAgo": 25,
+      "activeUsers": 4
+    },
+    {
+      "minutesAgo": 24,
+      "activeUsers": 3
+    },
+    {
+      "minutesAgo": 23,
+      "activeUsers": 2
+    },
+    {
+      "minutesAgo": 22,
+      "activeUsers": 5
+    },
+    {
+      "minutesAgo": 21,
+      "activeUsers": 4
+    },
+    {
+      "minutesAgo": 20,
+      "activeUsers": 3
+    },
+    {
+      "minutesAgo": 19,
+      "activeUsers": 2
+    },
+    {
+      "minutesAgo": 18,
+      "activeUsers": 1
+    },
+    {
+      "minutesAgo": 17,
+      "activeUsers": 3
+    },
+    {
+      "minutesAgo": 16,
+      "activeUsers": 4
+    },
+    {
+      "minutesAgo": 15,
+      "activeUsers": 5
+    },
+    {
+      "minutesAgo": 14,
+      "activeUsers": 6
+    },
+    {
+      "minutesAgo": 13,
+      "activeUsers": 4
+    },
+    {
+      "minutesAgo": 12,
+      "activeUsers": 3
+    },
+    {
+      "minutesAgo": 11,
+      "activeUsers": 5
+    },
+    {
+      "minutesAgo": 10,
+      "activeUsers": 6
+    },
+    {
+      "minutesAgo": 9,
+      "activeUsers": 4
+    },
+    {
+      "minutesAgo": 8,
+      "activeUsers": 3
+    },
+    {
+      "minutesAgo": 7,
+      "activeUsers": 5
+    },
+    {
+      "minutesAgo": 6,
+      "activeUsers": 7
+    },
+    {
+      "minutesAgo": 5,
+      "activeUsers": 6
+    },
+    {
+      "minutesAgo": 4,
+      "activeUsers": 5
+    },
+    {
+      "minutesAgo": 3,
+      "activeUsers": 4
+    },
+    {
+      "minutesAgo": 2,
+      "activeUsers": 6
+    },
+    {
+      "minutesAgo": 1,
+      "activeUsers": 5
+    },
+    {
+      "minutesAgo": 0,
+      "activeUsers": 7
+    }
   ],
   "portals": {
     "landing": 4,
@@ -42,9 +132,841 @@
   },
   "portalSource": "app_mode",
   "countries": [
-    { "label": "United States", "users": 13 },
-    { "label": "Other", "users": 5 }
+    {
+      "label": "United States",
+      "users": 13
+    },
+    {
+      "label": "Other",
+      "users": 5
+    }
   ],
-  "suppressedCountryBuckets": 2,
-  "minCellThreshold": 5
+  "suppressedCountryBuckets": 0,
+  "minCellThreshold": 1,
+  "windows": {
+    "30m": {
+      "activeUsers": 18,
+      "portals": {
+        "landing": 4,
+        "educator": 3,
+        "learner": 11,
+        "other": 0
+      },
+      "trend": [
+        {
+          "label": "29m ago",
+          "activeUsers": 2,
+          "portals": {
+            "landing": 1,
+            "educator": 0,
+            "learner": 1,
+            "other": 0
+          }
+        },
+        {
+          "label": "28m ago",
+          "activeUsers": 1,
+          "portals": {
+            "landing": 0,
+            "educator": 0,
+            "learner": 1,
+            "other": 0
+          }
+        },
+        {
+          "label": "27m ago",
+          "activeUsers": 3,
+          "portals": {
+            "landing": 0,
+            "educator": 1,
+            "learner": 2,
+            "other": 0
+          }
+        },
+        {
+          "label": "26m ago",
+          "activeUsers": 2,
+          "portals": {
+            "landing": 1,
+            "educator": 0,
+            "learner": 1,
+            "other": 0
+          }
+        },
+        {
+          "label": "25m ago",
+          "activeUsers": 4,
+          "portals": {
+            "landing": 1,
+            "educator": 1,
+            "learner": 2,
+            "other": 0
+          }
+        },
+        {
+          "label": "24m ago",
+          "activeUsers": 3,
+          "portals": {
+            "landing": 0,
+            "educator": 1,
+            "learner": 2,
+            "other": 0
+          }
+        },
+        {
+          "label": "23m ago",
+          "activeUsers": 2,
+          "portals": {
+            "landing": 1,
+            "educator": 0,
+            "learner": 1,
+            "other": 0
+          }
+        },
+        {
+          "label": "22m ago",
+          "activeUsers": 5,
+          "portals": {
+            "landing": 1,
+            "educator": 1,
+            "learner": 3,
+            "other": 0
+          }
+        },
+        {
+          "label": "21m ago",
+          "activeUsers": 4,
+          "portals": {
+            "landing": 1,
+            "educator": 1,
+            "learner": 2,
+            "other": 0
+          }
+        },
+        {
+          "label": "20m ago",
+          "activeUsers": 3,
+          "portals": {
+            "landing": 0,
+            "educator": 1,
+            "learner": 2,
+            "other": 0
+          }
+        },
+        {
+          "label": "19m ago",
+          "activeUsers": 2,
+          "portals": {
+            "landing": 1,
+            "educator": 0,
+            "learner": 1,
+            "other": 0
+          }
+        },
+        {
+          "label": "18m ago",
+          "activeUsers": 1,
+          "portals": {
+            "landing": 0,
+            "educator": 0,
+            "learner": 1,
+            "other": 0
+          }
+        },
+        {
+          "label": "17m ago",
+          "activeUsers": 3,
+          "portals": {
+            "landing": 0,
+            "educator": 1,
+            "learner": 2,
+            "other": 0
+          }
+        },
+        {
+          "label": "16m ago",
+          "activeUsers": 4,
+          "portals": {
+            "landing": 1,
+            "educator": 1,
+            "learner": 2,
+            "other": 0
+          }
+        },
+        {
+          "label": "15m ago",
+          "activeUsers": 5,
+          "portals": {
+            "landing": 1,
+            "educator": 1,
+            "learner": 3,
+            "other": 0
+          }
+        },
+        {
+          "label": "14m ago",
+          "activeUsers": 6,
+          "portals": {
+            "landing": 2,
+            "educator": 1,
+            "learner": 3,
+            "other": 0
+          }
+        },
+        {
+          "label": "13m ago",
+          "activeUsers": 4,
+          "portals": {
+            "landing": 1,
+            "educator": 1,
+            "learner": 2,
+            "other": 0
+          }
+        },
+        {
+          "label": "12m ago",
+          "activeUsers": 3,
+          "portals": {
+            "landing": 0,
+            "educator": 1,
+            "learner": 2,
+            "other": 0
+          }
+        },
+        {
+          "label": "11m ago",
+          "activeUsers": 5,
+          "portals": {
+            "landing": 1,
+            "educator": 1,
+            "learner": 3,
+            "other": 0
+          }
+        },
+        {
+          "label": "10m ago",
+          "activeUsers": 6,
+          "portals": {
+            "landing": 2,
+            "educator": 1,
+            "learner": 3,
+            "other": 0
+          }
+        },
+        {
+          "label": "9m ago",
+          "activeUsers": 4,
+          "portals": {
+            "landing": 1,
+            "educator": 1,
+            "learner": 2,
+            "other": 0
+          }
+        },
+        {
+          "label": "8m ago",
+          "activeUsers": 3,
+          "portals": {
+            "landing": 0,
+            "educator": 1,
+            "learner": 2,
+            "other": 0
+          }
+        },
+        {
+          "label": "7m ago",
+          "activeUsers": 5,
+          "portals": {
+            "landing": 1,
+            "educator": 1,
+            "learner": 3,
+            "other": 0
+          }
+        },
+        {
+          "label": "6m ago",
+          "activeUsers": 7,
+          "portals": {
+            "landing": 1,
+            "educator": 2,
+            "learner": 4,
+            "other": 0
+          }
+        },
+        {
+          "label": "5m ago",
+          "activeUsers": 6,
+          "portals": {
+            "landing": 2,
+            "educator": 1,
+            "learner": 3,
+            "other": 0
+          }
+        },
+        {
+          "label": "4m ago",
+          "activeUsers": 5,
+          "portals": {
+            "landing": 1,
+            "educator": 1,
+            "learner": 3,
+            "other": 0
+          }
+        },
+        {
+          "label": "3m ago",
+          "activeUsers": 4,
+          "portals": {
+            "landing": 1,
+            "educator": 1,
+            "learner": 2,
+            "other": 0
+          }
+        },
+        {
+          "label": "2m ago",
+          "activeUsers": 6,
+          "portals": {
+            "landing": 2,
+            "educator": 1,
+            "learner": 3,
+            "other": 0
+          }
+        },
+        {
+          "label": "1m ago",
+          "activeUsers": 5,
+          "portals": {
+            "landing": 1,
+            "educator": 1,
+            "learner": 3,
+            "other": 0
+          }
+        },
+        {
+          "label": "0m ago",
+          "activeUsers": 7,
+          "portals": {
+            "landing": 1,
+            "educator": 2,
+            "learner": 4,
+            "other": 0
+          }
+        }
+      ]
+    },
+    "1h": {
+      "activeUsers": 34,
+      "portals": {
+        "landing": 8,
+        "educator": 6,
+        "learner": 20,
+        "other": 0
+      },
+      "trend": [
+        {
+          "label": "55–60m ago",
+          "activeUsers": 3,
+          "portals": {
+            "landing": 0,
+            "educator": 1,
+            "learner": 2,
+            "other": 0
+          }
+        },
+        {
+          "label": "50–55m ago",
+          "activeUsers": 4,
+          "portals": {
+            "landing": 1,
+            "educator": 1,
+            "learner": 2,
+            "other": 0
+          }
+        },
+        {
+          "label": "45–50m ago",
+          "activeUsers": 5,
+          "portals": {
+            "landing": 1,
+            "educator": 1,
+            "learner": 3,
+            "other": 0
+          }
+        },
+        {
+          "label": "40–45m ago",
+          "activeUsers": 6,
+          "portals": {
+            "landing": 2,
+            "educator": 1,
+            "learner": 3,
+            "other": 0
+          }
+        },
+        {
+          "label": "35–40m ago",
+          "activeUsers": 5,
+          "portals": {
+            "landing": 1,
+            "educator": 1,
+            "learner": 3,
+            "other": 0
+          }
+        },
+        {
+          "label": "30–35m ago",
+          "activeUsers": 7,
+          "portals": {
+            "landing": 1,
+            "educator": 2,
+            "learner": 4,
+            "other": 0
+          }
+        },
+        {
+          "label": "25–30m ago",
+          "activeUsers": 6,
+          "portals": {
+            "landing": 2,
+            "educator": 1,
+            "learner": 3,
+            "other": 0
+          }
+        },
+        {
+          "label": "20–25m ago",
+          "activeUsers": 8,
+          "portals": {
+            "landing": 1,
+            "educator": 2,
+            "learner": 5,
+            "other": 0
+          }
+        },
+        {
+          "label": "15–20m ago",
+          "activeUsers": 9,
+          "portals": {
+            "landing": 2,
+            "educator": 2,
+            "learner": 5,
+            "other": 0
+          }
+        },
+        {
+          "label": "10–15m ago",
+          "activeUsers": 7,
+          "portals": {
+            "landing": 1,
+            "educator": 2,
+            "learner": 4,
+            "other": 0
+          }
+        },
+        {
+          "label": "5–10m ago",
+          "activeUsers": 8,
+          "portals": {
+            "landing": 1,
+            "educator": 2,
+            "learner": 5,
+            "other": 0
+          }
+        },
+        {
+          "label": "0–5m ago",
+          "activeUsers": 10,
+          "portals": {
+            "landing": 2,
+            "educator": 2,
+            "learner": 6,
+            "other": 0
+          }
+        }
+      ]
+    },
+    "12h": {
+      "activeUsers": 142,
+      "portals": {
+        "landing": 32,
+        "educator": 26,
+        "learner": 84,
+        "other": 0
+      },
+      "trend": [
+        {
+          "label": "11h ago",
+          "activeUsers": 8,
+          "portals": {
+            "landing": 1,
+            "educator": 2,
+            "learner": 5,
+            "other": 0
+          }
+        },
+        {
+          "label": "10h ago",
+          "activeUsers": 10,
+          "portals": {
+            "landing": 2,
+            "educator": 2,
+            "learner": 6,
+            "other": 0
+          }
+        },
+        {
+          "label": "9h ago",
+          "activeUsers": 14,
+          "portals": {
+            "landing": 3,
+            "educator": 3,
+            "learner": 8,
+            "other": 0
+          }
+        },
+        {
+          "label": "8h ago",
+          "activeUsers": 18,
+          "portals": {
+            "landing": 4,
+            "educator": 4,
+            "learner": 10,
+            "other": 0
+          }
+        },
+        {
+          "label": "7h ago",
+          "activeUsers": 22,
+          "portals": {
+            "landing": 4,
+            "educator": 5,
+            "learner": 13,
+            "other": 0
+          }
+        },
+        {
+          "label": "6h ago",
+          "activeUsers": 19,
+          "portals": {
+            "landing": 4,
+            "educator": 4,
+            "learner": 11,
+            "other": 0
+          }
+        },
+        {
+          "label": "5h ago",
+          "activeUsers": 16,
+          "portals": {
+            "landing": 3,
+            "educator": 4,
+            "learner": 9,
+            "other": 0
+          }
+        },
+        {
+          "label": "4h ago",
+          "activeUsers": 14,
+          "portals": {
+            "landing": 3,
+            "educator": 3,
+            "learner": 8,
+            "other": 0
+          }
+        },
+        {
+          "label": "3h ago",
+          "activeUsers": 18,
+          "portals": {
+            "landing": 4,
+            "educator": 4,
+            "learner": 10,
+            "other": 0
+          }
+        },
+        {
+          "label": "2h ago",
+          "activeUsers": 21,
+          "portals": {
+            "landing": 4,
+            "educator": 5,
+            "learner": 12,
+            "other": 0
+          }
+        },
+        {
+          "label": "1h ago",
+          "activeUsers": 24,
+          "portals": {
+            "landing": 5,
+            "educator": 5,
+            "learner": 14,
+            "other": 0
+          }
+        },
+        {
+          "label": "This hour",
+          "activeUsers": 19,
+          "portals": {
+            "landing": 4,
+            "educator": 4,
+            "learner": 11,
+            "other": 0
+          }
+        }
+      ]
+    },
+    "24h": {
+      "activeUsers": 268,
+      "portals": {
+        "landing": 62,
+        "educator": 48,
+        "learner": 158,
+        "other": 0
+      },
+      "trend": [
+        {
+          "label": "23h ago",
+          "activeUsers": 9,
+          "portals": {
+            "landing": 2,
+            "educator": 2,
+            "learner": 5,
+            "other": 0
+          }
+        },
+        {
+          "label": "22h ago",
+          "activeUsers": 7,
+          "portals": {
+            "landing": 1,
+            "educator": 2,
+            "learner": 4,
+            "other": 0
+          }
+        },
+        {
+          "label": "21h ago",
+          "activeUsers": 6,
+          "portals": {
+            "landing": 2,
+            "educator": 1,
+            "learner": 3,
+            "other": 0
+          }
+        },
+        {
+          "label": "20h ago",
+          "activeUsers": 5,
+          "portals": {
+            "landing": 1,
+            "educator": 1,
+            "learner": 3,
+            "other": 0
+          }
+        },
+        {
+          "label": "19h ago",
+          "activeUsers": 4,
+          "portals": {
+            "landing": 1,
+            "educator": 1,
+            "learner": 2,
+            "other": 0
+          }
+        },
+        {
+          "label": "18h ago",
+          "activeUsers": 6,
+          "portals": {
+            "landing": 2,
+            "educator": 1,
+            "learner": 3,
+            "other": 0
+          }
+        },
+        {
+          "label": "17h ago",
+          "activeUsers": 11,
+          "portals": {
+            "landing": 3,
+            "educator": 2,
+            "learner": 6,
+            "other": 0
+          }
+        },
+        {
+          "label": "16h ago",
+          "activeUsers": 15,
+          "portals": {
+            "landing": 3,
+            "educator": 3,
+            "learner": 9,
+            "other": 0
+          }
+        },
+        {
+          "label": "15h ago",
+          "activeUsers": 19,
+          "portals": {
+            "landing": 4,
+            "educator": 4,
+            "learner": 11,
+            "other": 0
+          }
+        },
+        {
+          "label": "14h ago",
+          "activeUsers": 22,
+          "portals": {
+            "landing": 4,
+            "educator": 5,
+            "learner": 13,
+            "other": 0
+          }
+        },
+        {
+          "label": "13h ago",
+          "activeUsers": 18,
+          "portals": {
+            "landing": 4,
+            "educator": 4,
+            "learner": 10,
+            "other": 0
+          }
+        },
+        {
+          "label": "12h ago",
+          "activeUsers": 16,
+          "portals": {
+            "landing": 3,
+            "educator": 4,
+            "learner": 9,
+            "other": 0
+          }
+        },
+        {
+          "label": "11h ago",
+          "activeUsers": 8,
+          "portals": {
+            "landing": 1,
+            "educator": 2,
+            "learner": 5,
+            "other": 0
+          }
+        },
+        {
+          "label": "10h ago",
+          "activeUsers": 10,
+          "portals": {
+            "landing": 2,
+            "educator": 2,
+            "learner": 6,
+            "other": 0
+          }
+        },
+        {
+          "label": "9h ago",
+          "activeUsers": 14,
+          "portals": {
+            "landing": 3,
+            "educator": 3,
+            "learner": 8,
+            "other": 0
+          }
+        },
+        {
+          "label": "8h ago",
+          "activeUsers": 18,
+          "portals": {
+            "landing": 4,
+            "educator": 4,
+            "learner": 10,
+            "other": 0
+          }
+        },
+        {
+          "label": "7h ago",
+          "activeUsers": 22,
+          "portals": {
+            "landing": 4,
+            "educator": 5,
+            "learner": 13,
+            "other": 0
+          }
+        },
+        {
+          "label": "6h ago",
+          "activeUsers": 19,
+          "portals": {
+            "landing": 4,
+            "educator": 4,
+            "learner": 11,
+            "other": 0
+          }
+        },
+        {
+          "label": "5h ago",
+          "activeUsers": 16,
+          "portals": {
+            "landing": 3,
+            "educator": 4,
+            "learner": 9,
+            "other": 0
+          }
+        },
+        {
+          "label": "4h ago",
+          "activeUsers": 14,
+          "portals": {
+            "landing": 3,
+            "educator": 3,
+            "learner": 8,
+            "other": 0
+          }
+        },
+        {
+          "label": "3h ago",
+          "activeUsers": 18,
+          "portals": {
+            "landing": 4,
+            "educator": 4,
+            "learner": 10,
+            "other": 0
+          }
+        },
+        {
+          "label": "2h ago",
+          "activeUsers": 21,
+          "portals": {
+            "landing": 4,
+            "educator": 5,
+            "learner": 12,
+            "other": 0
+          }
+        },
+        {
+          "label": "1h ago",
+          "activeUsers": 24,
+          "portals": {
+            "landing": 5,
+            "educator": 5,
+            "learner": 14,
+            "other": 0
+          }
+        },
+        {
+          "label": "This hour",
+          "activeUsers": 19,
+          "portals": {
+            "landing": 4,
+            "educator": 4,
+            "learner": 11,
+            "other": 0
+          }
+        }
+      ]
+    }
+  }
 }

@@ -61,13 +61,33 @@ describe('runUpdater handler', () => {
             },
           ];
         }
-        if (dims[0].name === 'date') {
+        if (dims[0].name === 'date' && dims.length === 1) {
           return [
             {
               rows: [
                 {
                   dimensionValues: [{ value: '20261224' }],
                   metricValues: [{ value: '25' }, { value: '100' }, { value: '35' }],
+                },
+              ],
+            },
+          ];
+        }
+        if (dims[0].name === 'date' && dims[1]?.name === 'hostName') {
+          return [
+            {
+              rows: [
+                {
+                  dimensionValues: [{ value: '20261224' }, { value: 'learners.mlsascp.prof' }],
+                  metricValues: [{ value: '18' }],
+                },
+                {
+                  dimensionValues: [{ value: '20261224' }, { value: 'educators.mlsascp.prof' }],
+                  metricValues: [{ value: '5' }],
+                },
+                {
+                  dimensionValues: [{ value: '20261224' }, { value: 'mlsascp.prof' }],
+                  metricValues: [{ value: '2' }],
                 },
               ],
             },

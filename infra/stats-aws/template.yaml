@@ -28,9 +28,9 @@ Parameters:
     Description: SSM Parameter Store SecureString name holding the Bearer token for learner-api.
   MinCellThreshold:
     Type: Number
-    Default: 5
-    MinValue: 2
-    Description: Small-cell privacy suppression threshold for public region buckets.
+    Default: 1
+    MinValue: 1
+    Description: Small-cell suppression threshold for public buckets (1 = no suppression).
   RealtimeScheduleExpression:
     Type: String
     Default: rate(2 minutes)

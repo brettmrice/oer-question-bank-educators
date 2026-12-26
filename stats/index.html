@@ -18,16 +18,23 @@
       name="description"
       content="Privacy-preserving public impact dashboard for Laboratory Science OER (mlsascp.prof): active visitors, global reach, portal usage, and practice statistics."
     />
-    <link rel="stylesheet" href="./styles.css" />
-    <script src="./theme.js"></script>
-    <script src="./dashboard.js" defer></script>
+    <link rel="stylesheet" href="./styles.css?v=20261226m" />
+    <script src="./theme.js?v=20261226m"></script>
+    <script src="./dashboard.js?v=20261226m" defer></script>
   </head>
   <body>
     <a class="skip-link" href="#dashboard">Skip to dashboard</a>
 
     <header class="site-header">
       <div class="header-inner">
-        <a class="brand" href="https://mlsascp.prof/" aria-label="OER Question Bank home">
+        <button
+          id="about-trigger"
+          class="brand brand-btn"
+          type="button"
+          aria-haspopup="dialog"
+          aria-controls="about-modal"
+          title="About Laboratory Science OER"
+        >
           <span class="brand-mark" aria-hidden="true">
             <svg
               viewBox="0 0 24 24"
@@ -45,18 +52,76 @@
               />
             </svg>
           </span>
-          <span class="brand-text">OER Question Bank</span>
+          <span class="brand-text">Laboratory Science OER</span>
+          <svg
+            class="brand-help-icon"
+            viewBox="0 0 24 24"
+            width="16"
+            height="16"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <circle cx="12" cy="12" r="10" />
+            <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" />
+            <path d="M12 17h.01" />
+          </svg>
           <span class="brand-divider" aria-hidden="true"></span>
           <span class="brand-portal">Impact</span>
-        </a>
+        </button>
 
         <nav class="header-actions" aria-label="Portal navigation">
-          <div class="portal-nav-pill">
-            <a class="header-link" href="https://mlsascp.prof/">Home</a>
-            <a class="header-link" href="https://learners.mlsascp.prof/">Learners</a>
-            <a class="header-link" href="https://educators.mlsascp.prof/">Educators</a>
-            <a class="header-link is-active" href="#dashboard" aria-current="page">Impact</a>
-          </div>
+          <a
+            class="header-outline-btn"
+            href="https://learners.mlsascp.prof/"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            <span>Learners</span>
+            <svg
+              class="icon-external"
+              viewBox="0 0 24 24"
+              width="12"
+              height="12"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M15 3h6v6" />
+              <path d="M10 14 21 3" />
+              <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+            </svg>
+          </a>
+          <a
+            class="header-outline-btn"
+            href="https://educators.mlsascp.prof/"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            <span>Educators</span>
+            <svg
+              class="icon-external"
+              viewBox="0 0 24 24"
+              width="12"
+              height="12"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M15 3h6v6" />
+              <path d="M10 14 21 3" />
+              <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+            </svg>
+          </a>
           <a
             id="archive-link"
             class="header-outline-btn"
@@ -116,106 +181,130 @@
     </header>
 
     <main id="dashboard" data-base-url="__STATS_DATA_BASE_URL__">
-      <div class="container dashboard-shell">
+      <div class="container dashboard-shell dashboard-shell--top">
         <div class="hero-row">
           <div>
             <p class="eyebrow">Public Impact Report</p>
-            <h1 class="page-title">Laboratory Science OER Reach &amp; Activity</h1>
+            <h1 class="page-title">Laboratory Science OER Activity &amp; Reach</h1>
             <p class="page-subtitle">
               Aggregated, privacy-safe usage metrics across OER portals
             </p>
           </div>
-          <div class="hero-badges">
-            <button id="demo-badge" class="btn-secondary btn-demo-toggle" type="button" aria-pressed="false">Demo Data</button>
-            <button id="refresh-btn" class="btn-secondary" type="button">Refresh Now</button>
+          <div id="hero-actions" class="hero-badges" hidden>
+            <button id="demo-badge" class="btn-secondary btn-demo-toggle" type="button" aria-pressed="false" hidden>Demo Data</button>
           </div>
         </div>
 
         <div id="error-banner" class="error-banner" role="alert" hidden></div>
 
         <!-- 1. Live Pulse Banner -->
-        <section class="card pulse-card" aria-labelledby="pulse-heading">
-          <div class="pulse-main">
-            <div class="pulse-label-row">
-              <span class="pulse-dot" aria-hidden="true"></span>
-              <h2 id="pulse-heading" class="section-label">Active Now (Rolling 30 Minutes)</h2>
+        <section aria-labelledby="live-activity-heading">
+          <div class="section-header-row">
+            <h2 id="live-activity-heading" class="section-title">Live Activity</h2>
+            <div class="range-switcher" role="group" aria-label="Live activity window">
+              <button type="button" class="range-btn live-range-btn is-active" data-live-range="30m" aria-pressed="true">30m</button>
+              <button type="button" class="range-btn live-range-btn" data-live-range="1h" aria-pressed="false">1h</button>
+              <button type="button" class="range-btn live-range-btn" data-live-range="12h" aria-pressed="false">12h</button>
+              <button type="button" class="range-btn live-range-btn" data-live-range="24h" aria-pressed="false">24h</button>
             </div>
-            <div class="pulse-value-row">
-              <span id="active-now-count" class="pulse-count">--</span>
-              <span class="pulse-unit">active visitors</span>
-            </div>
-            <div id="realtime-portals" class="pulse-portals"></div>
-            <p id="realtime-meta" class="meta-text">Loading live snapshot…</p>
           </div>
-          <div class="pulse-chart-wrap">
-            <div class="chart-caption">Active users per minute (last 30 min)</div>
-            <div id="sparkline-container" class="sparkline-container" aria-label="30-minute active user sparkline"></div>
+
+          <div class="card pulse-card" aria-labelledby="pulse-heading">
+            <div class="pulse-main">
+              <div class="pulse-label-row">
+                <span class="pulse-dot" aria-hidden="true"></span>
+                <h3 id="pulse-heading" class="section-label">Active Visitors | Last 30 Minutes</h3>
+              </div>
+              <div class="pulse-value-row">
+                <span id="active-now-count" class="pulse-count">--</span>
+                <span class="pulse-unit">active visitors</span>
+              </div>
+              <p id="realtime-meta" class="meta-text">Loading live snapshot…</p>
+            </div>
+            <div class="pulse-chart-wrap">
+              <div id="sparkline-container" class="sparkline-container" aria-label="Active user sparkline"></div>
+              <div class="legend legend--sparkline">
+                <span id="sparkline-legend-time" class="legend-time" hidden></span>
+                <span class="legend-item"><span class="legend-swatch swatch-learner"></span>Learners <strong id="spark-val-learner" class="legend-count">--</strong></span>
+                <span class="legend-item"><span class="legend-swatch swatch-educator"></span>Educators <strong id="spark-val-educator" class="legend-count">--</strong></span>
+                <span class="legend-item"><span class="legend-swatch swatch-landing"></span>Landing <strong id="spark-val-landing" class="legend-count">--</strong></span>
+              </div>
+            </div>
           </div>
         </section>
+      </div>
 
+      <div id="sticky-sentinel" aria-hidden="true"></div>
+      <div id="sticky-filter-bar" class="sticky-filter-bar">
+        <div class="container sticky-filter-inner">
+          <h2 id="kpi-heading" class="section-title">Impact Overview</h2>
+          <div class="range-switcher" role="group" aria-label="Time range">
+            <button type="button" class="range-btn" data-range="7d">7d</button>
+            <button type="button" class="range-btn is-active" data-range="30d" aria-pressed="true">30d</button>
+            <button type="button" class="range-btn" data-range="90d">90d</button>
+            <button type="button" class="range-btn" data-range="allTime">All Time</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="container dashboard-shell dashboard-shell--body">
         <!-- 2. KPI Summary Grid -->
         <section aria-labelledby="kpi-heading">
-          <div class="section-header-row">
-            <h2 id="kpi-heading" class="section-title">Impact Overview</h2>
-            <div class="range-switcher" role="group" aria-label="Time range">
-              <button type="button" class="range-btn" data-range="7d">7d</button>
-              <button type="button" class="range-btn is-active" data-range="30d" aria-pressed="true">30d</button>
-              <button type="button" class="range-btn" data-range="90d">90d</button>
-              <button type="button" class="range-btn" data-range="allTime">All Time</button>
-            </div>
-          </div>
-
           <div class="kpi-grid">
             <article class="card kpi-card">
               <span class="kpi-label">Visitors</span>
-              <span id="kpi-visitors" class="kpi-value">--</span>
+              <div class="kpi-split-3">
+                <div class="kpi-split-col">
+                  <span class="kpi-split-label">Total</span>
+                  <span id="kpi-visitors" class="kpi-value">--</span>
+                </div>
+                <div class="kpi-split-col">
+                  <span class="kpi-split-label">Learners</span>
+                  <span id="kpi-visitors-learners" class="kpi-split-value">--</span>
+                </div>
+                <div class="kpi-split-col">
+                  <span class="kpi-split-label">Educators</span>
+                  <span id="kpi-visitors-educators" class="kpi-split-value">--</span>
+                </div>
+              </div>
               <span id="kpi-visitors-sub" class="kpi-sub">Selected window</span>
             </article>
             <article class="card kpi-card">
               <span class="kpi-label">Page Views</span>
-              <span id="kpi-pageviews" class="kpi-value">--</span>
+              <div class="kpi-split-3">
+                <div class="kpi-split-col">
+                  <span class="kpi-split-label">Total</span>
+                  <span id="kpi-pageviews" class="kpi-value">--</span>
+                </div>
+                <div class="kpi-split-col">
+                  <span class="kpi-split-label">Learners</span>
+                  <span id="kpi-pageviews-learners" class="kpi-split-value">--</span>
+                </div>
+                <div class="kpi-split-col">
+                  <span class="kpi-split-label">Educators</span>
+                  <span id="kpi-pageviews-educators" class="kpi-split-value">--</span>
+                </div>
+              </div>
               <span id="kpi-pageviews-sub" class="kpi-sub">Selected window</span>
             </article>
             <article class="card kpi-card">
               <span class="kpi-label">Questions Answered</span>
-              <span id="kpi-questions" class="kpi-value">--</span>
+              <div class="kpi-split-2">
+                <div class="kpi-split-col">
+                  <span class="kpi-split-label">Total</span>
+                  <span id="kpi-questions" class="kpi-value">--</span>
+                </div>
+                <div class="kpi-split-col">
+                  <span class="kpi-split-label">% Correct</span>
+                  <span id="kpi-questions-pct" class="kpi-split-value">--</span>
+                </div>
+              </div>
               <span id="kpi-questions-sub" class="kpi-sub">Selected window</span>
             </article>
-            <article class="card kpi-card">
-              <span class="kpi-label">Quizzes Exported</span>
-              <span id="kpi-exports" class="kpi-value">--</span>
-              <span id="kpi-exports-sub" class="kpi-sub">Educator LMS &amp; file exports</span>
-            </article>
-            <article class="card kpi-card">
-              <span class="kpi-label">Completed Exams</span>
-              <span id="kpi-exams" class="kpi-value">--</span>
-              <span id="kpi-exams-sub" class="kpi-sub">Practice &amp; assigned attempts</span>
-            </article>
-            <article class="card kpi-card">
-              <span class="kpi-label">Active Courses</span>
-              <span id="kpi-courses" class="kpi-value">--</span>
-              <span id="kpi-courses-sub" class="kpi-sub">Linked educator courses</span>
-            </article>
           </div>
         </section>
 
-        <!-- 3. Daily Traffic Trend Chart -->
-        <section class="card chart-card" aria-labelledby="trend-heading">
-          <div class="section-header-row">
-            <div>
-              <h2 id="trend-heading" class="section-title">Daily Traffic Trend</h2>
-              <p class="meta-text">Rolling 90-day daily visitors and page views</p>
-            </div>
-            <div class="legend">
-              <span class="legend-item"><span class="legend-swatch swatch-visitors"></span>Visitors</span>
-              <span class="legend-item"><span class="legend-swatch swatch-views"></span>Page Views</span>
-            </div>
-          </div>
-          <div id="trend-readout" class="trend-readout">Hover or tap a day to inspect values.</div>
-          <div id="trend-chart" class="trend-chart" aria-label="Daily visitors and page views chart"></div>
-        </section>
-
-        <!-- 4. Portal Breakdown -->
+        <!-- 3. Portal Breakdown -->
         <section class="card" aria-labelledby="portal-heading">
           <div class="section-header-row">
             <div>
@@ -227,7 +316,41 @@
           <div id="portal-cards" class="portal-cards"></div>
         </section>
 
-        <!-- 5. Geographic Reach -->
+        <!-- 4. Daily Traffic Trend Chart -->
+        <section class="card chart-card" aria-labelledby="trend-heading">
+          <div class="section-header-row">
+            <div>
+              <h2 id="trend-heading" class="section-title">Daily Traffic Trend</h2>
+              <p id="trend-sub" class="meta-text">Daily visitors by portal</p>
+            </div>
+          </div>
+          <div class="trend-chart-wrap">
+            <div id="trend-chart" class="trend-chart" aria-label="Daily visitors by portal stacked column chart"></div>
+            <div id="trend-tooltip" class="trend-tooltip" role="status" aria-live="polite" hidden></div>
+          </div>
+          <div class="legend legend--bottom">
+            <span class="legend-item"><span class="legend-swatch swatch-learner"></span>Learners</span>
+            <span class="legend-item"><span class="legend-swatch swatch-educator"></span>Educators</span>
+            <span class="legend-item"><span class="legend-swatch swatch-landing"></span>Landing</span>
+            <span id="legend-not-live" class="legend-item" hidden><span class="legend-swatch swatch-not-live"></span>Not live</span>
+          </div>
+        </section>
+
+        <!-- 5. Visitor Origin -->
+        <section class="two-col" aria-labelledby="origin-heading">
+          <div class="card">
+            <h2 id="origin-heading" class="section-title">Traffic Channels</h2>
+            <p id="channels-note" class="meta-text">How visitors reached OER portals</p>
+            <div id="channels-list" class="bar-list"></div>
+          </div>
+          <div class="card">
+            <h2 class="section-title">Top Referring Sources</h2>
+            <p id="sources-note" class="meta-text">Referring domains &amp; search engines</p>
+            <div id="sources-list" class="bar-list"></div>
+          </div>
+        </section>
+
+        <!-- 6. Geographic Reach -->
         <section class="two-col" aria-labelledby="geo-heading">
           <div class="card">
             <h2 id="geo-heading" class="section-title">Top Countries</h2>
@@ -241,37 +364,172 @@
           </div>
         </section>
 
-        <!-- 6. Top Pages & Feature Activity -->
-        <section class="two-col" aria-labelledby="pages-heading">
-          <div class="card">
-            <h2 id="pages-heading" class="section-title">Top OER Pages (30d)</h2>
-            <p class="meta-text">Query strings are stripped before aggregation</p>
-            <div id="pages-list" class="table-wrap"></div>
-          </div>
-          <div class="card">
-            <h2 class="section-title">Feature Activity</h2>
-            <p class="meta-text">All-time GA4 privacy-filtered events</p>
-            <div id="events-list" class="bar-list"></div>
-          </div>
+        <!-- 6. Top OER Pages -->
+        <section class="card card--half-center" aria-labelledby="pages-heading">
+          <h2 id="pages-heading" class="section-title">Top OER Pages</h2>
+          <p id="pages-note" class="meta-text">Query strings are stripped before aggregation</p>
+          <div id="pages-list" class="table-wrap"></div>
         </section>
       </div>
     </main>
 
     <footer class="site-footer">
       <div class="container footer-inner">
-        <div>
-          <strong>Privacy &amp; Open Data Policy</strong>
-          <p class="meta-text">
-            No cities, IP addresses, user/session IDs, or raw search terms are published.
-            Any geographic bucket or event group with fewer than <span id="footer-threshold">5</span> users is suppressed or rolled into &ldquo;Other&rdquo;.
-            Historical data is refreshed hourly; live counts refresh every ~1–2 minutes.
-          </p>
-        </div>
-        <div class="footer-meta">
-          <span id="history-updated">History updated: --</span>
-          <a href="https://creativecommons.org/publicdomain/zero/1.0/" target="_blank" rel="noopener noreferrer">CC0 1.0 Public Domain</a>
-        </div>
+        <nav class="repo-links-grid" aria-label="GitHub repositories">
+          <a class="repo-link" href="https://github.com/brettmrice/oer-question-bank-learners" target="_blank" rel="noopener noreferrer">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z"/></svg>
+            <span>Learners</span>
+            <svg class="repo-link-ext" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>
+          </a>
+          <a class="repo-link" href="https://github.com/brettmrice/oer-question-bank-educators" target="_blank" rel="noopener noreferrer">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z"/></svg>
+            <span>Educators</span>
+            <svg class="repo-link-ext" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>
+          </a>
+          <a class="repo-link" href="https://github.com/brettmrice/oer-stats-pages" target="_blank" rel="noopener noreferrer">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z"/></svg>
+            <span>Stats</span>
+            <svg class="repo-link-ext" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>
+          </a>
+        </nav>
       </div>
     </footer>
+
+    <!-- About Modal -->
+    <div id="about-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="about-modal-title" hidden>
+      <div class="modal-card">
+        <div class="modal-header">
+          <div class="modal-title-wrap">
+            <span class="brand-mark" aria-hidden="true">
+              <svg
+                viewBox="0 0 24 24"
+                width="20"
+                height="20"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="M12 7v14" />
+                <path
+                  d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"
+                />
+              </svg>
+            </span>
+            <div>
+              <h2 id="about-modal-title" class="modal-title">Laboratory Science OER</h2>
+              <p class="meta-text">Open-access study &amp; assessment platform public impact</p>
+            </div>
+          </div>
+          <button id="about-modal-close" class="icon-button" type="button" aria-label="Close about dialog">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 6 6 18" />
+              <path d="m6 6 12 12" />
+            </svg>
+          </button>
+        </div>
+
+        <p class="modal-desc">
+          Free, CC0 public-domain laboratory science resources. Jump directly to a portal below
+        </p>
+
+        <div class="about-portal-grid">
+          <a
+            class="about-portal-card about-portal-card--learner"
+            href="https://learners.mlsascp.prof/"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            <div class="about-portal-head">
+              <svg
+                class="about-portal-logo"
+                xmlns="http://www.w3.org/2000/svg"
+                viewBox="0 0 400 400"
+                width="48"
+                height="48"
+                aria-hidden="true"
+              >
+                <rect class="portal-logo-bg" x="6" y="6" width="388" height="388" rx="84" stroke-width="11" />
+                <g class="portal-logo-stroke" transform="translate(92, 54) scale(9)" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 7v14" />
+                  <path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z" />
+                </g>
+                <text class="portal-logo-text" x="200" y="324" text-anchor="middle" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="56" font-weight="700" letter-spacing="-0.5">Learner</text>
+              </svg>
+              <div>
+                <span class="about-portal-tag">For Students &amp; Trainees</span>
+                <h3 class="about-portal-title">Learners</h3>
+              </div>
+            </div>
+            <p class="about-portal-desc">Self-paced practice, adaptive exam simulations, rationales, and topic mastery tracking.</p>
+            <span class="about-cta about-cta--learner">
+              <span>Open Learner App</span>
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M5 12h14" />
+                <path d="m12 5 7 7-7 7" />
+              </svg>
+            </span>
+          </a>
+
+          <a
+            class="about-portal-card about-portal-card--educator"
+            href="https://educators.mlsascp.prof/"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            <div class="about-portal-head">
+              <svg
+                class="about-portal-logo"
+                xmlns="http://www.w3.org/2000/svg"
+                viewBox="0 0 400 400"
+                width="48"
+                height="48"
+                aria-hidden="true"
+              >
+                <rect class="portal-logo-bg" x="6" y="6" width="388" height="388" rx="84" stroke-width="11" />
+                <g class="portal-logo-stroke" transform="translate(92, 54) scale(9)" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 7v14" />
+                  <path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z" />
+                </g>
+                <text class="portal-logo-text" x="200" y="324" text-anchor="middle" font-family="'Segoe UI', 'Inter', system-ui, -apple-system, sans-serif" font-size="56" font-weight="700" letter-spacing="-0.5">Educator</text>
+              </svg>
+              <div>
+                <span class="about-portal-tag">For Faculty &amp; Program Directors</span>
+                <h3 class="about-portal-title">Educators</h3>
+              </div>
+            </div>
+            <p class="about-portal-desc">Build balanced assessments, remix questions locally, export LMS packages, and manage courses.</p>
+            <span class="about-cta about-cta--educator">
+              <span>Open Educator App</span>
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M5 12h14" />
+                <path d="m12 5 7 7-7 7" />
+              </svg>
+            </span>
+          </a>
+        </div>
+
+        <div class="modal-repos">
+          <div class="modal-repos-links repo-links-grid">
+            <a class="repo-link" href="https://github.com/brettmrice/oer-question-bank-learners" target="_blank" rel="noopener noreferrer">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z"/></svg>
+              <span>Learners</span>
+              <svg class="repo-link-ext" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>
+            </a>
+            <a class="repo-link" href="https://github.com/brettmrice/oer-question-bank-educators" target="_blank" rel="noopener noreferrer">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z"/></svg>
+              <span>Educators</span>
+              <svg class="repo-link-ext" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>
+            </a>
+            <a class="repo-link" href="https://github.com/brettmrice/oer-stats-pages" target="_blank" rel="noopener noreferrer">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z"/></svg>
+              <span>Stats</span>
+              <svg class="repo-link-ext" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>
+            </a>
+          </div>
+        </div>
+      </div>
+    </div>
   </body>
 </html>

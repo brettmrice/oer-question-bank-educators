@@ -237,10 +237,11 @@ export async function handlePublicTelemetryRoute(
 
     const parsed = await parseJsonBodyOrError(request, corsHeaders);
     if (!parsed.ok) return parsed.response;
-    const rawCount =
+    const bodyObj =
       parsed.body && typeof parsed.body === 'object' && !Array.isArray(parsed.body)
-        ? (parsed.body as Record<string, unknown>).count
-        : undefined;
+        ? (parsed.body as Record<string, unknown>)
+        : {};
+    const rawCount = bodyObj.count;
     if (
       typeof rawCount !== 'number' ||
       !Number.isInteger(rawCount) ||
@@ -249,20 +250,30 @@ export async function handlePublicTelemetryRoute(
     ) {
       return json({ error: 'invalid_count' }, 400, corsHeaders);
     }
+    const rawCorrect = bodyObj.correctCount ?? 0;
+    if (
+      typeof rawCorrect !== 'number' ||
+      !Number.isInteger(rawCorrect) ||
+      rawCorrect < 0 ||
+      rawCorrect > rawCount
+    ) {
+      return json({ error: 'invalid_correct_count' }, 400, corsHeaders);
+    }
 
     const nowIso = new Date().toISOString();
     const day = nowIso.slice(0, 10);
     await env.DB.prepare(
-      `INSERT INTO daily_question_responses (day, response_count, updated_at)
-       VALUES (?1, ?2, ?3)
+      `INSERT INTO daily_question_responses (day, response_count, correct_count, updated_at)
+       VALUES (?1, ?2, ?3, ?4)
        ON CONFLICT(day) DO UPDATE SET
          response_count = response_count + excluded.response_count,
+         correct_count = correct_count + excluded.correct_count,
          updated_at = excluded.updated_at`,
     )
-      .bind(day, rawCount, nowIso)
+      .bind(day, rawCount, rawCorrect, nowIso)
       .run();
 
-    return json({ ok: true, accepted: rawCount }, 202, corsHeaders);
+    return json({ ok: true, accepted: rawCount, correctAccepted: rawCorrect }, 202, corsHeaders);
   }
 
   if (path === '/api/telemetry/events') {
@@ -461,23 +472,36 @@ export async function handlePublicTelemetryRoute(
     ] = await Promise.all([
       env.DB.prepare(
         `SELECT COALESCE(SUM(attempt_count), 0) AS questions_answered,
+                COALESCE(SUM(correct_count), 0) AS questions_correct,
                 COUNT(*) AS distinct_questions_practiced
          FROM global_question_stats`,
-      ).first<{ questions_answered: number | null; distinct_questions_practiced: number | null }>(),
+      ).first<{
+        questions_answered: number | null;
+        questions_correct: number | null;
+        distinct_questions_practiced: number | null;
+      }>(),
       env.DB.prepare(
         `SELECT COUNT(*) AS completed_exams,
                 COALESCE(SUM(total_questions), 0) AS exam_questions_completed,
+                COALESCE(SUM(correct_count), 0) AS exam_questions_correct,
                 COALESCE(SUM(CASE WHEN completed_at >= datetime('now', '-7 days') THEN total_questions ELSE 0 END), 0) AS exam_questions_7d,
+                COALESCE(SUM(CASE WHEN completed_at >= datetime('now', '-7 days') THEN correct_count ELSE 0 END), 0) AS exam_correct_7d,
                 COALESCE(SUM(CASE WHEN completed_at >= datetime('now', '-30 days') THEN total_questions ELSE 0 END), 0) AS exam_questions_30d,
-                COALESCE(SUM(CASE WHEN completed_at >= datetime('now', '-90 days') THEN total_questions ELSE 0 END), 0) AS exam_questions_90d
+                COALESCE(SUM(CASE WHEN completed_at >= datetime('now', '-30 days') THEN correct_count ELSE 0 END), 0) AS exam_correct_30d,
+                COALESCE(SUM(CASE WHEN completed_at >= datetime('now', '-90 days') THEN total_questions ELSE 0 END), 0) AS exam_questions_90d,
+                COALESCE(SUM(CASE WHEN completed_at >= datetime('now', '-90 days') THEN correct_count ELSE 0 END), 0) AS exam_correct_90d
          FROM learner_attempts
          WHERE status = 'completed'`,
       ).first<{
         completed_exams: number | null;
         exam_questions_completed: number | null;
+        exam_questions_correct: number | null;
         exam_questions_7d: number | null;
+        exam_correct_7d: number | null;
         exam_questions_30d: number | null;
+        exam_correct_30d: number | null;
         exam_questions_90d: number | null;
+        exam_correct_90d: number | null;
       }>(),
       env.DB.prepare(
         `SELECT COUNT(*) AS active_courses
@@ -498,32 +522,75 @@ export async function handlePublicTelemetryRoute(
         : Promise.resolve(null),
       env.DB.prepare(
         `SELECT COALESCE(SUM(response_count), 0) AS total_all_time,
+                COALESCE(SUM(correct_count), 0) AS correct_all_time,
                 COALESCE(SUM(CASE WHEN day >= date('now', '-6 days') THEN response_count ELSE 0 END), 0) AS total_7d,
+                COALESCE(SUM(CASE WHEN day >= date('now', '-6 days') THEN correct_count ELSE 0 END), 0) AS correct_7d,
                 COALESCE(SUM(CASE WHEN day >= date('now', '-29 days') THEN response_count ELSE 0 END), 0) AS total_30d,
-                COALESCE(SUM(CASE WHEN day >= date('now', '-89 days') THEN response_count ELSE 0 END), 0) AS total_90d
+                COALESCE(SUM(CASE WHEN day >= date('now', '-29 days') THEN correct_count ELSE 0 END), 0) AS correct_30d,
+                COALESCE(SUM(CASE WHEN day >= date('now', '-89 days') THEN response_count ELSE 0 END), 0) AS total_90d,
+                COALESCE(SUM(CASE WHEN day >= date('now', '-89 days') THEN correct_count ELSE 0 END), 0) AS correct_90d
          FROM daily_question_responses`,
       )
         .first<{
           total_all_time: number | null;
+          correct_all_time: number | null;
           total_7d: number | null;
+          correct_7d: number | null;
           total_30d: number | null;
+          correct_30d: number | null;
           total_90d: number | null;
+          correct_90d: number | null;
         }>()
         .catch(() => null),
     ]);
 
+    const pickWindowStats = (candidates: Array<{ total: number; correct: number }>) => {
+      let best = { total: 0, correct: 0 };
+      for (const c of candidates) {
+        if (c.total > best.total) {
+          best = c;
+        }
+      }
+      return {
+        total: best.total,
+        percentCorrect: best.total > 0 ? Math.round((best.correct / best.total) * 100) : null,
+      };
+    };
+
     const benchmarkQuestionsAnswered = Number(questionStatsRow?.questions_answered ?? 0);
+    const benchmarkQuestionsCorrect = Number(questionStatsRow?.questions_correct ?? 0);
     const examQuestionsCompleted = Number(attemptStatsRow?.exam_questions_completed ?? 0);
-    const daily7d = Number(dailyRespRow?.total_7d ?? 0);
-    const daily30d = Number(dailyRespRow?.total_30d ?? 0);
-    const daily90d = Number(dailyRespRow?.total_90d ?? 0);
-    const dailyAllTime = Number(dailyRespRow?.total_all_time ?? 0);
+    const examQuestionsCorrect = Number(attemptStatsRow?.exam_questions_correct ?? 0);
+
+    const win7d = pickWindowStats([
+      { total: Number(dailyRespRow?.total_7d ?? 0), correct: Number(dailyRespRow?.correct_7d ?? 0) },
+      { total: Number(attemptStatsRow?.exam_questions_7d ?? 0), correct: Number(attemptStatsRow?.exam_correct_7d ?? 0) },
+    ]);
+    const win30d = pickWindowStats([
+      { total: Number(dailyRespRow?.total_30d ?? 0), correct: Number(dailyRespRow?.correct_30d ?? 0) },
+      { total: Number(attemptStatsRow?.exam_questions_30d ?? 0), correct: Number(attemptStatsRow?.exam_correct_30d ?? 0) },
+    ]);
+    const win90d = pickWindowStats([
+      { total: Number(dailyRespRow?.total_90d ?? 0), correct: Number(dailyRespRow?.correct_90d ?? 0) },
+      { total: Number(attemptStatsRow?.exam_questions_90d ?? 0), correct: Number(attemptStatsRow?.exam_correct_90d ?? 0) },
+    ]);
+    const winAll = pickWindowStats([
+      { total: Number(dailyRespRow?.total_all_time ?? 0), correct: Number(dailyRespRow?.correct_all_time ?? 0) },
+      { total: examQuestionsCompleted, correct: examQuestionsCorrect },
+      { total: benchmarkQuestionsAnswered, correct: benchmarkQuestionsCorrect },
+    ]);
 
     const questionsAnsweredRanges = {
-      '7d': Math.max(daily7d, Number(attemptStatsRow?.exam_questions_7d ?? 0)),
-      '30d': Math.max(daily30d, Number(attemptStatsRow?.exam_questions_30d ?? 0)),
-      '90d': Math.max(daily90d, Number(attemptStatsRow?.exam_questions_90d ?? 0)),
-      allTime: Math.max(dailyAllTime, examQuestionsCompleted, benchmarkQuestionsAnswered),
+      '7d': win7d.total,
+      '30d': win30d.total,
+      '90d': win90d.total,
+      allTime: winAll.total,
+    };
+    const questionsPercentCorrectRanges = {
+      '7d': win7d.percentCorrect,
+      '30d': win30d.percentCorrect,
+      '90d': win90d.percentCorrect,
+      allTime: winAll.percentCorrect,
     };
 
     return json(
@@ -531,6 +598,8 @@ export async function handlePublicTelemetryRoute(
         generatedAt: new Date().toISOString(),
         questionsAnswered: questionsAnsweredRanges.allTime,
         questionsAnsweredRanges,
+        questionsPercentCorrect: questionsPercentCorrectRanges.allTime,
+        questionsPercentCorrectRanges,
         distinctQuestionsPracticed: Number(questionStatsRow?.distinct_questions_practiced ?? 0),
         completedExams: Number(attemptStatsRow?.completed_exams ?? 0),
         examQuestionsCompleted,

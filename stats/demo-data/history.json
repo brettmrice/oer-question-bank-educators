@@ -1,6 +1,6 @@
 {
   "generatedAt": "2026-12-25T23:00:00.000Z",
-  "minCellThreshold": 5,
+  "minCellThreshold": 1,
   "ranges": {
     "7d": { "visitors": 412, "pageViews": 1940, "sessions": 620 },
     "30d": { "visitors": 1684, "pageViews": 8410, "sessions": 2590 },
@@ -8,24 +8,99 @@
     "allTime": { "visitors": 11840, "pageViews": 63200, "sessions": 18450 }
   },
   "daily": [
-    { "date": "2026-12-12", "visitors": 48, "pageViews": 215, "sessions": 71 },
-    { "date": "2026-12-13", "visitors": 52, "pageViews": 240, "sessions": 79 },
-    { "date": "2026-12-14", "visitors": 65, "pageViews": 310, "sessions": 96 },
-    { "date": "2026-12-15", "visitors": 71, "pageViews": 345, "sessions": 108 },
-    { "date": "2026-12-16", "visitors": 63, "pageViews": 298, "sessions": 92 },
-    { "date": "2026-12-17", "visitors": 59, "pageViews": 280, "sessions": 88 },
-    { "date": "2026-12-18", "visitors": 54, "pageViews": 256, "sessions": 80 },
-    { "date": "2026-12-19", "visitors": 49, "pageViews": 229, "sessions": 74 },
-    { "date": "2026-12-20", "visitors": 44, "pageViews": 202, "sessions": 66 },
-    { "date": "2026-12-21", "visitors": 61, "pageViews": 294, "sessions": 90 },
-    { "date": "2026-12-22", "visitors": 68, "pageViews": 328, "sessions": 101 },
-    { "date": "2026-12-23", "visitors": 74, "pageViews": 359, "sessions": 112 },
-    { "date": "2026-12-24", "visitors": 58, "pageViews": 270, "sessions": 86 },
-    { "date": "2026-12-25", "visitors": 58, "pageViews": 258, "sessions": 85 }
+    { "date": "2026-12-15", "visitors": 71, "pageViews": 345, "sessions": 108, "portals": { "landing": 18, "educator": 14, "learner": 39, "other": 0 } },
+    { "date": "2026-12-16", "visitors": 63, "pageViews": 298, "sessions": 92, "portals": { "landing": 15, "educator": 13, "learner": 35, "other": 0 } },
+    { "date": "2026-12-17", "visitors": 59, "pageViews": 280, "sessions": 88, "portals": { "landing": 14, "educator": 11, "learner": 34, "other": 0 } },
+    { "date": "2026-12-18", "visitors": 54, "pageViews": 256, "sessions": 80, "portals": { "landing": 12, "educator": 10, "learner": 32, "other": 0 } },
+    { "date": "2026-12-19", "visitors": 49, "pageViews": 229, "sessions": 74, "portals": { "landing": 11, "educator": 9, "learner": 29, "other": 0 } },
+    { "date": "2026-12-20", "visitors": 44, "pageViews": 202, "sessions": 66, "portals": { "landing": 10, "educator": 8, "learner": 26, "other": 0 } },
+    { "date": "2026-12-21", "visitors": 61, "pageViews": 294, "sessions": 90, "portals": { "landing": 14, "educator": 12, "learner": 35, "other": 0 } },
+    { "date": "2026-12-22", "visitors": 68, "pageViews": 328, "sessions": 101, "portals": { "landing": 16, "educator": 14, "learner": 38, "other": 0 } },
+    { "date": "2026-12-23", "visitors": 74, "pageViews": 359, "sessions": 112, "portals": { "landing": 18, "educator": 15, "learner": 41, "other": 0 } },
+    { "date": "2026-12-24", "visitors": 58, "pageViews": 270, "sessions": 86, "portals": { "landing": 14, "educator": 11, "learner": 33, "other": 0 } },
+    { "date": "2026-12-25", "visitors": 58, "pageViews": 258, "sessions": 85, "portals": { "landing": 13, "educator": 12, "learner": 33, "other": 0 } }
   ],
   "portals": {
+    "7d": { "landing": 102, "educator": 84, "learner": 226, "other": 0 },
     "30d": { "landing": 410, "educator": 324, "learner": 950, "other": 0 },
+    "90d": { "landing": 1120, "educator": 890, "learner": 2510, "other": 0 },
     "allTime": { "landing": 2890, "educator": 2150, "learner": 6800, "other": 0 }
+  },
+  "portalPageViews": {
+    "7d": { "landing": 210, "educator": 415, "learner": 1315, "other": 0 },
+    "30d": { "landing": 1650, "educator": 1920, "learner": 4840, "other": 0 },
+    "90d": { "landing": 4380, "educator": 5620, "learner": 14180, "other": 0 },
+    "allTime": { "landing": 11200, "educator": 14800, "learner": 37200, "other": 0 }
+  },
+  "visitorOrigin": {
+    "7d": {
+      "channels": [
+        { "label": "Direct", "users": 190, "sessions": 285 },
+        { "label": "Organic Search", "users": 140, "sessions": 212 },
+        { "label": "Referral", "users": 58, "sessions": 87 },
+        { "label": "Email", "users": 16, "sessions": 24 },
+        { "label": "Organic Social", "users": 8, "sessions": 12 }
+      ],
+      "sources": [
+        { "label": "Direct", "users": 190, "sessions": 285 },
+        { "label": "google", "users": 118, "sessions": 180 },
+        { "label": "bing", "users": 18, "sessions": 26 },
+        { "label": "github.com", "users": 15, "sessions": 22 },
+        { "label": "canvas.instructure.com", "users": 12, "sessions": 19 }
+      ],
+      "suppressedSourceBuckets": 0
+    },
+    "30d": {
+      "channels": [
+        { "label": "Direct", "users": 742, "sessions": 1180 },
+        { "label": "Organic Search", "users": 584, "sessions": 890 },
+        { "label": "Referral", "users": 248, "sessions": 362 },
+        { "label": "Email", "users": 74, "sessions": 108 },
+        { "label": "Organic Social", "users": 36, "sessions": 50 }
+      ],
+      "sources": [
+        { "label": "Direct", "users": 742, "sessions": 1180 },
+        { "label": "google", "users": 496, "sessions": 755 },
+        { "label": "bing", "users": 68, "sessions": 102 },
+        { "label": "github.com", "users": 62, "sessions": 94 },
+        { "label": "canvas.instructure.com", "users": 54, "sessions": 88 }
+      ],
+      "suppressedSourceBuckets": 0
+    },
+    "90d": {
+      "channels": [
+        { "label": "Direct", "users": 1980, "sessions": 3120 },
+        { "label": "Organic Search", "users": 1590, "sessions": 2440 },
+        { "label": "Referral", "users": 640, "sessions": 965 },
+        { "label": "Email", "users": 205, "sessions": 310 },
+        { "label": "Organic Social", "users": 105, "sessions": 160 }
+      ],
+      "sources": [
+        { "label": "Direct", "users": 1980, "sessions": 3120 },
+        { "label": "google", "users": 1350, "sessions": 2080 },
+        { "label": "bing", "users": 175, "sessions": 270 },
+        { "label": "github.com", "users": 150, "sessions": 225 },
+        { "label": "canvas.instructure.com", "users": 128, "sessions": 200 }
+      ],
+      "suppressedSourceBuckets": 0
+    },
+    "allTime": {
+      "channels": [
+        { "label": "Direct", "users": 5120, "sessions": 8240 },
+        { "label": "Organic Search", "users": 4210, "sessions": 6480 },
+        { "label": "Referral", "users": 1680, "sessions": 2490 },
+        { "label": "Email", "users": 540, "sessions": 790 },
+        { "label": "Organic Social", "users": 290, "sessions": 450 }
+      ],
+      "sources": [
+        { "label": "Direct", "users": 5120, "sessions": 8240 },
+        { "label": "google", "users": 3640, "sessions": 5590 },
+        { "label": "bing", "users": 420, "sessions": 640 },
+        { "label": "github.com", "users": 380, "sessions": 560 },
+        { "label": "canvas.instructure.com", "users": 310, "sessions": 495 }
+      ],
+      "suppressedSourceBuckets": 0
+    }
   },
   "countries": [
     { "label": "United States", "users": 9820 },
@@ -35,7 +110,7 @@
     { "label": "India", "users": 190 },
     { "label": "Other", "users": 630 }
   ],
-  "suppressedCountryBuckets": 14,
+  "suppressedCountryBuckets": 0,
   "usStates": [
     { "label": "Georgia", "users": 2840 },
     { "label": "Texas", "users": 1120 },
@@ -45,7 +120,7 @@
     { "label": "Ohio", "users": 480 },
     { "label": "Other", "users": 3140 }
   ],
-  "suppressedUsStateBuckets": 19,
+  "suppressedUsStateBuckets": 0,
   "topPages": [
     { "host": "learners.mlsascp.prof", "path": "/", "pageViews": 3840, "users": 910 },
     { "host": "educators.mlsascp.prof", "path": "/", "pageViews": 1920, "users": 318 },
@@ -70,6 +145,13 @@
       "30d": 48920,
       "90d": 124600,
       "allTime": 186420
+    },
+    "questionsPercentCorrect": 74,
+    "questionsPercentCorrectRanges": {
+      "7d": 78,
+      "30d": 76,
+      "90d": 75,
+      "allTime": 74
     },
     "distinctQuestionsPracticed": 1840,
     "completedExams": 1425,

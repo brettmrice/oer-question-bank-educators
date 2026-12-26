@@ -42,7 +42,7 @@ export async function runUpdater(
   const bucket = process.env.STATS_BUCKET?.trim();
   const propertyId = process.env.GA4_PROPERTY_ID?.trim();
   const ga4CredsParam = process.env.GA4_CREDENTIALS_PARAM?.trim();
-  const minCellCount = parsePositiveInt(process.env.MIN_CELL_THRESHOLD, 5);
+  const minCellCount = parsePositiveInt(process.env.MIN_CELL_THRESHOLD, 1);
   const mode = event.mode ?? 'both';
 
   if (!bucket) throw new Error('STATS_BUCKET environment variable is required.');

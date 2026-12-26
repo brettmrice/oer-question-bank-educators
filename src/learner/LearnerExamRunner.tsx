@@ -846,7 +846,9 @@ export function LearnerExamRunner({
           onSelectOption={(label) => {
             if (reviewMode || isTutorChecked) return;
             setAnswers((prev) => ({ ...prev, [activeKey]: label }));
-            recordQuestionResponse(attemptId || 'learner-session', activeQuestion.id);
+            const correctOpt = activeQuestion.options.find((o) => o.weight === 100);
+            const isCorrect = Boolean(correctOpt && label === correctOpt.label);
+            recordQuestionResponse(attemptId || 'learner-session', activeQuestion.id, isCorrect);
           }}
           onToggleEliminate={(label) => {
             if (reviewMode) return;

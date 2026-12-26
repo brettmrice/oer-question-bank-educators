@@ -1,11 +1,17 @@
-import { getLearnerApiBaseUrl } from '@/config/appMode';
+import { getAppMode, getLearnerApiBaseUrl } from '@/config/appMode';
 
 const FLUSH_DEBOUNCE_MS = 5_000;
 const MAX_BATCH_COUNT = 100;
 const MAX_SEEN_KEYS = 5_000;
 
-const seenKeys = new Set<string>();
+interface SeenEntry {
+  flushed: boolean;
+  isCorrect: boolean;
+}
+
+const seenEntries = new Map<string, SeenEntry>();
 let pendingCount = 0;
+let pendingCorrect = 0;
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
 let listenersInstalled = false;
 
@@ -52,7 +58,7 @@ function scheduleFlush(): void {
 }
 
 /**
- * Flush any buffered question response counts to the zero-PII aggregate endpoint.
+ * Flush any buffered learner question response counts to the zero-PII aggregate endpoint.
  * Never throws; network errors are silently ignored.
  */
 export async function flushQuestionResponses(): Promise<void> {
@@ -65,17 +71,24 @@ export async function flushQuestionResponses(): Promise<void> {
   const endpoint = getEndpointUrl();
   if (!endpoint) {
     pendingCount = 0;
+    pendingCorrect = 0;
     return;
   }
 
   const count = Math.min(pendingCount, MAX_BATCH_COUNT);
+  const correctCount = Math.min(Math.max(0, pendingCorrect), count);
   pendingCount -= count;
+  pendingCorrect = Math.max(0, pendingCorrect - correctCount);
+
+  for (const entry of seenEntries.values()) {
+    entry.flushed = true;
+  }
 
   try {
     await fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ count }),
+      body: JSON.stringify({ count, correctCount }),
       keepalive: true,
     });
   } catch {
@@ -88,22 +101,38 @@ export async function flushQuestionResponses(): Promise<void> {
 }
 
 /**
- * Record a single unique question response within an attempt/session.
- * Changing the selected option for the same `(attemptKey, questionId)` only counts once.
+ * Record a single unique question response within a Learners-view attempt/session.
+ * Changing the selected option for the same `(attemptKey, questionId)` only counts once;
+ * if changed before flushing, `correctCount` is updated accordingly.
  */
-export function recordQuestionResponse(attemptKey: string, questionId: string): void {
+export function recordQuestionResponse(
+  attemptKey: string,
+  questionId: string,
+  isCorrect = false,
+): void {
+  if (getAppMode() !== 'learner') return;
   if (!attemptKey || !questionId) return;
   const endpoint = getEndpointUrl();
   if (!endpoint) return;
 
   const key = `${attemptKey}:${questionId}`;
-  if (seenKeys.has(key)) return;
-
-  if (seenKeys.size >= MAX_SEEN_KEYS) {
-    seenKeys.clear();
+  const existing = seenEntries.get(key);
+  if (existing) {
+    if (!existing.flushed && existing.isCorrect !== isCorrect) {
+      pendingCorrect += isCorrect ? 1 : -1;
+      existing.isCorrect = isCorrect;
+    }
+    return;
   }
-  seenKeys.add(key);
+
+  if (seenEntries.size >= MAX_SEEN_KEYS) {
+    seenEntries.clear();
+  }
+  seenEntries.set(key, { flushed: false, isCorrect });
   pendingCount += 1;
+  if (isCorrect) {
+    pendingCorrect += 1;
+  }
 
   installFlushListeners();
   if (pendingCount >= MAX_BATCH_COUNT) {
@@ -119,6 +148,7 @@ export function resetQuestionResponseCounterForTests(): void {
     clearTimeout(flushTimer);
     flushTimer = null;
   }
-  seenKeys.clear();
+  seenEntries.clear();
   pendingCount = 0;
+  pendingCorrect = 0;
 }

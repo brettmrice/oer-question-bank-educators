@@ -90,6 +90,20 @@ export async function fetchPracticeStats(
           }
         : undefined;
 
+    const rawPctRanges = data.questionsPercentCorrectRanges;
+    const parseNullableNum = (v: unknown): number | null =>
+      typeof v === 'number' && Number.isFinite(v) ? v : null;
+    const questionsPercentCorrectRanges =
+      rawPctRanges && typeof rawPctRanges === 'object'
+        ? {
+            '7d': parseNullableNum(rawPctRanges['7d']),
+            '30d': parseNullableNum(rawPctRanges['30d']),
+            '90d': parseNullableNum(rawPctRanges['90d']),
+            allTime: parseNullableNum(rawPctRanges.allTime),
+          }
+        : undefined;
+    const questionsPercentCorrect = parseNullableNum(data.questionsPercentCorrect);
+
     return {
       generatedAt:
         typeof data.generatedAt === 'string'
@@ -97,6 +111,8 @@ export async function fetchPracticeStats(
           : new Date().toISOString(),
       questionsAnswered: Number(data.questionsAnswered ?? 0),
       ...(questionsAnsweredRanges ? { questionsAnsweredRanges } : {}),
+      ...(questionsPercentCorrect !== undefined ? { questionsPercentCorrect } : {}),
+      ...(questionsPercentCorrectRanges ? { questionsPercentCorrectRanges } : {}),
       distinctQuestionsPracticed: Number(data.distinctQuestionsPracticed ?? 0),
       completedExams: Number(data.completedExams ?? 0),
       examQuestionsCompleted: Number(data.examQuestionsCompleted ?? 0),
