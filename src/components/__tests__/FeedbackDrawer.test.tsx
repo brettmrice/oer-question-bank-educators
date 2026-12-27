@@ -214,26 +214,32 @@ describe('FeedbackDrawer', () => {
     expect(capturedBody).toContain("'alert(1)'");
 
     // Verify startGitHubOAuthFlow passes onError and surfaces error when PKCE fails
+    vi.stubEnv('VITE_GITHUB_CLIENT_ID', 'Iv1.testclientid');
+    vi.stubEnv('VITE_OAUTH_RELAY_URL', 'https://auth.mlsascp.prof');
     const oauthSpy = vi
       .spyOn(githubAuth, 'startGitHubOAuthFlow')
       .mockImplementation(async (opts) => {
         opts?.onError?.('WebCrypto PKCE unavailable');
       });
 
-    const signedOutSession: GitHubSession = {
-      ...session,
-      scopes: ['read:user'],
-    };
-    render(
-      <FeedbackDrawer
-        open={true}
-        onClose={vi.fn()}
-        githubSession={signedOutSession}
-        onSessionChange={vi.fn()}
-      />,
-    );
-    await user.click(screen.getByRole('button', { name: /Grant GitHub Contribution Access/i }));
-    expect(await screen.findByText(/WebCrypto PKCE unavailable/i)).toBeInTheDocument();
-    oauthSpy.mockRestore();
+    try {
+      const signedOutSession: GitHubSession = {
+        ...session,
+        scopes: ['read:user'],
+      };
+      render(
+        <FeedbackDrawer
+          open={true}
+          onClose={vi.fn()}
+          githubSession={signedOutSession}
+          onSessionChange={vi.fn()}
+        />,
+      );
+      await user.click(screen.getByRole('button', { name: /Grant GitHub Contribution Access/i }));
+      expect(await screen.findByText(/WebCrypto PKCE unavailable/i)).toBeInTheDocument();
+    } finally {
+      oauthSpy.mockRestore();
+      vi.unstubAllEnvs();
+    }
   });
 });
