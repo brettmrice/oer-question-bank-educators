@@ -1,5 +1,6 @@
 import JSZip from 'jszip';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { deferRevokeObjectUrl } from '@/lib/exporters/download';
 import { buildAikenText } from '@/lib/exporters/exportAiken';
 import { buildD2LCsv } from '@/lib/exporters/exportD2L';
 import { buildD2LPackageZip } from '@/lib/exporters/exportD2LPackage';
@@ -320,5 +321,87 @@ describe('exporters', () => {
     const qdb = await zip.file('questiondb.xml')!.async('string');
     expect(qdb).toContain('<fieldentry>1.000000000</fieldentry>');
     expect(qdb).toContain('<d2l_2p0:difficulty>5</d2l_2p0:difficulty>');
+  });
+
+  it('strips XML-illegal control characters in DOCX, handles weight>0 in QTI, clamps NaN in D2L CSV, and defers URL revocation', async () => {
+    const dirtyQuestion: QuestionRecord = {
+      ...SAMPLE_QUESTIONS[0],
+      id: 'q_ctrl_1',
+      displayId: 'BB\x00_01-AN',
+      ascpPath: 'Blood Banking\x0B > Donors\x0C',
+      objective: 'Safe\x08 objective',
+      questionText: 'Stem text',
+      difficulty: Number.NaN as unknown as number,
+      hint: 'Check **vagal**\x1F tone',
+      options: [
+        { label: 'A', text: 'Wrong', weight: 0, feedback: 'Bad\x07 choice' },
+        { label: 'B', text: 'Right', weight: 1, feedback: 'Good **choice**\x00' },
+      ],
+    };
+
+    const docxBlob = await buildDocxBlob(
+      'Quiz\x00 Title',
+      'Quiz\x08 Desc',
+      [dirtyQuestion],
+      {},
+      {
+        structure: {
+          items: [
+            {
+              type: 'section',
+              id: 'sec_1',
+              title: 'Sec\x0B Title',
+              description: 'Sec\x0C Desc',
+              items: [
+                {
+                  type: 'group',
+                  id: 'grp_1',
+                  title: 'Pool\x1F Title',
+                  pickCount: 1,
+                  points: 1,
+                  questionIds: ['q_ctrl_1'],
+                },
+              ],
+            },
+          ],
+        },
+      },
+    );
+    const docxZip = await JSZip.loadAsync(await blobToArrayBuffer(docxBlob));
+    const docXml = await docxZip.file('word/document.xml')!.async('string');
+    const hasIllegalXmlCtrl = Array.from(docXml).some((ch) => {
+      const code = ch.charCodeAt(0);
+      return (code >= 0x00 && code <= 0x08) || code === 0x0b || code === 0x0c || (code >= 0x0e && code <= 0x1f);
+    });
+    expect(hasIllegalXmlCtrl).toBe(false);
+    expect(docXml).toContain('Answer: B');
+
+    const qti12Blob = await buildQti12Zip('Max Weight 12', [dirtyQuestion]);
+    const qti12Zip = await JSZip.loadAsync(await blobToArrayBuffer(qti12Blob));
+    const assess12 = await qti12Zip.file('assessment.xml')!.async('string');
+    expect(assess12).toContain('q_ctrl_1_B');
+
+    const qti21Blob = await buildQti21Zip('Max Weight 21', [dirtyQuestion]);
+    const qti21Zip = await JSZip.loadAsync(await blobToArrayBuffer(qti21Blob));
+    const item21 = await qti21Zip.file('items/q_ctrl_1.xml')!.async('string');
+    expect(item21).toContain('<value>opt_B</value>');
+
+    const csvNaN = buildD2LCsv([dirtyQuestion], { q_ctrl_1: Number.POSITIVE_INFINITY });
+    expect(csvNaN).toContain('Points,1,,,');
+    expect(csvNaN).toContain('Difficulty,5,,,');
+    expect(csvNaN).not.toContain('Infinity');
+    expect(csvNaN).not.toContain('NaN');
+
+    vi.useFakeTimers();
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    try {
+      deferRevokeObjectUrl('blob:test-123', 1000);
+      expect(revokeSpy).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1000);
+      expect(revokeSpy).toHaveBeenCalledWith('blob:test-123');
+    } finally {
+      revokeSpy.mockRestore();
+      vi.useRealTimers();
+    }
   });
 });

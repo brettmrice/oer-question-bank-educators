@@ -6,7 +6,7 @@ import {
   resolveOriginCorsHeaders,
 } from '../../shared/http';
 import { ALLOWED_EDUCATOR_DOMAINS } from './allowedEducatorDomains';
-import type { LearnerApiEnv } from './types';
+import type { LearnerApiEnv, RateLimiterBinding } from './types';
 
 export { PayloadTooLargeError, parsePositiveIntEnv, readJsonBounded };
 
@@ -145,6 +145,31 @@ export function isUniqueInviteCollision(err: unknown): boolean {
   return msg.toLowerCase().includes('unique') && msg.toLowerCase().includes('invite_code');
 }
 
+function selectRateLimiterBinding(
+  env: LearnerApiEnv | undefined,
+  bucket: string,
+): RateLimiterBinding | undefined {
+  if (!env) return undefined;
+  if (bucket === 'api-ip') {
+    return env.RATE_LIMITER_API_IP ?? env.RATE_LIMITER;
+  }
+  if (bucket === 'gh-auth-verify' || bucket === 'gh-auth-refresh' || bucket === 'gh-auth-refresh-ip') {
+    return env.RATE_LIMITER_AUTH ?? env.RATE_LIMITER;
+  }
+  if (bucket === 'account-delete') {
+    return env.RATE_LIMITER_SENSITIVE ?? env.RATE_LIMITER;
+  }
+  if (
+    bucket === 'attempt-bulk' ||
+    bucket === 'telemetry-repo-access' ||
+    bucket === 'benchmarks-contribute' ||
+    bucket === 'question-resp-ip'
+  ) {
+    return env.RATE_LIMITER_MODERATE ?? env.RATE_LIMITER_SENSITIVE ?? env.RATE_LIMITER;
+  }
+  return env.RATE_LIMITER_WRITE ?? env.RATE_LIMITER;
+}
+
 export async function checkRateLimit(
   env: LearnerApiEnv | undefined,
   request: Request,
@@ -156,10 +181,10 @@ export async function checkRateLimit(
   const isUserScoped = Boolean(subject);
   const keySubject =
     subject ||
-    resolveClientIp(request, {
+    (await resolveClientIp(request, {
       trustCloudFrontHeaders: env?.TRUST_CLOUDFRONT_VIEWER_IP === 'true',
       originVerifySecret: env?.CLOUDFRONT_ORIGIN_SECRET,
-    });
+    }));
   const key = `${bucket}:${keySubject}`;
   const targetMap = isUserScoped ? userRateBuckets : ipRateBuckets;
 
@@ -187,8 +212,9 @@ export async function checkRateLimit(
     entry.count += 1;
   }
 
-  if (env?.RATE_LIMITER && typeof env.RATE_LIMITER.limit === 'function') {
-    const { success } = await env.RATE_LIMITER.limit({ key });
+  const limiter = selectRateLimiterBinding(env, bucket);
+  if (limiter && typeof limiter.limit === 'function') {
+    const { success } = await limiter.limit({ key });
     return success;
   }
   return true;

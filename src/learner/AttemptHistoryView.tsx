@@ -13,7 +13,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { LocalOnlyGitHubButton } from '@/components/LocalOnlyGitHubButton';
-import { Button, Card } from '@/components/ui/primitives';
+import { Button, ModalDialog } from '@/components/ui/primitives';
 import { SlidingPillIndicator, useSlidingIndicator } from '@/components/ui/SlidingIndicator';
 import type { LearnerAttemptRecord } from '@/lib/db';
 import type { LearnerEnrollment } from '@/lib/learnerApi';
@@ -38,6 +38,8 @@ export interface AttemptHistoryViewProps {
 }
 
 type HistoryTab = 'in_progress' | 'complete' | 'archived' | 'shared';
+
+const HISTORY_PAGE_SIZE = 100;
 
 const ACTION_ICON_BTN =
   'inline-flex h-7 w-7 items-center justify-center rounded-lg border border-transparent text-[var(--text-secondary)] transition-colors hover:border-[var(--border-color)] hover:bg-[var(--cream-surface-soft)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-indigo-600 cursor-pointer';
@@ -82,6 +84,12 @@ export function AttemptHistoryView({
   const [targetCourseIds, setTargetCourseIds] = useState<string[]>([]);
   const [reviewAttempt, setReviewAttempt] = useState<LearnerAttemptRecord | null>(null);
   const [sharing, setSharing] = useState(false);
+  const [pageByTab, setPageByTab] = useState<Record<HistoryTab, number>>({
+    in_progress: 0,
+    complete: 0,
+    archived: 0,
+    shared: 0,
+  });
 
   const canShare = isSignedIn && enrollments.length > 0;
 
@@ -257,6 +265,15 @@ export function AttemptHistoryView({
         >
           {visibleTabs.map(({ id: tabId }) => {
             const tabRows = getRowsForTab(tabId);
+            const totalPages = Math.max(1, Math.ceil(tabRows.length / HISTORY_PAGE_SIZE));
+            const currentPage = Math.min(pageByTab[tabId] ?? 0, totalPages - 1);
+            const pagedRows =
+              tabRows.length > HISTORY_PAGE_SIZE
+                ? tabRows.slice(
+                    currentPage * HISTORY_PAGE_SIZE,
+                    (currentPage + 1) * HISTORY_PAGE_SIZE,
+                  )
+                : tabRows;
             const isTabActive = activeTab === tabId;
             const dateColumnLabel =
               tabId === 'in_progress'
@@ -280,6 +297,7 @@ export function AttemptHistoryView({
                 key={tabId}
                 data-testid={`history-panel-${tabId}`}
                 aria-hidden={!isTabActive}
+                inert={!isTabActive}
                 style={{ width: `${100 / visibleTabs.length}%` }}
                 className={cn(
                   'flex h-full shrink-0 flex-col px-6 py-4 sm:px-8',
@@ -311,7 +329,7 @@ export function AttemptHistoryView({
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-[var(--border-color)]/60">
-                          {tabRows.map((a) => {
+                          {pagedRows.map((a) => {
                             const shares = a.shares ?? [];
                             const manualShares = shares.filter((s) => s.shareSource === 'manual');
                             const answeredCount = a.items.filter((i) => i.selectedOption !== null).length;
@@ -607,6 +625,43 @@ export function AttemptHistoryView({
                       </table>
                     </div>
                   )}
+                  {tabRows.length > HISTORY_PAGE_SIZE && (
+                    <div className="mt-2 flex shrink-0 items-center justify-between border-t border-[var(--border-color)] pt-2 text-xs text-[var(--text-secondary)]">
+                      <span>
+                        Showing {currentPage * HISTORY_PAGE_SIZE + 1}–
+                        {Math.min((currentPage + 1) * HISTORY_PAGE_SIZE, tabRows.length)} of{' '}
+                        {tabRows.length}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={currentPage <= 0}
+                          onClick={() =>
+                            setPageByTab((prev) => ({
+                              ...prev,
+                              [tabId]: Math.max(0, currentPage - 1),
+                            }))
+                          }
+                        >
+                          Previous
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={currentPage >= totalPages - 1}
+                          onClick={() =>
+                            setPageByTab((prev) => ({
+                              ...prev,
+                              [tabId]: Math.min(totalPages - 1, currentPage + 1),
+                            }))
+                          }
+                        >
+                          Next
+                        </Button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             );
@@ -626,15 +681,28 @@ export function AttemptHistoryView({
       )}
 
       {/* Share Modal */}
-      {shareAttempt && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
-          <Card className="w-full max-w-md space-y-4 p-6">
+      <ModalDialog
+        open={Boolean(shareAttempt)}
+        onClose={() => setShareAttempt(null)}
+        ariaLabelledBy="history-share-modal-title"
+        panelClassName="max-w-md space-y-4 p-6"
+      >
+        {shareAttempt && (
+          <>
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-[var(--text-primary)]">
+              <h3
+                id="history-share-modal-title"
+                className="text-base font-bold text-[var(--text-primary)]"
+              >
                 Share &ldquo;{shareAttempt.title}&rdquo;
               </h3>
-              <button type="button" onClick={() => setShareAttempt(null)} aria-label="Close share modal">
-                <X className="h-4 w-4 text-[var(--text-secondary)]" />
+              <button
+                type="button"
+                onClick={() => setShareAttempt(null)}
+                aria-label="Close share modal"
+                className="rounded-md p-1 text-[var(--text-secondary)] hover:bg-[var(--cream-surface-soft)] hover:text-[var(--text-primary)] cursor-pointer"
+              >
+                <X className="h-4 w-4" />
               </button>
             </div>
             <p className="text-xs text-[var(--text-secondary)]">
@@ -677,17 +745,25 @@ export function AttemptHistoryView({
                 {sharing ? 'Sharing...' : 'Share'}
               </Button>
             </div>
-          </Card>
-        </div>
-      )}
+          </>
+        )}
+      </ModalDialog>
 
       {/* Attempt Review Modal */}
-      {reviewAttempt && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
-          <Card className="flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden">
+      <ModalDialog
+        open={Boolean(reviewAttempt)}
+        onClose={() => setReviewAttempt(null)}
+        ariaLabelledBy="history-review-modal-title"
+        panelClassName="max-h-[85vh] max-w-2xl"
+      >
+        {reviewAttempt && (
+          <>
             <div className="flex items-center justify-between border-b border-[var(--border-color)] p-4">
               <div>
-                <h3 className="text-base font-bold text-[var(--text-primary)]">
+                <h3
+                  id="history-review-modal-title"
+                  className="text-base font-bold text-[var(--text-primary)]"
+                >
                   {reviewAttempt.title}
                 </h3>
                 <p className="text-xs text-[var(--text-secondary)]">
@@ -695,8 +771,13 @@ export function AttemptHistoryView({
                   {Math.round(reviewAttempt.scorePct ?? 0)}%)
                 </p>
               </div>
-              <button type="button" onClick={() => setReviewAttempt(null)} aria-label="Close review modal">
-                <X className="h-5 w-5 text-[var(--text-secondary)]" />
+              <button
+                type="button"
+                onClick={() => setReviewAttempt(null)}
+                aria-label="Close review modal"
+                className="rounded-md p-1 text-[var(--text-secondary)] hover:bg-[var(--cream-surface-soft)] hover:text-[var(--text-primary)] cursor-pointer"
+              >
+                <X className="h-5 w-5" />
               </button>
             </div>
             <div className="space-y-2 overflow-y-auto p-4">
@@ -731,9 +812,9 @@ export function AttemptHistoryView({
                 ))
               )}
             </div>
-          </Card>
-        </div>
-      )}
+          </>
+        )}
+      </ModalDialog>
     </div>
   );
 }

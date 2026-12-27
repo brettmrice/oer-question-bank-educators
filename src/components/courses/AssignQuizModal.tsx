@@ -2,7 +2,8 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { ArrowLeft, Loader2, Send, X } from 'lucide-react';
 import { EducatorVerificationNotice } from '@/components/courses/EducatorVerificationNotice';
 import { LocalOnlyGitHubButton } from '@/components/LocalOnlyGitHubButton';
-import { Button, Card, Input } from '@/components/ui/primitives';
+import { ModalDialog } from '@/components/ui/ModalDialog';
+import { Button, Input } from '@/components/ui/primitives';
 import { fetchQuestionsByIds } from '@/lib/duckdb';
 import { refreshGitHubSessionEmails, type GitHubSession } from '@/lib/githubAuth';
 import {
@@ -476,19 +477,29 @@ export function AssignQuizModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
-      <Card className="w-full max-w-lg space-y-4 p-6">
+    <ModalDialog
+      open={open}
+      onClose={onClose}
+      ariaLabelledBy="assign-quiz-modal-title"
+      panelClassName="max-w-lg"
+    >
+      <div className="flex-1 space-y-4 overflow-y-auto p-6">
         <div className="flex items-center justify-between">
-          <h2 className="text-base font-bold text-[var(--text-primary)]">
+          <h2 id="assign-quiz-modal-title" className="text-base font-bold text-[var(--text-primary)]">
             Assign Quiz to Linked Course(s)
           </h2>
-          <button type="button" onClick={onClose}>
-            <X className="h-4 w-4 text-[var(--text-secondary)]" />
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close modal"
+            className="cursor-pointer rounded-md p-1 text-[var(--text-secondary)] hover:bg-[var(--cream-surface-soft)] hover:text-[var(--text-primary)]"
+          >
+            <X className="h-4 w-4" />
           </button>
         </div>
 
         {innerBody}
-      </Card>
-    </div>
+      </div>
+    </ModalDialog>
   );
 }

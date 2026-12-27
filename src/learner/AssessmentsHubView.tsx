@@ -456,6 +456,7 @@ export function AssessmentsHubView({
           <div
             data-testid="prebuilts-panel"
             aria-hidden={subView !== 'prebuilts'}
+            inert={subView !== 'prebuilts'}
             className={cn(
               'h-full w-1/2 shrink-0 px-6 py-4 sm:px-8',
               subView !== 'prebuilts' && 'pointer-events-none',
@@ -838,6 +839,7 @@ export function AssessmentsHubView({
           <div
             data-testid="custom-build-panel"
             aria-hidden={subView !== 'custom'}
+            inert={subView !== 'custom'}
             className={cn(
               'h-full w-1/2 shrink-0 px-6 py-4 sm:px-8',
               subView !== 'custom' && 'pointer-events-none',

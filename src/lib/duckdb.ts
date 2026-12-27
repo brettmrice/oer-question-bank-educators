@@ -40,13 +40,35 @@ import type {
 } from '@/types/question';
 
 let dbInitPromise: Promise<{ db: duckdb.AsyncDuckDB; conn: duckdb.AsyncDuckDBConnection }> | null = null;
-export const MAX_REGISTERED_PARQUET_SHARDS = 64;
+export const MAX_REGISTERED_PARQUET_SHARDS = 128;
 const registeredShards = new Map<string, string>();
 const inFlightRegistrations = new Map<string, Promise<void>>();
+const activeShardReaders = new Map<string, number>();
 
 export function resetRegisteredShardsCache(): void {
   registeredShards.clear();
   inFlightRegistrations.clear();
+  activeShardReaders.clear();
+}
+
+function acquireShardLeases(shards: ShardManifest[]): () => void {
+  const paths = Array.from(new Set(shards.map((s) => s.parquet.path)));
+  for (const p of paths) {
+    activeShardReaders.set(p, (activeShardReaders.get(p) ?? 0) + 1);
+  }
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    for (const p of paths) {
+      const next = (activeShardReaders.get(p) ?? 0) - 1;
+      if (next <= 0) {
+        activeShardReaders.delete(p);
+      } else {
+        activeShardReaders.set(p, next);
+      }
+    }
+  };
 }
 
 export async function getDuckDB(): Promise<{
@@ -149,13 +171,14 @@ export async function ensureShardsRegisteredWithProgress(
     const evictable: Array<[string, string]> = [];
     for (const [verKey, filePath] of registeredShards.entries()) {
       if (registeredShards.size - evictable.length <= MAX_REGISTERED_PARQUET_SHARDS) break;
-      if (!pinnedVersionKeys.has(verKey)) {
+      if (!pinnedVersionKeys.has(verKey) && (activeShardReaders.get(filePath) ?? 0) === 0) {
         evictable.push([verKey, filePath]);
       }
     }
     for (const [verKey, filePath] of evictable) {
       registeredShards.delete(verKey);
-      if (typeof db.dropFile === 'function') {
+      const stillReferenced = Array.from(registeredShards.values()).includes(filePath);
+      if (!stillReferenced && typeof db.dropFile === 'function') {
         await db.dropFile(filePath).catch(() => {});
       }
     }
@@ -288,33 +311,140 @@ export async function queryQuestions(
   }
 
   const { db, conn } = await getDuckDB();
-  await ensureShardsRegistered(db, targetShards);
+  const releaseLeases = acquireShardLeases(targetShards);
+  try {
+    await ensureShardsRegistered(db, targetShards);
 
-  const parquetPaths = targetShards.map((s) => s.parquet.path);
-  const queryFilters = normalizeTautologicalBloomFilters(targetShards, filters);
-  const cacheKey = JSON.stringify({
-    parquetPaths,
-    where: buildWhereClause(queryFilters),
-    orderBy: buildOrderByClause(queryFilters.sortBy),
-  });
+    const parquetPaths = targetShards.map((s) => s.parquet.path);
+    const queryFilters = normalizeTautologicalBloomFilters(targetShards, filters);
+    const orderBy = buildOrderByClause(
+      queryFilters.sortBy,
+      queryFilters.benchmarkConstraint?.sortOrderIds,
+    );
+    const cacheKey = JSON.stringify({
+      parquetPaths,
+      where: buildWhereClause(queryFilters),
+      orderBy,
+    });
 
-  const pageSize = Math.max(1, Math.min(200, Math.floor(filters.pageSize)));
-  const page = Math.max(1, Math.floor(filters.page));
-  const offset = (page - 1) * pageSize;
+    const pageSize = Math.max(1, Math.min(200, Math.floor(filters.pageSize)));
+    const page = Math.max(1, Math.floor(filters.page));
+    const offset = (page - 1) * pageSize;
 
-  // Fast SQL pagination path when the corpus has zero variant siblings (each row is its own group).
-  if ((manifest.questionsWithSiblings ?? 1) === 0) {
-    const source = formatParquetSource(parquetPaths);
-    const where = buildWhereClause(queryFilters);
-    const orderBy = buildOrderByClause(queryFilters.sortBy);
-    const countTable = await conn.query(`SELECT COUNT(*) AS cnt FROM ${source} ${where}`.trim());
-    const countRows = countTable.toArray();
-    const totalExact =
-      countRows.length > 0 ? Number((countRows[0].toJSON() as { cnt?: unknown }).cnt ?? 0) : 0;
-    if (totalExact === 0 || offset >= totalExact) {
+    // Fast SQL pagination path when the corpus has zero variant siblings (each row is its own group).
+    if ((manifest.questionsWithSiblings ?? 1) === 0) {
+      const source = formatParquetSource(parquetPaths);
+      const where = buildWhereClause(queryFilters);
+      const countTable = await conn.query(`SELECT COUNT(*) AS cnt FROM ${source} ${where}`.trim());
+      const countRows = countTable.toArray();
+      const totalExact =
+        countRows.length > 0 ? Number((countRows[0].toJSON() as { cnt?: unknown }).cnt ?? 0) : 0;
+      if (totalExact === 0 || offset >= totalExact) {
+        return {
+          total: totalExact,
+          rawTotal: totalExact,
+          items: [],
+          questionRanges: {},
+          selectedVariantIdsByRep: {},
+          shardsQueried: targetShards.length,
+          elapsedMs: Math.round(performance.now() - start),
+        };
+      }
+      const pageTable = await conn.query(
+        `SELECT id, display_id, discipline_code, discipline_name, topic_code, topic_name,
+                taxonomic_code, ascp_subtopic, leaf_topic, ascp_path, guidelines_json,
+                subset_tags_json, bloom_level, difficulty, difficulty_rationale,
+                question_type, objective, question_text, options_json, hint,
+                similar_ids_json, source_files_json
+         FROM ${source} ${where} ${orderBy} LIMIT ${pageSize} OFFSET ${offset}`.trim(),
+      );
+      const items = pageTable
+        .toArray()
+        .map((r) => mapRowToQuestion(r.toJSON() as Record<string, unknown>));
+      const pageIdsFast = items.map((q) => q.id);
+      const questionRanges = buildQuestionRanges(
+        pageIdsFast,
+        pageIdsFast.map(() => 1),
+        offset + 1,
+      );
+      const selectedVariantIdsByRep: Record<string, string[]> = {};
+      for (const id of pageIdsFast) selectedVariantIdsByRep[id] = [];
       return {
         total: totalExact,
         rawTotal: totalExact,
+        items,
+        questionRanges,
+        selectedVariantIdsByRep,
+        shardsQueried: targetShards.length,
+        elapsedMs: Math.round(performance.now() - start),
+      };
+    }
+
+    let cachedIndex = getCachedVariantGroupIndex(cacheKey);
+    if (!cachedIndex) {
+      const indexSql = buildVariantIndexQuery(parquetPaths, queryFilters);
+      const indexTable = await conn.query(indexSql);
+      const idCol = getArrowCol(indexTable, 'id');
+      const simCol = getArrowCol(indexTable, 'similar_ids_json');
+
+      let groupedEntries: Array<{ item: number; count: number; variantIds: string[] }>;
+      if (idCol && simCol && typeof indexTable.numRows === 'number') {
+        const nRows = indexTable.numRows;
+        const ids = Array.from<string>({ length: nRows });
+        const sims = Array.from<string[]>({ length: nRows });
+        for (let i = 0; i < nRows; i += 1) {
+          ids[i] = String(idCol.get(i) ?? '');
+          const raw = simCol.get(i);
+          sims[i] =
+            typeof raw !== 'string' || raw.length === 0 || raw === '[]'
+              ? []
+              : safeParseJsonArray<string>(raw);
+        }
+        groupedEntries = groupVariantItemsWithCounts(
+          ids.map((_id, idx) => idx),
+          (idx) => ids[idx],
+          (idx) => sims[idx],
+        );
+        const groupCounts = groupedEntries.map((entry) => entry.count);
+        const variantIdsByIndex = groupedEntries.map((entry) => entry.variantIds);
+        cachedIndex = {
+          representativeIds: groupedEntries.map((entry) => ids[entry.item]),
+          groupCounts,
+          variantIdsByIndex,
+          rawTotal: groupCounts.reduce((sum, c) => sum + c, 0),
+        };
+      } else {
+        const indexRows = indexTable.toArray().map((r) => r.toJSON() as Record<string, unknown>);
+        const fallbackEntries = groupVariantItemsWithCounts(
+          indexRows,
+          (row) => String(row.id ?? ''),
+          (row) => {
+            const raw = row.similar_ids_json;
+            if (typeof raw !== 'string' || raw.length === 0 || raw === '[]') {
+              return [];
+            }
+            return safeParseJsonArray<string>(raw);
+          },
+        );
+        const groupCounts = fallbackEntries.map((entry) => entry.count);
+        const variantIdsByIndex = fallbackEntries.map((entry) => entry.variantIds);
+        cachedIndex = {
+          representativeIds: fallbackEntries.map((entry) => String(entry.item.id ?? '')),
+          groupCounts,
+          variantIdsByIndex,
+          rawTotal: groupCounts.reduce((sum, c) => sum + c, 0),
+        };
+      }
+      setCachedVariantGroupIndex(cacheKey, cachedIndex);
+    }
+
+    const { representativeIds, groupCounts, variantIdsByIndex, rawTotal } = cachedIndex;
+    const getGroupCount = (index: number): number => groupCounts[index] ?? 1;
+    const total = representativeIds.length;
+    if (total === 0) {
+      return {
+        total: 0,
+        rawTotal,
         items: [],
         questionRanges: {},
         selectedVariantIdsByRep: {},
@@ -322,154 +452,55 @@ export async function queryQuestions(
         elapsedMs: Math.round(performance.now() - start),
       };
     }
-    const pageTable = await conn.query(
-      `SELECT id, display_id, discipline_code, discipline_name, topic_code, topic_name,
-              taxonomic_code, ascp_subtopic, leaf_topic, ascp_path, guidelines_json,
-              subset_tags_json, bloom_level, difficulty, difficulty_rationale,
-              question_type, objective, question_text, options_json, hint,
-              similar_ids_json, source_files_json
-       FROM ${source} ${where} ${orderBy} LIMIT ${pageSize} OFFSET ${offset}`.trim(),
-    );
-    const items = pageTable
-      .toArray()
-      .map((r) => mapRowToQuestion(r.toJSON() as Record<string, unknown>));
-    const pageIdsFast = items.map((q) => q.id);
-    const questionRanges = buildQuestionRanges(
-      pageIdsFast,
-      pageIdsFast.map(() => 1),
-      offset + 1,
-    );
+
+    const pageIds = representativeIds.slice(offset, offset + pageSize);
+
+    if (pageIds.length === 0) {
+      return {
+        total,
+        rawTotal,
+        items: [],
+        questionRanges: {},
+        selectedVariantIdsByRep: {},
+        shardsQueried: targetShards.length,
+        elapsedMs: Math.round(performance.now() - start),
+      };
+    }
+
+    let pageStartPosition = 1;
+    for (let i = 0; i < offset; i += 1) {
+      pageStartPosition += getGroupCount(i);
+    }
+    const pageCounts = pageIds.map((_id, idx) => getGroupCount(offset + idx));
+    const questionRanges = buildQuestionRanges(pageIds, pageCounts, pageStartPosition);
     const selectedVariantIdsByRep: Record<string, string[]> = {};
-    for (const id of pageIdsFast) selectedVariantIdsByRep[id] = [];
+    for (let idx = 0; idx < pageIds.length; idx += 1) {
+      selectedVariantIdsByRep[pageIds[idx]] = variantIdsByIndex[offset + idx] ?? [];
+    }
+
+    const rowsSql = buildQuestionsByIdsQuery(parquetPaths, pageIds);
+    const rowsTable = await conn.query(rowsSql);
+    const byId = new Map<string, QuestionRecord>();
+    for (const r of rowsTable.toArray()) {
+      const q = mapRowToQuestion(r.toJSON() as Record<string, unknown>);
+      byId.set(q.id, q);
+    }
+    const items = pageIds
+      .map((id) => byId.get(id))
+      .filter((q): q is QuestionRecord => q !== undefined);
+
     return {
-      total: totalExact,
-      rawTotal: totalExact,
+      total,
+      rawTotal,
       items,
       questionRanges,
       selectedVariantIdsByRep,
       shardsQueried: targetShards.length,
       elapsedMs: Math.round(performance.now() - start),
     };
+  } finally {
+    releaseLeases();
   }
-
-  let cachedIndex = getCachedVariantGroupIndex(cacheKey);
-  if (!cachedIndex) {
-    const indexSql = buildVariantIndexQuery(parquetPaths, queryFilters);
-    const indexTable = await conn.query(indexSql);
-    const idCol = getArrowCol(indexTable, 'id');
-    const simCol = getArrowCol(indexTable, 'similar_ids_json');
-
-    let groupedEntries: Array<{ item: number; count: number; variantIds: string[] }>;
-    if (idCol && simCol && typeof indexTable.numRows === 'number') {
-      const nRows = indexTable.numRows;
-      const ids = Array.from<string>({ length: nRows });
-      const sims = Array.from<string[]>({ length: nRows });
-      for (let i = 0; i < nRows; i += 1) {
-        ids[i] = String(idCol.get(i) ?? '');
-        const raw = simCol.get(i);
-        sims[i] =
-          typeof raw !== 'string' || raw.length === 0 || raw === '[]'
-            ? []
-            : safeParseJsonArray<string>(raw);
-      }
-      groupedEntries = groupVariantItemsWithCounts(
-        ids.map((_id, idx) => idx),
-        (idx) => ids[idx],
-        (idx) => sims[idx],
-      );
-      const groupCounts = groupedEntries.map((entry) => entry.count);
-      const variantIdsByIndex = groupedEntries.map((entry) => entry.variantIds);
-      cachedIndex = {
-        representativeIds: groupedEntries.map((entry) => ids[entry.item]),
-        groupCounts,
-        variantIdsByIndex,
-        rawTotal: groupCounts.reduce((sum, c) => sum + c, 0),
-      };
-    } else {
-      const indexRows = indexTable.toArray().map((r) => r.toJSON() as Record<string, unknown>);
-      const fallbackEntries = groupVariantItemsWithCounts(
-        indexRows,
-        (row) => String(row.id ?? ''),
-        (row) => {
-          const raw = row.similar_ids_json;
-          if (typeof raw !== 'string' || raw.length === 0 || raw === '[]') {
-            return [];
-          }
-          return safeParseJsonArray<string>(raw);
-        },
-      );
-      const groupCounts = fallbackEntries.map((entry) => entry.count);
-      const variantIdsByIndex = fallbackEntries.map((entry) => entry.variantIds);
-      cachedIndex = {
-        representativeIds: fallbackEntries.map((entry) => String(entry.item.id ?? '')),
-        groupCounts,
-        variantIdsByIndex,
-        rawTotal: groupCounts.reduce((sum, c) => sum + c, 0),
-      };
-    }
-    setCachedVariantGroupIndex(cacheKey, cachedIndex);
-  }
-
-  const { representativeIds, groupCounts, variantIdsByIndex, rawTotal } = cachedIndex;
-  const getGroupCount = (index: number): number => groupCounts[index] ?? 1;
-  const total = representativeIds.length;
-  if (total === 0) {
-    return {
-      total: 0,
-      rawTotal,
-      items: [],
-      questionRanges: {},
-      selectedVariantIdsByRep: {},
-      shardsQueried: targetShards.length,
-      elapsedMs: Math.round(performance.now() - start),
-    };
-  }
-
-  const pageIds = representativeIds.slice(offset, offset + pageSize);
-
-  if (pageIds.length === 0) {
-    return {
-      total,
-      rawTotal,
-      items: [],
-      questionRanges: {},
-      selectedVariantIdsByRep: {},
-      shardsQueried: targetShards.length,
-      elapsedMs: Math.round(performance.now() - start),
-    };
-  }
-
-  let pageStartPosition = 1;
-  for (let i = 0; i < offset; i += 1) {
-    pageStartPosition += getGroupCount(i);
-  }
-  const pageCounts = pageIds.map((_id, idx) => getGroupCount(offset + idx));
-  const questionRanges = buildQuestionRanges(pageIds, pageCounts, pageStartPosition);
-  const selectedVariantIdsByRep: Record<string, string[]> = {};
-  for (let idx = 0; idx < pageIds.length; idx += 1) {
-    selectedVariantIdsByRep[pageIds[idx]] = variantIdsByIndex[offset + idx] ?? [];
-  }
-
-  const rowsSql = buildQuestionsByIdsQuery(parquetPaths, pageIds);
-  const rowsTable = await conn.query(rowsSql);
-  const byId = new Map<string, QuestionRecord>();
-  for (const r of rowsTable.toArray()) {
-    const q = mapRowToQuestion(r.toJSON() as Record<string, unknown>);
-    byId.set(q.id, q);
-  }
-  const items = pageIds
-    .map((id) => byId.get(id))
-    .filter((q): q is QuestionRecord => q !== undefined);
-
-  return {
-    total,
-    rawTotal,
-    items,
-    questionRanges,
-    selectedVariantIdsByRep,
-    shardsQueried: targetShards.length,
-    elapsedMs: Math.round(performance.now() - start),
-  };
 }
 
 export async function queryCandidateQuestionsForBuilder(
@@ -480,24 +511,29 @@ export async function queryCandidateQuestionsForBuilder(
   const targetShards = selectTargetShards(manifest, filters);
   if (targetShards.length === 0) return [];
   const { db, conn } = await getDuckDB();
-  await ensureShardsRegistered(db, targetShards);
-  const source = formatParquetSource(targetShards.map((s) => s.parquet.path));
-  const where = buildWhereClause({ ...filters, keyword: '' });
-  const safeLimit = Math.max(1, Math.min(2000, Math.floor(limit)));
-  const sql = `
-    SELECT
-      id, display_id, discipline_code, discipline_name, topic_code, topic_name,
-      taxonomic_code, ascp_subtopic, leaf_topic, ascp_path, guidelines_json,
-      subset_tags_json, bloom_level, difficulty, difficulty_rationale,
-      question_type, objective, question_text, options_json, hint,
-      similar_ids_json, source_files_json
-    FROM ${source}
-    ${where}
-    ORDER BY RANDOM()
-    LIMIT ${safeLimit}
-  `.trim();
-  const table = await conn.query(sql);
-  return table.toArray().map((r) => mapRowToQuestion(r.toJSON() as Record<string, unknown>));
+  const releaseLeases = acquireShardLeases(targetShards);
+  try {
+    await ensureShardsRegistered(db, targetShards);
+    const source = formatParquetSource(targetShards.map((s) => s.parquet.path));
+    const where = buildWhereClause({ ...filters, keyword: '' });
+    const safeLimit = Math.max(1, Math.min(2000, Math.floor(limit)));
+    const sql = `
+      SELECT
+        id, display_id, discipline_code, discipline_name, topic_code, topic_name,
+        taxonomic_code, ascp_subtopic, leaf_topic, ascp_path, guidelines_json,
+        subset_tags_json, bloom_level, difficulty, difficulty_rationale,
+        question_type, objective, question_text, options_json, hint,
+        similar_ids_json, source_files_json
+      FROM ${source}
+      ${where}
+      ORDER BY RANDOM()
+      LIMIT ${safeLimit}
+    `.trim();
+    const table = await conn.query(sql);
+    return table.toArray().map((r) => mapRowToQuestion(r.toJSON() as Record<string, unknown>));
+  } finally {
+    releaseLeases();
+  }
 }
 
 export async function queryAscpPathFacets(
@@ -508,21 +544,26 @@ export async function queryAscpPathFacets(
     return [];
   }
   const { db, conn } = await getDuckDB();
-  await ensureShardsRegistered(db, shards);
+  const releaseLeases = acquireShardLeases(shards);
+  try {
+    await ensureShardsRegistered(db, shards);
 
-  const sql = buildAscpPathFacetQuery(
-    shards.map((s) => s.parquet.path),
-    filters,
-  );
-  const table = await conn.query(sql);
-  return table.toArray().map((r) => {
-    const obj = r.toJSON() as Record<string, unknown>;
-    return {
-      topicCode: String(obj.topic_code ?? ''),
-      ascpPath: String(obj.ascp_path ?? ''),
-      count: Number(obj.cnt ?? 0),
-    };
-  });
+    const sql = buildAscpPathFacetQuery(
+      shards.map((s) => s.parquet.path),
+      filters,
+    );
+    const table = await conn.query(sql);
+    return table.toArray().map((r) => {
+      const obj = r.toJSON() as Record<string, unknown>;
+      return {
+        topicCode: String(obj.topic_code ?? ''),
+        ascpPath: String(obj.ascp_path ?? ''),
+        count: Number(obj.cnt ?? 0),
+      };
+    });
+  } finally {
+    releaseLeases();
+  }
 }
 
 const BLOOM_LEVEL_ORDER = ['RE', 'UN', 'AP', 'AN'] as const;
@@ -536,18 +577,23 @@ export async function queryAvailableBloomLevels(
     return [];
   }
   const { db, conn } = await getDuckDB();
-  await ensureShardsRegistered(db, shards);
+  const releaseLeases = acquireShardLeases(shards);
+  try {
+    await ensureShardsRegistered(db, shards);
 
-  const sql = buildBloomFacetQuery(
-    shards.map((s) => s.parquet.path),
-    filters,
-    options,
-  );
-  const table = await conn.query(sql);
-  const present = new Set(
-    table.toArray().map((r) => String((r.toJSON() as Record<string, unknown>).bloom_level ?? '').trim()),
-  );
-  return BLOOM_LEVEL_ORDER.filter((code) => present.has(code));
+    const sql = buildBloomFacetQuery(
+      shards.map((s) => s.parquet.path),
+      filters,
+      options,
+    );
+    const table = await conn.query(sql);
+    const present = new Set(
+      table.toArray().map((r) => String((r.toJSON() as Record<string, unknown>).bloom_level ?? '').trim()),
+    );
+    return BLOOM_LEVEL_ORDER.filter((code) => present.has(code));
+  } finally {
+    releaseLeases();
+  }
 }
 
 export async function queryBloomCounts(
@@ -558,22 +604,27 @@ export async function queryBloomCounts(
     return {};
   }
   const { db, conn } = await getDuckDB();
-  await ensureShardsRegistered(db, shards);
+  const releaseLeases = acquireShardLeases(shards);
+  try {
+    await ensureShardsRegistered(db, shards);
 
-  const sql = buildBloomCountFacetQuery(
-    shards.map((s) => s.parquet.path),
-    filters,
-  );
-  const table = await conn.query(sql);
-  const counts: Record<string, number> = {};
-  for (const row of table.toArray()) {
-    const obj = row.toJSON() as Record<string, unknown>;
-    const code = String(obj.bloom_level ?? '').trim();
-    if (code) {
-      counts[code] = Number(obj.cnt ?? 0);
+    const sql = buildBloomCountFacetQuery(
+      shards.map((s) => s.parquet.path),
+      filters,
+    );
+    const table = await conn.query(sql);
+    const counts: Record<string, number> = {};
+    for (const row of table.toArray()) {
+      const obj = row.toJSON() as Record<string, unknown>;
+      const code = String(obj.bloom_level ?? '').trim();
+      if (code) {
+        counts[code] = Number(obj.cnt ?? 0);
+      }
     }
+    return counts;
+  } finally {
+    releaseLeases();
   }
-  return counts;
 }
 
 export async function queryKeywordBankCounts(
@@ -591,38 +642,43 @@ export async function queryKeywordBankCounts(
     return { byDiscipline, byTopicCode, byAscpPath };
   }
   const { db, conn } = await getDuckDB();
-  await ensureShardsRegistered(db, shards);
+  const releaseLeases = acquireShardLeases(shards);
+  try {
+    await ensureShardsRegistered(db, shards);
 
-  const sql = buildBankCountFacetQuery(
-    shards.map((s) => s.parquet.path),
-    filters,
-  );
-  const table = await conn.query(sql);
-  for (const r of table.toArray()) {
-    const obj = r.toJSON() as Record<string, unknown>;
-    const discCode = String(obj.discipline_code ?? '').trim();
-    const topicCode = String(obj.topic_code ?? '').trim();
-    const ascpPath = String(obj.ascp_path ?? '').trim();
-    const cnt = Number(obj.cnt ?? 0);
-    if (cnt <= 0) continue;
-    if (discCode) {
-      byDiscipline.set(discCode, (byDiscipline.get(discCode) ?? 0) + cnt);
-    }
-    if (topicCode) {
-      byTopicCode.set(topicCode, (byTopicCode.get(topicCode) ?? 0) + cnt);
-    }
-    if (ascpPath) {
-      const segs = ascpPath
-        .split(' > ')
-        .map((s) => s.trim())
-        .filter(Boolean);
-      for (let i = 1; i <= segs.length; i++) {
-        const prefix = segs.slice(0, i).join(' > ');
-        byAscpPath.set(prefix, (byAscpPath.get(prefix) ?? 0) + cnt);
+    const sql = buildBankCountFacetQuery(
+      shards.map((s) => s.parquet.path),
+      filters,
+    );
+    const table = await conn.query(sql);
+    for (const r of table.toArray()) {
+      const obj = r.toJSON() as Record<string, unknown>;
+      const discCode = String(obj.discipline_code ?? '').trim();
+      const topicCode = String(obj.topic_code ?? '').trim();
+      const ascpPath = String(obj.ascp_path ?? '').trim();
+      const cnt = Number(obj.cnt ?? 0);
+      if (cnt <= 0) continue;
+      if (discCode) {
+        byDiscipline.set(discCode, (byDiscipline.get(discCode) ?? 0) + cnt);
+      }
+      if (topicCode) {
+        byTopicCode.set(topicCode, (byTopicCode.get(topicCode) ?? 0) + cnt);
+      }
+      if (ascpPath) {
+        const segs = ascpPath
+          .split(' > ')
+          .map((s) => s.trim())
+          .filter(Boolean);
+        for (let i = 1; i <= segs.length; i++) {
+          const prefix = segs.slice(0, i).join(' > ');
+          byAscpPath.set(prefix, (byAscpPath.get(prefix) ?? 0) + cnt);
+        }
       }
     }
+    return { byDiscipline, byTopicCode, byAscpPath };
+  } finally {
+    releaseLeases();
   }
-  return { byDiscipline, byTopicCode, byAscpPath };
 }
 
 export async function queryMatchingQuestionIds(
@@ -634,17 +690,22 @@ export async function queryMatchingQuestionIds(
     return new Set();
   }
   const { db, conn } = await getDuckDB();
-  await ensureShardsRegistered(db, shards);
+  const releaseLeases = acquireShardLeases(shards);
+  try {
+    await ensureShardsRegistered(db, shards);
 
-  const sql = buildMatchingIdsQuery(
-    shards.map((s) => s.parquet.path),
-    filters,
-    candidateIds,
-  );
-  const table = await conn.query(sql);
-  return new Set(
-    table.toArray().map((r) => String((r.toJSON() as Record<string, unknown>).id ?? '')),
-  );
+    const sql = buildMatchingIdsQuery(
+      shards.map((s) => s.parquet.path),
+      filters,
+      candidateIds,
+    );
+    const table = await conn.query(sql);
+    return new Set(
+      table.toArray().map((r) => String((r.toJSON() as Record<string, unknown>).id ?? '')),
+    );
+  } finally {
+    releaseLeases();
+  }
 }
 
 export function resolveCandidateShards(
@@ -697,20 +758,25 @@ export async function fetchQuestionsByIds(
 
   const queryBatch = async (shards: ShardManifest[], remainingIds: string[]): Promise<QuestionRecord[]> => {
     if (shards.length === 0 || remainingIds.length === 0) return [];
-    await ensureShardsRegistered(db, shards);
-    const source = formatParquetSource(shards.map((s) => s.parquet.path));
-    const inList = remainingIds.map((id) => `'${escapeSqlString(id)}'`).join(', ');
-    const sql = `
-      SELECT
-        id, display_id, discipline_code, discipline_name, topic_code, topic_name,
-        taxonomic_code, ascp_subtopic, leaf_topic, ascp_path, guidelines_json, subset_tags_json,
-        bloom_level, difficulty, difficulty_rationale, question_type, objective,
-        question_text, options_json, hint, similar_ids_json, source_files_json
-      FROM ${source}
-      WHERE id IN (${inList})
-    `.trim();
-    const res = await conn.query(sql);
-    return res.toArray().map((r) => mapRowToQuestion(r.toJSON() as Record<string, unknown>));
+    const releaseLeases = acquireShardLeases(shards);
+    try {
+      await ensureShardsRegistered(db, shards);
+      const source = formatParquetSource(shards.map((s) => s.parquet.path));
+      const inList = remainingIds.map((id) => `'${escapeSqlString(id)}'`).join(', ');
+      const sql = `
+        SELECT
+          id, display_id, discipline_code, discipline_name, topic_code, topic_name,
+          taxonomic_code, ascp_subtopic, leaf_topic, ascp_path, guidelines_json, subset_tags_json,
+          bloom_level, difficulty, difficulty_rationale, question_type, objective,
+          question_text, options_json, hint, similar_ids_json, source_files_json
+        FROM ${source}
+        WHERE id IN (${inList})
+      `.trim();
+      const res = await conn.query(sql);
+      return res.toArray().map((r) => mapRowToQuestion(r.toJSON() as Record<string, unknown>));
+    } finally {
+      releaseLeases();
+    }
   };
 
   const found = await queryBatch(searchShards, remainingFromBank);
@@ -750,6 +816,8 @@ export async function fetchQuestionsByIds(
   return ids.map((id) => foundMap.get(id)).filter((q): q is QuestionRecord => q !== undefined);
 }
 
+export const DEFAULT_MAX_KEYWORD_CANDIDATES = 800;
+
 export async function querySemanticCandidates(
   manifest: ManifestData,
   activeShardIds: string[],
@@ -757,44 +825,55 @@ export async function querySemanticCandidates(
   denseTopIds: string[],
   clinicalTokens: string[],
   onBatch?: (batchQuestions: QuestionRecord[]) => void,
+  options?: { maxKeywordCandidates?: number | null },
 ): Promise<QuestionRecord[]> {
   if (activeShardIds.length === 0) return [];
   const activeSet = new Set(activeShardIds);
   const shards = manifest.shards.filter((s) => activeSet.has(s.shardId));
   if (shards.length === 0) return [];
 
+  const maxKeywordCandidates =
+    options?.maxKeywordCandidates === undefined
+      ? DEFAULT_MAX_KEYWORD_CANDIDATES
+      : options.maxKeywordCandidates;
+
   const { db, conn } = await getDuckDB();
 
   if (!onBatch) {
-    await ensureShardsRegistered(db, shards);
+    const releaseLeases = acquireShardLeases(shards);
+    try {
+      await ensureShardsRegistered(db, shards);
 
-    const { denseSql, keywordSql } = buildSemanticCandidateQueries(
-      shards.map((s) => s.parquet.path),
-      filters,
-      denseTopIds,
-      clinicalTokens,
-      null,
-    );
+      const { denseSql, keywordSql } = buildSemanticCandidateQueries(
+        shards.map((s) => s.parquet.path),
+        filters,
+        denseTopIds,
+        clinicalTokens,
+        maxKeywordCandidates,
+      );
 
-    const byId = new Map<string, QuestionRecord>();
-    if (denseSql) {
-      const denseTable = await conn.query(denseSql);
-      for (const r of denseTable.toArray()) {
-        const q = mapRowToQuestion(r.toJSON() as Record<string, unknown>);
-        byId.set(q.id, q);
-      }
-    }
-    if (keywordSql) {
-      const kwTable = await conn.query(keywordSql);
-      for (const r of kwTable.toArray()) {
-        const q = mapRowToQuestion(r.toJSON() as Record<string, unknown>);
-        if (!byId.has(q.id)) {
+      const byId = new Map<string, QuestionRecord>();
+      if (denseSql) {
+        const denseTable = await conn.query(denseSql);
+        for (const r of denseTable.toArray()) {
+          const q = mapRowToQuestion(r.toJSON() as Record<string, unknown>);
           byId.set(q.id, q);
         }
       }
-    }
+      if (keywordSql) {
+        const kwTable = await conn.query(keywordSql);
+        for (const r of kwTable.toArray()) {
+          const q = mapRowToQuestion(r.toJSON() as Record<string, unknown>);
+          if (!byId.has(q.id)) {
+            byId.set(q.id, q);
+          }
+        }
+      }
 
-    return Array.from(byId.values());
+      return Array.from(byId.values());
+    } finally {
+      releaseLeases();
+    }
   }
 
   // Group shards by discipline in manifest order, splitting large disciplines into chunks of up to 4
@@ -818,36 +897,41 @@ export async function querySemanticCandidates(
 
   const byId = new Map<string, QuestionRecord>();
   for (const batchShards of batches) {
-    await ensureShardsRegistered(db, batchShards);
-
-    const { denseSql, keywordSql } = buildSemanticCandidateQueries(
-      batchShards.map((s) => s.parquet.path),
-      filters,
-      denseTopIds,
-      clinicalTokens,
-      null,
-    );
-
+    const releaseLeases = acquireShardLeases(batchShards);
     const batchNew: QuestionRecord[] = [];
-    if (denseSql) {
-      const denseTable = await conn.query(denseSql);
-      for (const r of denseTable.toArray()) {
-        const q = mapRowToQuestion(r.toJSON() as Record<string, unknown>);
-        if (!byId.has(q.id)) {
-          byId.set(q.id, q);
-          batchNew.push(q);
+    try {
+      await ensureShardsRegistered(db, batchShards);
+
+      const { denseSql, keywordSql } = buildSemanticCandidateQueries(
+        batchShards.map((s) => s.parquet.path),
+        filters,
+        denseTopIds,
+        clinicalTokens,
+        maxKeywordCandidates,
+      );
+
+      if (denseSql) {
+        const denseTable = await conn.query(denseSql);
+        for (const r of denseTable.toArray()) {
+          const q = mapRowToQuestion(r.toJSON() as Record<string, unknown>);
+          if (!byId.has(q.id)) {
+            byId.set(q.id, q);
+            batchNew.push(q);
+          }
         }
       }
-    }
-    if (keywordSql) {
-      const kwTable = await conn.query(keywordSql);
-      for (const r of kwTable.toArray()) {
-        const q = mapRowToQuestion(r.toJSON() as Record<string, unknown>);
-        if (!byId.has(q.id)) {
-          byId.set(q.id, q);
-          batchNew.push(q);
+      if (keywordSql) {
+        const kwTable = await conn.query(keywordSql);
+        for (const r of kwTable.toArray()) {
+          const q = mapRowToQuestion(r.toJSON() as Record<string, unknown>);
+          if (!byId.has(q.id)) {
+            byId.set(q.id, q);
+            batchNew.push(q);
+          }
         }
       }
+    } finally {
+      releaseLeases();
     }
 
     if (batchNew.length > 0) {
@@ -896,92 +980,97 @@ export async function queryAdaptivePoolIndex(
   }
 
   const { db, conn } = await getDuckDB();
-  await ensureShardsRegisteredWithProgress(db, targetShards, onProgress);
+  const releaseLeases = acquireShardLeases(targetShards);
+  try {
+    await ensureShardsRegisteredWithProgress(db, targetShards, onProgress);
 
-  const source = formatParquetSource(targetShards.map((s) => s.parquet.path));
-  const whereClauses: string[] = [];
-  if (guidelineCode) {
-    whereClauses.push(
-      `guidelines_json ILIKE '%"${escapeSqlLike(guidelineCode.replace(/"/g, '\\"'))}"%' ESCAPE '\\'`,
-    );
-  }
-  if (scopeFilter?.ascpPathPrefix) {
-    const exact = escapeSqlString(scopeFilter.ascpPathPrefix);
-    const prefix = escapeSqlLike(scopeFilter.ascpPathPrefix);
-    whereClauses.push(`(ascp_path = '${exact}' OR ascp_path LIKE '${prefix} > %' ESCAPE '\\')`);
-  }
-  if (scopeFilter?.ascpSubtopic) {
-    whereClauses.push(`ascp_subtopic = '${escapeSqlString(scopeFilter.ascpSubtopic)}'`);
-  }
-  if (scopeFilter?.leafTopic) {
-    whereClauses.push(`leaf_topic = '${escapeSqlString(scopeFilter.leafTopic)}'`);
-  }
-  const whereClause = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
-  const sql = `
-    SELECT
-      id,
-      discipline_code,
-      topic_code,
-      ascp_subtopic,
-      bloom_level,
-      difficulty,
-      similar_ids_json
-    FROM ${source}
-    ${whereClause}
-  `.trim();
-
-  const res = await conn.query(sql);
-  const bucketByTopic = options?.bucketByTopic;
-  const items: AdaptivePoolItem[] = [];
-  const idCol = getArrowCol(res, 'id');
-  const discCol = getArrowCol(res, 'discipline_code');
-  const topicCol = getArrowCol(res, 'topic_code');
-  const subCol = getArrowCol(res, 'ascp_subtopic');
-  const bloomCol = getArrowCol(res, 'bloom_level');
-  const diffCol = getArrowCol(res, 'difficulty');
-  const simCol = getArrowCol(res, 'similar_ids_json');
-
-  if (idCol && discCol && topicCol && subCol && bloomCol && diffCol && simCol && typeof res.numRows === 'number') {
-    const nRows = res.numRows;
-    for (let i = 0; i < nRows; i += 1) {
-      const id = String(idCol.get(i) ?? '');
-      if (!id) continue;
-      const topicCode = String(topicCol.get(i) ?? '');
-      const rawDisc = String(discCol.get(i) ?? '');
-      const rawSim = simCol.get(i);
-      items.push({
-        id,
-        disciplineCode: bucketByTopic ? (bucketByTopic[topicCode] ?? topicCode) : rawDisc,
-        topicCode,
-        ascpSubtopic: String(subCol.get(i) ?? ''),
-        bloomLevel: String(bloomCol.get(i) ?? ''),
-        difficulty: Number(diffCol.get(i) ?? 4),
-        similarIds:
-          typeof rawSim !== 'string' || rawSim.length === 0 || rawSim === '[]'
-            ? []
-            : safeParseJsonArray<string>(rawSim),
-      });
+    const source = formatParquetSource(targetShards.map((s) => s.parquet.path));
+    const whereClauses: string[] = [];
+    if (guidelineCode) {
+      whereClauses.push(
+        `guidelines_json ILIKE '%"${escapeSqlLike(guidelineCode.replace(/"/g, '\\"'))}"%' ESCAPE '\\'`,
+      );
     }
-  } else {
-    for (const r of res.toArray()) {
-      const row = r.toJSON() as Record<string, unknown>;
-      const id = String(row.id ?? '');
-      if (!id) continue;
-      const topicCode = String(row.topic_code ?? '');
-      const rawDisc = String(row.discipline_code ?? '');
-      items.push({
-        id,
-        disciplineCode: bucketByTopic ? (bucketByTopic[topicCode] ?? topicCode) : rawDisc,
-        topicCode,
-        ascpSubtopic: String(row.ascp_subtopic ?? ''),
-        bloomLevel: String(row.bloom_level ?? ''),
-        difficulty: Number(row.difficulty ?? 4),
-        similarIds: safeParseJsonArray<string>(row.similar_ids_json),
-      });
+    if (scopeFilter?.ascpPathPrefix) {
+      const exact = escapeSqlString(scopeFilter.ascpPathPrefix);
+      const prefix = escapeSqlLike(scopeFilter.ascpPathPrefix);
+      whereClauses.push(`(ascp_path = '${exact}' OR ascp_path LIKE '${prefix} > %' ESCAPE '\\')`);
     }
-  }
+    if (scopeFilter?.ascpSubtopic) {
+      whereClauses.push(`ascp_subtopic = '${escapeSqlString(scopeFilter.ascpSubtopic)}'`);
+    }
+    if (scopeFilter?.leafTopic) {
+      whereClauses.push(`leaf_topic = '${escapeSqlString(scopeFilter.leafTopic)}'`);
+    }
+    const whereClause = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
+    const sql = `
+      SELECT
+        id,
+        discipline_code,
+        topic_code,
+        ascp_subtopic,
+        bloom_level,
+        difficulty,
+        similar_ids_json
+      FROM ${source}
+      ${whereClause}
+    `.trim();
 
-  return { items, shardsByTopic };
+    const res = await conn.query(sql);
+    const bucketByTopic = options?.bucketByTopic;
+    const items: AdaptivePoolItem[] = [];
+    const idCol = getArrowCol(res, 'id');
+    const discCol = getArrowCol(res, 'discipline_code');
+    const topicCol = getArrowCol(res, 'topic_code');
+    const subCol = getArrowCol(res, 'ascp_subtopic');
+    const bloomCol = getArrowCol(res, 'bloom_level');
+    const diffCol = getArrowCol(res, 'difficulty');
+    const simCol = getArrowCol(res, 'similar_ids_json');
+
+    if (idCol && discCol && topicCol && subCol && bloomCol && diffCol && simCol && typeof res.numRows === 'number') {
+      const nRows = res.numRows;
+      for (let i = 0; i < nRows; i += 1) {
+        const id = String(idCol.get(i) ?? '');
+        if (!id) continue;
+        const topicCode = String(topicCol.get(i) ?? '');
+        const rawDisc = String(discCol.get(i) ?? '');
+        const rawSim = simCol.get(i);
+        items.push({
+          id,
+          disciplineCode: bucketByTopic ? (bucketByTopic[topicCode] ?? topicCode) : rawDisc,
+          topicCode,
+          ascpSubtopic: String(subCol.get(i) ?? ''),
+          bloomLevel: String(bloomCol.get(i) ?? ''),
+          difficulty: Number(diffCol.get(i) ?? 4),
+          similarIds:
+            typeof rawSim !== 'string' || rawSim.length === 0 || rawSim === '[]'
+              ? []
+              : safeParseJsonArray<string>(rawSim),
+        });
+      }
+    } else {
+      for (const r of res.toArray()) {
+        const row = r.toJSON() as Record<string, unknown>;
+        const id = String(row.id ?? '');
+        if (!id) continue;
+        const topicCode = String(row.topic_code ?? '');
+        const rawDisc = String(row.discipline_code ?? '');
+        items.push({
+          id,
+          disciplineCode: bucketByTopic ? (bucketByTopic[topicCode] ?? topicCode) : rawDisc,
+          topicCode,
+          ascpSubtopic: String(row.ascp_subtopic ?? ''),
+          bloomLevel: String(row.bloom_level ?? ''),
+          difficulty: Number(row.difficulty ?? 4),
+          similarIds: safeParseJsonArray<string>(row.similar_ids_json),
+        });
+      }
+    }
+
+    return { items, shardsByTopic };
+  } finally {
+    releaseLeases();
+  }
 }
 
 /**
@@ -1018,34 +1107,39 @@ export async function sampleDisciplineQuestions(
   }
 
   const { db, conn } = await getDuckDB();
-  await ensureShardsRegistered(db, targetShards);
+  const releaseLeases = acquireShardLeases(targetShards);
+  try {
+    await ensureShardsRegistered(db, targetShards);
 
-  const whereParts: string[] = [];
-  if (topicSet) {
-    const inList = topicCodes.map((t) => `'${escapeSqlString(t)}'`).join(', ');
-    whereParts.push(`topic_code IN (${inList})`);
-  } else {
-    whereParts.push(`discipline_code = '${escapeSqlString(disciplineCode)}'`);
+    const whereParts: string[] = [];
+    if (topicSet) {
+      const inList = topicCodes.map((t) => `'${escapeSqlString(t)}'`).join(', ');
+      whereParts.push(`topic_code IN (${inList})`);
+    } else {
+      whereParts.push(`discipline_code = '${escapeSqlString(disciplineCode)}'`);
+    }
+    if (guidelineCode) {
+      whereParts.push(
+        `guidelines_json ILIKE '%"${escapeSqlLike(guidelineCode.replace(/"/g, '\\"'))}"%' ESCAPE '\\'`,
+      );
+    }
+
+    const source = formatParquetSource(targetShards.map((s) => s.parquet.path));
+    const sql = `
+      SELECT
+        id, display_id, discipline_code, discipline_name, topic_code, topic_name,
+        taxonomic_code, ascp_subtopic, leaf_topic, ascp_path, guidelines_json, subset_tags_json,
+        bloom_level, difficulty, difficulty_rationale, question_type, objective,
+        question_text, options_json, hint, similar_ids_json, source_files_json
+      FROM ${source}
+      WHERE ${whereParts.join(' AND ')}
+      ORDER BY random()
+      LIMIT ${safeLimit}
+    `.trim();
+
+    const res = await conn.query(sql);
+    return res.toArray().map((r) => mapRowToQuestion(r.toJSON() as Record<string, unknown>));
+  } finally {
+    releaseLeases();
   }
-  if (guidelineCode) {
-    whereParts.push(
-      `guidelines_json ILIKE '%"${escapeSqlLike(guidelineCode.replace(/"/g, '\\"'))}"%' ESCAPE '\\'`,
-    );
-  }
-
-  const source = formatParquetSource(targetShards.map((s) => s.parquet.path));
-  const sql = `
-    SELECT
-      id, display_id, discipline_code, discipline_name, topic_code, topic_name,
-      taxonomic_code, ascp_subtopic, leaf_topic, ascp_path, guidelines_json, subset_tags_json,
-      bloom_level, difficulty, difficulty_rationale, question_type, objective,
-      question_text, options_json, hint, similar_ids_json, source_files_json
-    FROM ${source}
-    WHERE ${whereParts.join(' AND ')}
-    ORDER BY random()
-    LIMIT ${safeLimit}
-  `.trim();
-
-  const res = await conn.query(sql);
-  return res.toArray().map((r) => mapRowToQuestion(r.toJSON() as Record<string, unknown>));
 }

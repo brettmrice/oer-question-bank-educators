@@ -263,7 +263,8 @@ export function parsePrebuiltLocationHash(hashInput: string): ParsedPrebuiltHash
     try {
       const parsed = JSON.parse(json) as Partial<PrebuiltSharePayload>;
       if (
-        !parsed.title ||
+        typeof parsed.title !== 'string' ||
+        !parsed.title.trim() ||
         !Array.isArray(parsed.questionIds) ||
         parsed.questionIds.length > MAX_PREBUILT_QUESTION_IDS
       ) {
@@ -282,7 +283,7 @@ export function parsePrebuiltLocationHash(hashInput: string): ParsedPrebuiltHash
         mode,
         rawHash: `#${cleanHash}`,
         payload: {
-          title: String(parsed.title).slice(0, 200),
+          title: parsed.title.trim().slice(0, 200),
           description: typeof parsed.description === 'string' ? parsed.description.slice(0, 2000) : '',
           author: typeof parsed.author === 'string' ? parsed.author.slice(0, 120) : undefined,
           institution: typeof parsed.institution === 'string' ? parsed.institution.slice(0, 120) : undefined,

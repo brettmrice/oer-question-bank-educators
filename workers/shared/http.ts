@@ -137,24 +137,37 @@ function extractCloudFrontViewerIp(rawHeader: string | null): string | null {
   return raw;
 }
 
-function constantTimeEqual(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
+const encoder = new TextEncoder();
+
+export async function constantTimeEqualDigest(a: string, b: string): Promise<boolean> {
+  const [digestA, digestB] = await Promise.all([
+    crypto.subtle.digest('SHA-256', encoder.encode(a)),
+    crypto.subtle.digest('SHA-256', encoder.encode(b)),
+  ]);
+  const subtle = crypto.subtle as SubtleCrypto & {
+    timingSafeEqual?: (a: BufferSource, b: BufferSource) => boolean;
+  };
+  if (typeof subtle.timingSafeEqual === 'function') {
+    return subtle.timingSafeEqual(digestA, digestB);
+  }
+  const bytesA = new Uint8Array(digestA);
+  const bytesB = new Uint8Array(digestB);
   let diff = 0;
-  for (let i = 0; i < a.length; i += 1) {
-    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  for (let i = 0; i < bytesA.length; i += 1) {
+    diff |= bytesA[i] ^ bytesB[i];
   }
   return diff === 0;
 }
 
-export function resolveClientIp(
+export async function resolveClientIp(
   request: Request,
   options?: { trustCloudFrontHeaders?: boolean; originVerifySecret?: string },
-): string {
+): Promise<string> {
   const expectedSecret = options?.originVerifySecret?.trim() ?? '';
   const allowForwarded =
     options?.trustCloudFrontHeaders === true &&
-    (!expectedSecret ||
-      constantTimeEqual(request.headers.get('X-Origin-Verify')?.trim() ?? '', expectedSecret));
+    expectedSecret.length > 0 &&
+    (await constantTimeEqualDigest(request.headers.get('X-Origin-Verify')?.trim() ?? '', expectedSecret));
 
   if (allowForwarded) {
     const cfViewerIpHeader = request.headers.get('X-CF-Viewer-IP')?.trim();

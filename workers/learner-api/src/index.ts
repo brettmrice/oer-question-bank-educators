@@ -1,7 +1,7 @@
 import { isVerifiedEducatorEmail } from './allowedEducatorDomains';
 import { handleAttemptsRoute } from './attempts';
 import { authenticateGitHub, clearAuthCacheForTests, ensureLearnerRow } from './auth';
-import { handleBenchmarksRoute } from './benchmarks';
+import { handleAuthenticatedBenchmarksRoute, handleBenchmarksRoute } from './benchmarks';
 import { handleEducatorRoute } from './educator';
 import { handleEnrollmentsAndProfileRoute } from './enrollments';
 import { handlePublicTelemetryRoute, handleTelemetryRepoAccessRoute } from './telemetry';
@@ -67,6 +67,10 @@ export async function handleLearnerApiRequest(
         status: 403,
         headers: { 'Content-Type': 'application/json' },
       });
+    }
+    const apiIpLimit = parsePositiveIntEnv(env.API_IP_RATE_LIMIT, 600, 10, 5000);
+    if (!(await checkRateLimit(env, request, 'api-ip', null, apiIpLimit, 60_000))) {
+      return json({ error: 'rate_limited' }, 429, corsHeaders ?? {});
     }
     const exportRes = await handlePublicTelemetryRoute(
       request,
@@ -148,6 +152,15 @@ export async function handleLearnerApiRequest(
 
     const attemptRes = await handleAttemptsRoute(request, path, env, user, corsHeaders, ctx);
     if (attemptRes) return attemptRes;
+
+    const authBenchmarkRes = await handleAuthenticatedBenchmarksRoute(
+      request,
+      path,
+      env,
+      user,
+      corsHeaders,
+    );
+    if (authBenchmarkRes) return authBenchmarkRes;
 
     const workspaceRes = await handleWorkspaceRoute(request, path, env, user, corsHeaders);
     if (workspaceRes) return workspaceRes;

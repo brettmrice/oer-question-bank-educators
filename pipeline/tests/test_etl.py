@@ -15,6 +15,7 @@ import torch
 from sentence_transformers import SentenceTransformer
 
 from local import create_data_server, verify_local_data_server
+from pipeline import build_shards as bs_mod
 from pipeline.build_shards import (
     DEFAULT_INPUT_DIR,
     EMBEDDING_DIM,
@@ -31,6 +32,158 @@ requires_corpus = pytest.mark.skipif(
     not DEFAULT_INPUT_DIR.exists(),
     reason="Local MLS OER source corpus not present in this environment.",
 )
+
+
+def _create_synthetic_mappings_and_corpus(base_dir: Path) -> tuple[Path, Path]:
+    """Create a self-contained synthetic mappings + Markdown corpus directory for CI tests."""
+    mappings_dir = base_dir / "syn_mappings"
+    mappings_dir.mkdir(parents=True, exist_ok=True)
+    (mappings_dir / "BB_guideline_mapping.md").write_text(
+        "# Blood Banking (BB)\n\n"
+        "* **MLS:** 17–22%\n"
+        "* **MLT:** 15–20%\n\n"
+        "| Input Folder Name | Official ASCP BOC Guideline Mapping | Guideline | Status |\n"
+        "| :--- | :--- | :--- | :--- |\n"
+        "| `BB_01-A-01_Donors` | **Blood Products** > **Donors** > **Donor Selection** | MLT, MLS, BB, SBB | ok |\n"
+        "| `BB_01-C-05_Expiration` | **Blood Products** > **Storage** > **Expiration** | MLT, MLS, BB, SBB | ok |\n"
+        "| `BB_02-B-01_Kidd` | **Blood Group Systems** > **Kidd** > **Antibodies** | MLT, MLS, BB, SBB | ok |\n"
+        "| `BB_06-A-01_Ops` | **Laboratory Operations** > **QA** > **Quality** | BB, SBB | ok |\n",
+        encoding="utf-8",
+    )
+    (mappings_dir / "UABF_guideline_mapping.md").write_text(
+        "# Urinalysis and Body Fluids (UABF)\n\n"
+        "* **MLS:** 5–10%\n"
+        "* **MLT:** 5–10%\n\n"
+        "| Input Folder Name | Official ASCP BOC Guideline Mapping | Guideline | Status |\n"
+        "| :--- | :--- | :--- | :--- |\n"
+        "| `UABF_01-A-00-a_Color-Clarity` | **Urinalysis** > **Physical** > **Color and Clarity** | MLT, MLS | ok |\n"
+        "| `UABF_02-A-00-a_Physiology` | **Body Fluids** > **Cerebrospinal** > **Physiology** | MLT, MLS | ok |\n",
+        encoding="utf-8",
+    )
+    (mappings_dir / "LO_guideline_mapping.md").write_text(
+        "# Laboratory Operations (LO)\n\n"
+        "* **MLS:** 5–10%\n"
+        "* **MLT:** 5–10%\n\n"
+        "| Input Folder Name | Official ASCP BOC Guideline Mapping | Guideline | Status |\n"
+        "| :--- | :--- | :--- | :--- |\n"
+        "| `LO_01-A-01_Safety` | **Laboratory Operations** > **Safety** > **PPE** | MLT, MLS | ok |\n"
+        "| `LO_01-E-00_Mgmt` | **Laboratory Operations** > **Management** > **Basic Management Principles** | MLS | ok |\n",
+        encoding="utf-8",
+    )
+
+    corpus_dir = base_dir / "syn_corpus"
+    (corpus_dir / "BB" / "BB_01").mkdir(parents=True, exist_ok=True)
+    (corpus_dir / "LO" / "LO_01").mkdir(parents=True, exist_ok=True)
+
+    (corpus_dir / "BB" / "BB_01" / "BB_01-Blood-Products_MC_AP.md").write_text(
+        "> **Topic**: `BB_01` Blood Products\n"
+        "> **Cognitive Level**: Apply\n\n"
+        "**Question 1**\n"
+        "**Question Type:** `MC`\n"
+        "**Assessment Objective:** Donor deferral temperature.\n"
+        "**Question Text:** What donor temperature requires deferral?\n"
+        "**Options:**\n"
+        "A) 37.0 C\n"
+        "B) 38.0 C\n"
+        "**Feedback:**\n"
+        "A) Incorrect.\n"
+        "B) Correct! Exceeds 37.5 C.\n"
+        "**Difficulty Level:** 4\n"
+        "**Source:** BB_01-A-01_Donors_Actual_Covered_Audit.md\n\n"
+        "**Question 2**\n"
+        "**Question Type:** `MC`\n"
+        "**Assessment Objective:** CPDA-1 storage limit.\n"
+        "**Question Text:** What is the shelf life of CPDA-1 RBCs?\n"
+        "**Options:**\n"
+        "A) 21 days\n"
+        "B) 35 days\n"
+        "**Feedback:**\n"
+        "A) Incorrect.\n"
+        "B) Correct! 35 days.\n"
+        "**Difficulty Level:** 3\n"
+        "**Source:** BB_01-C-05_Expiration_Actual_Covered_Audit.md\n\n"
+        "**Question 3**\n"
+        "**Question Type:** `MC`\n"
+        "**Assessment Objective:** Kidd antibody complement.\n"
+        "**Question Text:** Which antibody fixes complement?\n"
+        "**Options:**\n"
+        "A) Anti-Jk(a)\n"
+        "B) Anti-A1\n"
+        "**Feedback:**\n"
+        "A) Correct! Kidd antibodies bind complement.\n"
+        "B) Incorrect.\n"
+        "**Difficulty Level:** 5\n"
+        "**Source:** BB_02-B-01_Kidd_Actual_Covered_Audit.md\n\n"
+        "**Question 4**\n"
+        "**Question Type:** `MC`\n"
+        "**Assessment Objective:** Blood bank QA.\n"
+        "**Question Text:** Which agency inspects blood banks?\n"
+        "**Options:**\n"
+        "A) FDA\n"
+        "B) EPA\n"
+        "**Feedback:**\n"
+        "A) Correct! FDA regulates blood establishments.\n"
+        "B) Incorrect.\n"
+        "**Difficulty Level:** 2\n"
+        "**Source:** BB_06-A-01_Ops_Actual_Covered_Audit.md\n",
+        encoding="utf-8",
+    )
+    (corpus_dir / "LO" / "LO_01" / "LO_01-Ops_MC_RE.md").write_text(
+        "> **Topic**: `LO_01` Laboratory Operations\n"
+        "> **Cognitive Level**: Remember\n\n"
+        "**Question 1**\n"
+        "**Question Type:** `MC`\n"
+        "**Assessment Objective:** PPE selection.\n"
+        "**Question Text:** Which PPE protects against splashes?\n"
+        "**Options:**\n"
+        "A) Face shield\n"
+        "B) Sandals\n"
+        "**Feedback:**\n"
+        "A) Correct!\n"
+        "B) Incorrect.\n"
+        "**Difficulty Level:** 2\n"
+        "**Source:** LO_01-A-01_Safety_Actual_Covered_Audit.md\n\n"
+        "**Question 2**\n"
+        "**Question Type:** `MC`\n"
+        "**Assessment Objective:** Management principles.\n"
+        "**Question Text:** What is span of control?\n"
+        "**Options:**\n"
+        "A) Number of direct reports\n"
+        "B) Centrifuge speed\n"
+        "**Feedback:**\n"
+        "A) Correct!\n"
+        "B) Incorrect.\n"
+        "**Difficulty Level:** 4\n"
+        "**Source:** LO_01-E-00_Mgmt_Actual_Covered_Audit.md\n\n"
+        "**Question 3**\n"
+        "**Question Type:** `MC`\n"
+        "**Assessment Objective:** Budget variance.\n"
+        "**Question Text:** What is a variance report?\n"
+        "**Options:**\n"
+        "A) Budget vs actual comparison\n"
+        "B) Blood smear\n"
+        "**Feedback:**\n"
+        "A) Correct!\n"
+        "B) Incorrect.\n"
+        "**Difficulty Level:** 5\n"
+        "**Source:** LO_01-E-00_Mgmt_Actual_Covered_Audit.md\n",
+        encoding="utf-8",
+    )
+    return mappings_dir, corpus_dir
+
+
+def _install_dummy_embedder(monkeypatch: pytest.MonkeyPatch) -> None:
+    class DummyModel:
+        def __init__(self, *_args: object, **_kwargs: object) -> None:
+            pass
+
+        def encode(self, batch: list[str], **_kwargs: object) -> np.ndarray:
+            rng = np.random.default_rng(7)
+            vecs = rng.normal(size=(len(batch), EMBEDDING_DIM)).astype(np.float32)
+            vecs /= np.linalg.norm(vecs, axis=1, keepdims=True)
+            return vecs
+
+    monkeypatch.setattr(bs_mod, "SentenceTransformer", DummyModel)
 
 
 @requires_corpus
@@ -85,9 +238,9 @@ def test_parse_mappings_all_eight() -> None:
     assert bf_path == "Body Fluids > Cerebrospinal > Physiology"
 
 
-@requires_corpus
 def test_parse_md_splits_uabf_to_ua_and_bf(tmp_path: Path) -> None:
-    mappings = load_guideline_mappings(MAPPINGS_DIR)
+    mappings_dir, _ = _create_synthetic_mappings_and_corpus(tmp_path)
+    mappings = load_guideline_mappings(mappings_dir)
     corpus = tmp_path / "corpus"
     (corpus / "UABF" / "UABF_01").mkdir(parents=True)
     (corpus / "UABF" / "UABF_02").mkdir(parents=True)
@@ -144,9 +297,9 @@ B) Incorrect.
     assert by_topic["BF_02"].display_id == "BF_02-AP-0001"
 
 
-@requires_corpus
 def test_parse_md_self_corrected_and_dedup(tmp_path: Path) -> None:
-    mappings = load_guideline_mappings(MAPPINGS_DIR)
+    mappings_dir, _ = _create_synthetic_mappings_and_corpus(tmp_path)
+    mappings = load_guideline_mappings(mappings_dir)
     corpus = tmp_path / "corpus"
     (corpus / "BB" / "BB_01").mkdir(parents=True)
     (corpus / "A1_EE-A1" / "BB" / "md").mkdir(parents=True)
@@ -453,15 +606,17 @@ def test_build_shards_sample_and_int8_recall(tmp_path: Path) -> None:
     assert mean_recall >= 0.95
 
 
-@requires_corpus
-def test_local_server_range_cors_and_throttle(tmp_path: Path) -> None:
+def test_local_server_range_cors_and_throttle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _install_dummy_embedder(monkeypatch)
+    mappings_dir, corpus_dir = _create_synthetic_mappings_and_corpus(tmp_path)
     data_dir = tmp_path / "sample_data"
     run_etl(
-        input_dir=DEFAULT_INPUT_DIR,
-        mappings_dir=MAPPINGS_DIR,
+        input_dir=corpus_dir,
+        mappings_dir=mappings_dir,
         output_dir=data_dir,
         topics_filter={"BB_01"},
-        batch_size=256,
+        batch_size=32,
+        cache_dir=None,
     )
 
     assert verify_local_data_server(data_dir)
@@ -504,8 +659,7 @@ def test_local_server_range_cors_and_throttle(tmp_path: Path) -> None:
         server.server_close()
 
 
-@requires_corpus
-def test_validate_prebuilt_issue_submission(tmp_path: Path) -> None:
+def test_validate_prebuilt_issue_submission(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from pipeline.validate_prebuilt import (
         PrebuiltValidationError,
         apply_prebuilt_entry_to_data_dir,
@@ -514,13 +668,16 @@ def test_validate_prebuilt_issue_submission(tmp_path: Path) -> None:
         validate_prebuilt_submission,
     )
 
+    _install_dummy_embedder(monkeypatch)
+    mappings_dir, corpus_dir = _create_synthetic_mappings_and_corpus(tmp_path)
     data_dir = tmp_path / "prebuilt_data"
     run_etl(
-        input_dir=DEFAULT_INPUT_DIR,
-        mappings_dir=MAPPINGS_DIR,
+        input_dir=corpus_dir,
+        mappings_dir=mappings_dir,
         output_dir=data_dir,
         topics_filter={"BB_01"},
-        batch_size=256,
+        batch_size=32,
+        cache_dir=None,
     )
 
     index = load_question_index_from_data_dir(data_dir)
@@ -569,8 +726,7 @@ def test_validate_prebuilt_issue_submission(tmp_path: Path) -> None:
         )
 
 
-@requires_corpus
-def test_publish_data_to_orphan_branch(tmp_path: Path) -> None:
+def test_publish_data_to_orphan_branch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import shutil
     import subprocess
     import sys
@@ -580,13 +736,16 @@ def test_publish_data_to_orphan_branch(tmp_path: Path) -> None:
     git_exe = shutil.which("git")
     assert git_exe is not None, "git must be installed on PATH for publish tests"
 
+    _install_dummy_embedder(monkeypatch)
+    mappings_dir, corpus_dir = _create_synthetic_mappings_and_corpus(tmp_path)
     data_dir = tmp_path / "publish_data"
     run_etl(
-        input_dir=DEFAULT_INPUT_DIR,
-        mappings_dir=MAPPINGS_DIR,
+        input_dir=corpus_dir,
+        mappings_dir=mappings_dir,
         output_dir=data_dir,
         topics_filter={"BB_01"},
-        batch_size=256,
+        batch_size=32,
+        cache_dir=None,
     )
 
     bare_repo = tmp_path / "data_remote.git"
@@ -628,6 +787,14 @@ def test_publish_data_to_orphan_branch(tmp_path: Path) -> None:
     ):
         assert (clone_dir / rel).read_bytes() == (data_dir / rel).read_bytes()
 
+    # Flag-injection & path-validation guards in pipeline.publish
+    with pytest.raises(ValueError, match="Invalid publish repository URL"):
+        publish_data_to_orphan_branch(data_dir, repo_url="--upload-pack=evil", verify=False)
+    with pytest.raises(ValueError, match="Invalid publish branch name"):
+        publish_data_to_orphan_branch(data_dir, repo_url=str(bare_repo), branch="-evil", verify=False)
+    with pytest.raises(ValueError, match="Invalid CNAME value"):
+        publish_data_to_orphan_branch(data_dir, repo_url=str(bare_repo), cname="-evil.com", verify=False)
+
     # CLI guardrail: --sample + --publish without --allow-sample-publish exits with code 2 before ETL
     guard_res = subprocess.run(
         [
@@ -649,9 +816,9 @@ def test_publish_data_to_orphan_branch(tmp_path: Path) -> None:
     assert not (tmp_path / "unused_sample_out").exists()
 
 
-@requires_corpus
 def test_guideline_tags_parsed_and_mb_excludes_generalist(tmp_path: Path) -> None:
-    mappings = load_guideline_mappings(MAPPINGS_DIR)
+    mappings_dir, _ = _create_synthetic_mappings_and_corpus(tmp_path)
+    mappings = load_guideline_mappings(mappings_dir)
 
     # BB_01-A-01 should have MLT, MLS, BB, SBB
     bb01 = mappings.by_code["BB_01-A-01"]
@@ -668,7 +835,9 @@ def test_guideline_tags_parsed_and_mb_excludes_generalist(tmp_path: Path) -> Non
     assert lo_mgmt.guidelines == ["MLS"]
 
     # MB must never include MLT or MLS even if a synthetic mapping file lists them
-    synthetic_mb = tmp_path / "MB_guideline_mapping.md"
+    mb_dir = tmp_path / "mb_only"
+    mb_dir.mkdir()
+    synthetic_mb = mb_dir / "MB_guideline_mapping.md"
     synthetic_mb.write_text(
         "# Molecular Biology (MB)\n\n"
         "| Input Folder Name | Official ASCP BOC Guideline Mapping | Guideline | Status |\n"
@@ -677,25 +846,27 @@ def test_guideline_tags_parsed_and_mb_excludes_generalist(tmp_path: Path) -> Non
         "| `MB_04-F-01-a_Budgets` | **Laboratory Operations** > **Laboratory Administration** > **Budgets** | SMB | ok |\n",
         encoding="utf-8",
     )
-    syn_mappings = load_guideline_mappings(tmp_path)
+    syn_mappings = load_guideline_mappings(mb_dir)
     assert syn_mappings.by_code["MB_01-A-01"].guidelines == ["MB", "SMB"]
     assert syn_mappings.by_code["MB_04-F-01-a"].guidelines == ["SMB"]
 
 
-@requires_corpus
-def test_refresh_guidelines_updates_parquet_and_manifest(tmp_path: Path) -> None:
+def test_refresh_guidelines_updates_parquet_and_manifest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from pipeline.build_shards import refresh_guidelines_in_output_dir
 
+    _install_dummy_embedder(monkeypatch)
+    mappings_dir, corpus_dir = _create_synthetic_mappings_and_corpus(tmp_path)
     out_dir = tmp_path / "sample_refresh"
     run_etl(
-        input_dir=DEFAULT_INPUT_DIR,
-        mappings_dir=MAPPINGS_DIR,
+        input_dir=corpus_dir,
+        mappings_dir=mappings_dir,
         output_dir=out_dir,
         topics_filter={"LO_01"},
-        batch_size=128,
+        batch_size=32,
         extra_input_files=[],
+        cache_dir=None,
     )
-    manifest = refresh_guidelines_in_output_dir(out_dir, MAPPINGS_DIR)
+    manifest = refresh_guidelines_in_output_dir(out_dir, mappings_dir)
     assert "MLS" in manifest["guidelines"]
     assert "MLT" in manifest["guidelines"]
 
@@ -708,6 +879,12 @@ def test_refresh_guidelines_updates_parquet_and_manifest(tmp_path: Path) -> None
     assert "guidelines_json" in table.column_names
     sample_gs = [json.loads(v) for v in table.column("guidelines_json").to_pylist()]
     assert all(isinstance(g, list) and len(g) > 0 for g in sample_gs)
+
+    # Path traversal in manifest.json shard path must be rejected by _safe_resolve_under
+    manifest["shards"][0]["parquet"]["path"] = "../../outside.parquet"
+    (out_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match="Unsafe path"):
+        refresh_guidelines_in_output_dir(out_dir, mappings_dir)
 
 
 def test_incremental_embedding_cache_hit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1119,6 +1296,201 @@ def test_second_pass_etl_and_prebuilt_hardening() -> None:
     assert _normalize_qtype("`ESSAY`") == "MC"
     assert _normalize_qtype("`MS`") == "MS"
     assert _normalize_qtype("`TF`") == "TF"
+
+
+def test_validate_prebuilt_runs_without_pydantic(tmp_path: Path) -> None:
+    import subprocess
+    import sys
+
+    from local import ROOT_DIR
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    (data_dir / "question_index.json").write_text(
+        json.dumps({"q_abc123456789": ["BB", "AP", 4]}),
+        encoding="utf-8",
+    )
+    issue_file = tmp_path / "issue.md"
+    issue_file.write_text(
+        '```json\n{"title": "Stdlib Only Check", "questionIds": ["q_abc123456789"], "license": "CC0-1.0"}\n```',
+        encoding="utf-8",
+    )
+    report_file = tmp_path / "report.md"
+
+    probe = """
+import importlib.abc
+import sys
+
+class _BlockThirdParty(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path, target=None):
+        top = fullname.split(".", 1)[0]
+        if top in {"pydantic", "pyarrow", "torch", "numpy", "sentence_transformers"}:
+            raise ModuleNotFoundError(f"Blocked third-party import: {fullname}")
+        return None
+
+sys.meta_path.insert(0, _BlockThirdParty())
+from pipeline import validate_prebuilt
+sys.argv = [
+    "pipeline.validate_prebuilt",
+    "--data-dir", sys.argv[1],
+    "--issue-body-file", sys.argv[2],
+    "--quiz-id", "community_issue_999",
+    "--report-md", sys.argv[3],
+]
+raise SystemExit(validate_prebuilt.main())
+"""
+    res = subprocess.run(
+        [sys.executable, "-c", probe, str(data_dir), str(issue_file), str(report_file)],
+        cwd=str(ROOT_DIR),
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode == 0, res.stderr + res.stdout
+    assert "Pre-Built Quiz Validation Passed" in report_file.read_text(encoding="utf-8")
+
+
+def test_validate_prebuilt_strips_control_chars_and_validates_quiz_id() -> None:
+    from pipeline.validate_prebuilt import PrebuiltValidationError, validate_prebuilt_submission
+
+    q_index = {"q_1": {"discipline_code": "BB", "bloom_level": "AP", "difficulty": 4}}
+    entry = validate_prebuilt_submission(
+        {
+            "title": "Clean\x00 Quiz",
+            "questionIds": ["q_1"],
+            "structure": {
+                "items": [
+                    {
+                        "type": "section",
+                        "id": "sec_\x071",
+                        "title": "Section\x1f One",
+                        "description": "Desc\x00ription",
+                        "items": [
+                            {
+                                "type": "group",
+                                "id": "grp_\x081",
+                                "title": "Group\x0b Title",
+                                "pickCount": 1,
+                                "questionIds": ["q_1"],
+                            }
+                        ],
+                    }
+                ]
+            },
+            "license": "CC0-1.0",
+        },
+        q_index,
+        quiz_id="community_issue_12",
+    )
+    sec = entry["structure"]["items"][0]
+    grp = sec["items"][0]
+    assert sec["id"] == "sec_1"
+    assert sec["title"] == "Section One"
+    assert sec["description"] == "Description"
+    assert grp["id"] == "grp_1"
+    assert grp["title"] == "Group Title"
+
+    with pytest.raises(PrebuiltValidationError, match="non-empty string"):
+        validate_prebuilt_submission(
+            {"title": "\x00\x01 \x1f", "questionIds": ["q_1"], "license": "CC0-1.0"},
+            q_index,
+        )
+    with pytest.raises(PrebuiltValidationError, match="Invalid quiz_id"):
+        validate_prebuilt_submission(
+            {"title": "Bad Quiz ID", "questionIds": ["q_1"], "license": "CC0-1.0"},
+            q_index,
+            quiz_id="../evil",
+        )
+    with pytest.raises(PrebuiltValidationError, match="Invalid quiz_id"):
+        validate_prebuilt_submission(
+            {"title": "Reserved Quiz ID", "questionIds": ["q_1"], "license": "CC0-1.0"},
+            q_index,
+            quiz_id="prebuilt_spoof",
+        )
+
+
+def test_run_etl_warns_and_prunes_stale_prebuilt_uids(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_dummy_embedder(monkeypatch)
+    mappings_dir, corpus_dir = _create_synthetic_mappings_and_corpus(tmp_path)
+    out_dir = tmp_path / "rebuild_out"
+    first_manifest = run_etl(
+        input_dir=corpus_dir,
+        mappings_dir=mappings_dir,
+        output_dir=out_dir,
+        cache_dir=None,
+    )
+    assert first_manifest["totalQuestions"] > 0
+
+    valid_uid = next(iter(json.loads((out_dir / "question_index.json").read_text(encoding="utf-8")).keys()))
+    (out_dir / "prebuilt_quizzes.json").write_text(
+        json.dumps(
+            [
+                {
+                    "id": "community_mixed",
+                    "title": "Mixed",
+                    "questionIds": [valid_uid, "q_stale000000"],
+                    "questionCount": 2,
+                },
+                {
+                    "id": "community_all_stale",
+                    "title": "All Stale",
+                    "questionIds": ["q_stale000000"],
+                    "questionCount": 1,
+                },
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.warns(UserWarning) as recorded_warnings:
+        run_etl(
+            input_dir=corpus_dir,
+            mappings_dir=mappings_dir,
+            output_dir=out_dir,
+            cache_dir=None,
+        )
+
+    warning_msgs = [str(w.message) for w in recorded_warnings]
+    assert any("stale UID" in m for m in warning_msgs)
+    assert any("Dropping Pre-Built quiz 'community_all_stale'" in m for m in warning_msgs)
+
+    rebuilt_pb = json.loads((out_dir / "prebuilt_quizzes.json").read_text(encoding="utf-8"))
+    assert len(rebuilt_pb) == 1
+    assert rebuilt_pb[0]["id"] == "community_mixed"
+    assert rebuilt_pb[0]["questionIds"] == [valid_uid]
+    assert rebuilt_pb[0]["questionCount"] == 1
+
+
+def test_sendfile_reraises_broken_pipe_before_fallback(tmp_path: Path) -> None:
+    import io
+    from pipeline.publish import RangeCORSRequestHandler
+
+    sample = tmp_path / "sample.bin"
+    sample.write_bytes(b"hello world")
+
+    class BrokenSocket:
+        def sendfile(self, *_args: object, **_kwargs: object) -> int:
+            raise BrokenPipeError("client disconnected")
+
+    handler = RangeCORSRequestHandler.__new__(RangeCORSRequestHandler)
+    handler.directory = str(tmp_path)
+    handler.path = "/sample.bin"
+    handler.headers = {}
+    handler.throttle_mbps = None
+    handler.quiet = True
+    handler.request = BrokenSocket()
+    handler.wfile = io.BytesIO()
+    handler.close_connection = False
+    handler.send_response = lambda *_a, **_kw: None  # type: ignore[method-assign]
+    handler.send_header = lambda *_a, **_kw: None  # type: ignore[method-assign]
+    handler.end_headers = lambda *_a, **_kw: None  # type: ignore[method-assign]
+
+    handler._serve_request(send_body=True)
+    # Must exit directly via BrokenPipeError without falling back to buffered wfile.write
+    assert handler.wfile.getvalue() == b""
+
 
 
 

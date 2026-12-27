@@ -10,8 +10,7 @@ from pathlib import Path
 import re
 from typing import Any
 
-from pipeline.parse_mappings import DISCIPLINE_NAMES
-from pipeline.parse_md import CANONICAL_TOPIC_NAMES
+from pipeline.constants import CANONICAL_TOPIC_NAMES, DISCIPLINE_NAMES
 
 MAX_TITLE_LEN = 200
 MAX_DESCRIPTION_LEN = 2000
@@ -259,8 +258,9 @@ def _validate_and_normalize_structure(
         group_count += 1
         if group_count > MAX_GROUPS:
             raise PrebuiltValidationError(f"Structure exceeds maximum of {MAX_GROUPS} question groups.")
-        gid = node.get("id")
-        if not isinstance(gid, str) or not gid.strip() or len(gid.strip()) > 80:
+        gid_raw = node.get("id")
+        gid = _strip_control_chars(gid_raw).strip() if isinstance(gid_raw, str) else ""
+        if not gid or len(gid) > 80:
             raise PrebuiltValidationError("Each group node must include a non-empty string id (<= 80 chars).")
         pick_raw = node.get("pickCount", 1)
         if not isinstance(pick_raw, int) or isinstance(pick_raw, bool) or pick_raw < 1 or pick_raw > 500:
@@ -268,12 +268,14 @@ def _validate_and_normalize_structure(
 
         clean_group: dict[str, Any] = {
             "type": "group",
-            "id": gid.strip(),
+            "id": gid,
             "pickCount": pick_raw,
         }
         title = node.get("title")
-        if isinstance(title, str) and title.strip():
-            clean_group["title"] = title.strip()[:160]
+        if isinstance(title, str):
+            clean_gtitle = _strip_control_chars(title).strip()
+            if clean_gtitle:
+                clean_group["title"] = clean_gtitle[:160]
         points = node.get("points")
         if points is not None:
             if not _is_finite_number(points) or not (0 < float(points) <= 1000):
@@ -350,24 +352,28 @@ def _validate_and_normalize_structure(
             section_count += 1
             if section_count > MAX_SECTIONS:
                 raise PrebuiltValidationError(f"Structure exceeds maximum of {MAX_SECTIONS} sections.")
-            sid = node.get("id")
-            stitle = node.get("title")
-            if not isinstance(sid, str) or not sid.strip() or len(sid.strip()) > 80:
+            sid_raw = node.get("id")
+            stitle_raw = node.get("title")
+            sid = _strip_control_chars(sid_raw).strip() if isinstance(sid_raw, str) else ""
+            stitle = _strip_control_chars(stitle_raw).strip() if isinstance(stitle_raw, str) else ""
+            if not sid or len(sid) > 80:
                 raise PrebuiltValidationError("Each section node must include a non-empty string id (<= 80 chars).")
-            if not isinstance(stitle, str) or not stitle.strip() or len(stitle.strip()) > 160:
+            if not stitle or len(stitle) > 160:
                 raise PrebuiltValidationError("Each section node must include a non-empty string title (<= 160 chars).")
             children = node.get("items")
             if not isinstance(children, list):
                 raise PrebuiltValidationError(f"Section {sid!r} must include an items array.")
             clean_sec: dict[str, Any] = {
                 "type": "section",
-                "id": sid.strip(),
-                "title": stitle.strip(),
+                "id": sid,
+                "title": stitle,
                 "items": [_validate_child_node(c, allow_section=False) for c in children],
             }
             desc = node.get("description")
-            if isinstance(desc, str) and desc.strip():
-                clean_sec["description"] = desc.strip()[:1000]
+            if isinstance(desc, str):
+                clean_desc = _strip_control_chars(desc).strip()
+                if clean_desc:
+                    clean_sec["description"] = clean_desc[:1000]
             if isinstance(node.get("shuffle"), bool):
                 clean_sec["shuffle"] = node["shuffle"]
             return clean_sec
@@ -385,9 +391,9 @@ def validate_prebuilt_submission(
 ) -> dict[str, Any]:
     """Validate submission fields & UIDs and compute authoritative summary statistics."""
     title = raw_payload.get("title")
-    if not isinstance(title, str) or not title.strip():
+    clean_title = _strip_control_chars(title).strip()[:MAX_TITLE_LEN] if isinstance(title, str) else ""
+    if not clean_title:
         raise PrebuiltValidationError('Field "title" must be a non-empty string.')
-    clean_title = _strip_control_chars(title.strip())[:MAX_TITLE_LEN]
 
     structure = raw_payload.get("structure")
     normalized_structure: dict[str, Any] | None = None
@@ -481,7 +487,12 @@ def validate_prebuilt_submission(
     description = _strip_control_chars(str(raw_payload.get("description") or "").strip())[:MAX_DESCRIPTION_LEN]
 
     if quiz_id is not None:
-        resolved_id = quiz_id.strip()
+        clean_quiz_id = _strip_control_chars(str(quiz_id)).strip()
+        if not _QUIZ_ID_RE.fullmatch(clean_quiz_id) or clean_quiz_id.startswith("prebuilt_"):
+            raise PrebuiltValidationError(
+                f"Invalid quiz_id {quiz_id!r}: must match ^[a-z0-9][a-z0-9_-]{{0,79}}$ and cannot use reserved 'prebuilt_' prefix."
+            )
+        resolved_id = clean_quiz_id
     elif raw_payload.get("id") is not None:
         raw_id = str(raw_payload.get("id")).strip()
         if not _QUIZ_ID_RE.fullmatch(raw_id) or raw_id.startswith("prebuilt_"):

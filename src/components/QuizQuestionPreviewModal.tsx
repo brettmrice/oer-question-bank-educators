@@ -1,8 +1,8 @@
-import React, { useEffect } from 'react';
+import React from 'react';
 import { ArrowDown, ArrowUp, Trash2, X } from 'lucide-react';
 import { QuestionCard, type QuestionCardProps } from '@/components/QuestionCard';
 import { OverflowBlurScrollArea } from '@/components/ui/OverflowBlurScrollArea';
-import { Badge, Button } from '@/components/ui/primitives';
+import { Badge, Button, ModalDialog } from '@/components/ui/primitives';
 import type { QuestionRecord } from '@/types/question';
 
 export interface QuizQuestionPreviewModalProps {
@@ -30,17 +30,6 @@ export function QuizQuestionPreviewModal({
   onRemoveFromQuiz,
   questionCardProps,
 }: QuizQuestionPreviewModalProps): React.ReactElement | null {
-  useEffect(() => {
-    if (!open) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [open, onClose]);
-
   if (!open || !question) return null;
 
   const displayNumber = questionIndex >= 0 ? questionIndex + 1 : 1;
@@ -48,19 +37,12 @@ export function QuizQuestionPreviewModal({
   const canMoveDown = Boolean(onMoveDown) && questionIndex >= 0 && questionIndex < totalQuestions - 1;
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-label={`Question #${displayNumber} in ${quizName}`}
+    <ModalDialog
+      open={open}
+      onClose={onClose}
+      ariaLabel={`Question #${displayNumber} in ${quizName}`}
+      panelClassName="max-w-3xl"
     >
-      <div
-        className="fixed inset-0 bg-slate-900/50 backdrop-blur-[1px]"
-        onClick={onClose}
-        aria-hidden="true"
-      />
-
-      <div className="relative z-10 flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] shadow-2xl">
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-color)] px-5 py-3.5">
           <div className="flex min-w-0 items-center gap-2">
@@ -144,7 +126,6 @@ export function QuizQuestionPreviewModal({
         >
           <QuestionCard question={question} {...questionCardProps} />
         </OverflowBlurScrollArea>
-      </div>
-    </div>
+    </ModalDialog>
   );
 }

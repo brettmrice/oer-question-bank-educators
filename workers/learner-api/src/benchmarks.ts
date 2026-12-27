@@ -4,6 +4,7 @@ import type {
   D1DatabaseLike,
   D1PreparedStatementLike,
   LearnerApiEnv,
+  VerifiedGitHubUser,
 } from './types';
 import {
   D1_IN_CHUNK_SIZE,
@@ -316,7 +317,7 @@ async function recordBenchmarkItems(
           claimStmts.slice(i, i + 50),
         )) as Array<{ meta?: { changes?: number } }>;
         for (let j = 0; j < chunkKeys.length; j += 1) {
-          if ((batchResults[j]?.meta?.changes ?? 1) > 0) {
+          if ((batchResults[j]?.meta?.changes ?? 0) > 0) {
             claimedKeys.add(chunkKeys[j]);
           }
         }
@@ -397,7 +398,7 @@ export async function recordBenchmarksForCompletedAttempt(
     .prepare(`UPDATE learner_attempts SET benchmark_recorded = 1 WHERE id = ? AND benchmark_recorded = 0`)
     .bind(attemptId)
     .run();
-  if ((claim.meta?.changes ?? 1) === 0) {
+  if ((claim.meta?.changes ?? 0) === 0) {
     return;
   }
 
@@ -405,14 +406,31 @@ export async function recordBenchmarksForCompletedAttempt(
   await recordBenchmarkItems(db, body, voterKey, dedupSalt);
 }
 
-export async function handleBenchmarksRoute(
+function buildPublicCacheCorsHeaders(corsHeaders: Record<string, string>): Record<string, string> {
+  return {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': corsHeaders['Access-Control-Allow-Methods'] ?? 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': corsHeaders['Access-Control-Allow-Headers'] ?? 'Content-Type, Authorization',
+    'Access-Control-Max-Age': corsHeaders['Access-Control-Max-Age'] ?? '86400',
+  };
+}
+
+export async function handleAuthenticatedBenchmarksRoute(
   request: Request,
   path: string,
   env: LearnerApiEnv,
+  user: VerifiedGitHubUser,
   corsHeaders: Record<string, string>,
 ): Promise<Response | null> {
   if (request.method === 'POST' && path === '/api/benchmarks/contribute') {
-    if (!(await checkRateLimit(env, request, 'benchmarks-contribute', null, 20, 60_000))) {
+    if (
+      !user.isInstitutionalLearner &&
+      !user.isVerifiedEducator &&
+      env.ALLOW_NON_INSTITUTIONAL_LEARNERS !== 'true'
+    ) {
+      return json({ error: 'institutional_required' }, 403, corsHeaders);
+    }
+    if (!(await checkRateLimit(env, request, 'benchmarks-contribute', `u:${user.githubId}`, 20, 60_000))) {
       return json({ error: 'rate_limited' }, 429, corsHeaders);
     }
     const parsed = await parseJsonBodyOrError<{
@@ -428,9 +446,11 @@ export async function handleBenchmarksRoute(
     } | null>(request, corsHeaders, 131_072);
     if (!parsed.ok) return parsed.response;
     const body = parsed.data;
-    const participantId = typeof body?.participantId === 'string' ? body.participantId.trim() : '';
-    if (!VALID_PARTICIPANT_ID_RE.test(participantId)) {
-      return json({ error: 'invalid_participant_id' }, 400, corsHeaders);
+    if (body?.participantId !== undefined && body?.participantId !== null) {
+      const participantId = typeof body.participantId === 'string' ? body.participantId.trim() : '';
+      if (!VALID_PARTICIPANT_ID_RE.test(participantId)) {
+        return json({ error: 'invalid_participant_id' }, 400, corsHeaders);
+      }
     }
     if (!Array.isArray(body?.items) || body.items.length === 0) {
       return json({ error: 'invalid_items' }, 400, corsHeaders);
@@ -470,12 +490,21 @@ export async function handleBenchmarksRoute(
         payload: {},
         items: body.items as AttemptItemPayload[],
       },
-      `anon:${participantId}`,
+      String(user.githubId),
       env.BENCHMARK_DEDUP_SALT,
     );
 
     return json({ ok: true, recorded: recordedQuestions }, 202, corsHeaders);
   }
+  return null;
+}
+
+export async function handleBenchmarksRoute(
+  request: Request,
+  path: string,
+  env: LearnerApiEnv,
+  corsHeaders: Record<string, string>,
+): Promise<Response | null> {
 
   if (request.method === 'GET' && path === '/api/benchmarks/questions/catalog') {
     if (!(await checkRateLimit(env, request, 'benchmarks', null, 60, 60_000))) {
@@ -540,7 +569,7 @@ export async function handleBenchmarksRoute(
     return json(
       { minSample, minDiscSample, questions },
       200,
-      corsHeaders,
+      buildPublicCacheCorsHeaders(corsHeaders),
       { 'Cache-Control': 'public, max-age=600' },
     );
   }
@@ -689,7 +718,7 @@ export async function handleBenchmarksRoute(
     return json(
       { minSample, disciplines, prebuilts, adaptives },
       200,
-      corsHeaders,
+      buildPublicCacheCorsHeaders(corsHeaders),
       { 'Cache-Control': 'public, max-age=600' },
     );
   }

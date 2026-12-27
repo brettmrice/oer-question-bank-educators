@@ -19,13 +19,31 @@ on:
       - "infra/**"
       - "docs/**"
       - "README.md"
+  pull_request:
+    branches:
+      - main
+    paths-ignore:
+      - "pipeline/**"
+      - "local.py"
+      - ".github/workflows/publish-data.yml"
+      - ".github/workflows/validate-prebuilt.yml"
+      - ".github/workflows/deploy-educators.yml"
+      - ".github/workflows/deploy-landing.yml"
+      - ".github/workflows/deploy-impact.yml"
+      - ".github/workflows/archive-impact-stats.yml"
+      - ".github/workflows/test-pipeline.yml"
+      - "landing/**"
+      - "impact/**"
+      - "infra/**"
+      - "docs/**"
+      - "README.md"
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: "pages-learners-spa"
+  group: "pages-learners-spa-${{ github.ref }}"
   cancel-in-progress: true
 
 jobs:
@@ -68,11 +86,18 @@ jobs:
         run: npm run build:learner
 
       - name: Write custom domain CNAME and .nojekyll
+        env:
+          LEARNERS_CNAME: ${{ vars.LEARNERS_CNAME || 'learners.mlsascp.prof' }}
         run: |
-          echo "learners.mlsascp.prof" > dist/CNAME
+          if ! [[ "$LEARNERS_CNAME" =~ ^[A-Za-z0-9.-]+$ ]]; then
+            echo "::error::Invalid LEARNERS_CNAME value: $LEARNERS_CNAME"
+            exit 1
+          fi
+          printf '%s\n' "$LEARNERS_CNAME" > dist/CNAME
           touch dist/.nojekyll
 
       - name: Upload learner dist artifact
+        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: learners-dist
@@ -80,6 +105,7 @@ jobs:
           retention-days: 1
 
   deploy:
+    if: github.event_name != 'pull_request'
     needs: test-and-build
     runs-on: ubuntu-latest
     permissions:

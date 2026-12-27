@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FeedbackDrawer } from '@/components/FeedbackDrawer';
 import { db } from '@/lib/db';
+import * as githubAuth from '@/lib/githubAuth';
 import type { GitHubSession } from '@/lib/githubAuth';
 
 describe('FeedbackDrawer', () => {
@@ -143,5 +144,96 @@ describe('FeedbackDrawer', () => {
     expect(
       await screen.findByText(/#17 \[Errata\] Clarify VDRL titer interpretation/i),
     ).toBeInTheDocument();
+  });
+
+  it('escapes @-mentions and backticks, caps fallback issue URL body, and surfaces OAuth onError', async () => {
+    const user = userEvent.setup();
+    let capturedBody = '';
+    let capturedTitle = '';
+
+    const fetchMock = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      const target = String(url);
+      if (target.includes('/repos/') && target.includes('/issues') && init?.method === 'POST') {
+        const parsed = JSON.parse(String(init.body)) as { title: string; body: string };
+        capturedTitle = parsed.title;
+        capturedBody = parsed.body;
+        return {
+          ok: true,
+          status: 201,
+          json: async () => ({
+            number: 101,
+            html_url: 'https://github.com/mls-oer-question-bank/mls-oer-question-bank/issues/101',
+            title: parsed.title,
+            state: 'open',
+          }),
+        } as Response;
+      }
+      throw new Error(`Unexpected URL: ${target}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const session: GitHubSession = {
+      accessToken: 'gho_test',
+      username: 'dr_mls',
+      name: 'Dr. MLS',
+      avatarUrl: null,
+      authMethod: 'oauth',
+      scopes: ['public_repo'],
+      connectedAt: '2026-12-01T00:00:00Z',
+    };
+
+    render(
+      <FeedbackDrawer
+        open={true}
+        onClose={vi.fn()}
+        githubSession={session}
+        onSessionChange={vi.fn()}
+      />,
+    );
+
+    const longBody = `@everyone check \`alert(1)\` ${'x'.repeat(4200)}`;
+    await user.type(screen.getByLabelText(/^Title$/i), 'Ping @admin `code`');
+    await user.click(screen.getByLabelText(/^Details$/i));
+    await user.paste(longBody);
+
+    const fallbackLink = screen.getByRole('link', { name: /Open Pre-Filled Issue on GitHub/i });
+    const href = fallbackLink.getAttribute('href') ?? '';
+    const parsedUrl = new URL(href);
+    const bodyParam = parsedUrl.searchParams.get('body') ?? '';
+    expect(bodyParam).toContain('[@]everyone');
+    expect(bodyParam).toContain("'alert(1)'");
+    expect(bodyParam).not.toContain('@everyone');
+    expect(bodyParam).not.toContain('`');
+    expect(bodyParam).toContain('truncated for URL length');
+    expect(bodyParam.length).toBeLessThanOrEqual(4050);
+
+    await user.click(screen.getByRole('button', { name: /Submit via GitHub API/i }));
+    expect(await screen.findByText(/Submitted Issue #101 successfully/i)).toBeInTheDocument();
+    expect(capturedTitle).toBe("Ping [@]admin 'code'");
+    expect(capturedBody).toContain('[@]everyone');
+    expect(capturedBody).toContain("'alert(1)'");
+
+    // Verify startGitHubOAuthFlow passes onError and surfaces error when PKCE fails
+    const oauthSpy = vi
+      .spyOn(githubAuth, 'startGitHubOAuthFlow')
+      .mockImplementation(async (opts) => {
+        opts?.onError?.('WebCrypto PKCE unavailable');
+      });
+
+    const signedOutSession: GitHubSession = {
+      ...session,
+      scopes: ['read:user'],
+    };
+    render(
+      <FeedbackDrawer
+        open={true}
+        onClose={vi.fn()}
+        githubSession={signedOutSession}
+        onSessionChange={vi.fn()}
+      />,
+    );
+    await user.click(screen.getByRole('button', { name: /Grant GitHub Contribution Access/i }));
+    expect(await screen.findByText(/WebCrypto PKCE unavailable/i)).toBeInTheDocument();
+    oauthSpy.mockRestore();
   });
 });

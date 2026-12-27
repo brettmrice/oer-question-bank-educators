@@ -36,9 +36,18 @@ export interface LiveTrendBucket {
 }
 
 export interface LiveWindowSnapshot {
+  /**
+   * Active user count for the window.
+   * Note: `'30m'` is deduplicated by the GA4 Realtime API across the 30-minute window,
+   * whereas `'1h'`, `'12h'`, and `'24h'` sum per-interval (`5m` or `1h`) and per-portal
+   * buckets (floored by the shorter window) and therefore represent bucket-summed
+   * interval activity rather than deduplicated unique visitors.
+   */
   activeUsers: number;
   portals: PortalBreakdown | null;
   trend: LiveTrendBucket[];
+  /** Indicates whether `activeUsers` is deduplicated (`30m`) or bucket-summed (`1h`/`12h`/`24h`). */
+  aggregation?: 'deduplicated' | 'bucket_sum';
 }
 
 export interface RealtimeSnapshot {
@@ -51,6 +60,12 @@ export interface RealtimeSnapshot {
   countries: RegionCount[];
   suppressedCountryBuckets: number;
   minCellThreshold: number;
+  /**
+   * Multi-window live snapshots:
+   * - `'30m'`: deduplicated active users from GA4 Realtime API.
+   * - `'1h'`: 12 x 5-minute bucket sums from `dateHourMinute` merged with `30m` Realtime.
+   * - `'12h'` / `'24h'`: hourly bucket sums from `dateHour` floored by shorter windows.
+   */
   windows?: {
     '30m': LiveWindowSnapshot;
     '1h': LiveWindowSnapshot;

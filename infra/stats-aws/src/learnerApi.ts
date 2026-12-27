@@ -1,14 +1,33 @@
 import { GetParameterCommand, SSMClient } from '@aws-sdk/client-ssm';
 import type { PracticeStats } from './types';
 
+const SSM_TOKEN_CACHE_TTL_MS = 20 * 60 * 1000;
+
 let cachedToken: string | null = null;
 let cachedTokenParam: string | null = null;
+let cachedTokenExpiresAt = 0;
+
+export function invalidateLearnerTokenCache(): void {
+  cachedToken = null;
+  cachedTokenParam = null;
+  cachedTokenExpiresAt = 0;
+}
+
+function parseFiniteNonNegativeInt(value: unknown, fallback = 0): number {
+  const num = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(num) ? Math.max(0, Math.round(num)) : fallback;
+}
+
+function parseFiniteNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
 
 async function getBearerToken(
   paramName: string,
   ssm: SSMClient = new SSMClient({}),
 ): Promise<string | null> {
-  if (cachedToken && cachedTokenParam === paramName) {
+  const now = Date.now();
+  if (cachedToken && cachedTokenParam === paramName && now < cachedTokenExpiresAt) {
     return cachedToken;
   }
   const res = await ssm.send(
@@ -18,9 +37,13 @@ async function getBearerToken(
     }),
   );
   const value = res.Parameter?.Value?.trim() ?? '';
-  if (!value) return null;
+  if (!value) {
+    invalidateLearnerTokenCache();
+    return null;
+  }
   cachedToken = value;
   cachedTokenParam = paramName;
+  cachedTokenExpiresAt = now + SSM_TOKEN_CACHE_TTL_MS;
   return value;
 }
 
@@ -64,10 +87,15 @@ export async function fetchPracticeStats(
     });
 
     if (!response.ok) {
+      const isAuthFailure = response.status === 401 || response.status === 403;
+      if (isAuthFailure) {
+        invalidateLearnerTokenCache();
+      }
       console.warn(
         JSON.stringify({
           event: 'learner_api_summary_failed',
           status: response.status,
+          tokenEvicted: isAuthFailure,
         }),
       );
       return null;
@@ -75,52 +103,54 @@ export async function fetchPracticeStats(
 
     const data = (await response.json()) as Partial<PracticeStats>;
     const rawRanges = data.questionsAnsweredRanges;
+    const r7 = parseFiniteNumber(rawRanges?.['7d']);
+    const r30 = parseFiniteNumber(rawRanges?.['30d']);
+    const r90 = parseFiniteNumber(rawRanges?.['90d']);
+    const rAll = parseFiniteNumber(rawRanges?.allTime);
     const questionsAnsweredRanges =
       rawRanges &&
       typeof rawRanges === 'object' &&
-      typeof rawRanges['7d'] === 'number' &&
-      typeof rawRanges['30d'] === 'number' &&
-      typeof rawRanges['90d'] === 'number' &&
-      typeof rawRanges.allTime === 'number'
+      r7 !== null &&
+      r30 !== null &&
+      r90 !== null &&
+      rAll !== null
         ? {
-            '7d': Number(rawRanges['7d']),
-            '30d': Number(rawRanges['30d']),
-            '90d': Number(rawRanges['90d']),
-            allTime: Number(rawRanges.allTime),
+            '7d': Math.max(0, Math.round(r7)),
+            '30d': Math.max(0, Math.round(r30)),
+            '90d': Math.max(0, Math.round(r90)),
+            allTime: Math.max(0, Math.round(rAll)),
           }
         : undefined;
 
     const rawPctRanges = data.questionsPercentCorrectRanges;
-    const parseNullableNum = (v: unknown): number | null =>
-      typeof v === 'number' && Number.isFinite(v) ? v : null;
     const questionsPercentCorrectRanges =
       rawPctRanges && typeof rawPctRanges === 'object'
         ? {
-            '7d': parseNullableNum(rawPctRanges['7d']),
-            '30d': parseNullableNum(rawPctRanges['30d']),
-            '90d': parseNullableNum(rawPctRanges['90d']),
-            allTime: parseNullableNum(rawPctRanges.allTime),
+            '7d': parseFiniteNumber(rawPctRanges['7d']),
+            '30d': parseFiniteNumber(rawPctRanges['30d']),
+            '90d': parseFiniteNumber(rawPctRanges['90d']),
+            allTime: parseFiniteNumber(rawPctRanges.allTime),
           }
         : undefined;
-    const questionsPercentCorrect = parseNullableNum(data.questionsPercentCorrect);
+    const questionsPercentCorrect = parseFiniteNumber(data.questionsPercentCorrect);
 
     return {
       generatedAt:
         typeof data.generatedAt === 'string'
           ? data.generatedAt
           : new Date().toISOString(),
-      questionsAnswered: Number(data.questionsAnswered ?? 0),
+      questionsAnswered: parseFiniteNonNegativeInt(data.questionsAnswered, 0),
       ...(questionsAnsweredRanges ? { questionsAnsweredRanges } : {}),
       ...(questionsPercentCorrect !== undefined ? { questionsPercentCorrect } : {}),
       ...(questionsPercentCorrectRanges ? { questionsPercentCorrectRanges } : {}),
-      distinctQuestionsPracticed: Number(data.distinctQuestionsPracticed ?? 0),
-      completedExams: Number(data.completedExams ?? 0),
-      examQuestionsCompleted: Number(data.examQuestionsCompleted ?? 0),
-      activeCourses: Number(data.activeCourses ?? 0),
+      distinctQuestionsPracticed: parseFiniteNonNegativeInt(data.distinctQuestionsPracticed, 0),
+      completedExams: parseFiniteNonNegativeInt(data.completedExams, 0),
+      examQuestionsCompleted: parseFiniteNonNegativeInt(data.examQuestionsCompleted, 0),
+      activeCourses: parseFiniteNonNegativeInt(data.activeCourses, 0),
       telemetryConfigured: Boolean(data.telemetryConfigured),
-      quizExports: Number(data.quizExports ?? 0),
-      telemetrySessions: Number(data.telemetrySessions ?? 0),
-      telemetryEvents: Number(data.telemetryEvents ?? 0),
+      quizExports: parseFiniteNonNegativeInt(data.quizExports, 0),
+      telemetrySessions: parseFiniteNonNegativeInt(data.telemetrySessions, 0),
+      telemetryEvents: parseFiniteNonNegativeInt(data.telemetryEvents, 0),
     };
   } catch (err) {
     console.warn(

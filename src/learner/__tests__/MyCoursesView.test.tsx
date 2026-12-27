@@ -182,4 +182,63 @@ describe('MyCoursesView', () => {
       screen.getByRole('link', { name: /Open GitHub Email Settings/i }),
     ).toHaveAttribute('href', 'https://github.com/settings/emails');
   });
+
+  it('uses accessible ModalDialog flows for Edit Name/ID and Delete Cloud Sync Account instead of window.prompt/confirm', async () => {
+    const onUpdateIdentity = vi.fn(async () => {});
+    const onDeleteAccount = vi.fn(async () => {});
+    const promptSpy = vi.spyOn(window, 'prompt').mockImplementation(() => null);
+    const confirmSpy = vi.spyOn(window, 'confirm').mockImplementation(() => false);
+
+    try {
+      render(
+        <MyCoursesView
+          isSignedIn
+          enrollments={[sampleEnrollment]}
+          attempts={[]}
+          onGitHubLogin={vi.fn()}
+          onJoinCourse={vi.fn(async () => {})}
+          onUpdateIdentity={onUpdateIdentity}
+          onUnlinkCourse={vi.fn(async () => {})}
+          onUnshareAttempt={vi.fn(async () => {})}
+          onDeleteAccount={onDeleteAccount}
+        />,
+      );
+
+      // Edit Name/ID opens ModalDialog
+      fireEvent.click(screen.getByRole('button', { name: 'Edit Name/ID' }));
+      expect(promptSpy).not.toHaveBeenCalled();
+      const editDialog = screen.getByRole('dialog', { name: /Edit Roster Name \/ Student ID/i });
+      expect(editDialog).toHaveAttribute('aria-modal', 'true');
+
+      const nameInput = screen.getByLabelText(/Display name for this course/i);
+      const idInput = screen.getByLabelText(/Student ID for gradebook/i);
+      fireEvent.change(nameInput, { target: { value: 'Jane Q. Doe' } });
+      fireEvent.change(idInput, { target: { value: '900999' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+
+      await waitFor(() => {
+        expect(onUpdateIdentity).toHaveBeenCalledWith('enr_1', {
+          courseDisplayName: 'Jane Q. Doe',
+          studentIdentifier: '900999',
+        });
+      });
+      await waitFor(() => {
+        expect(screen.queryByRole('dialog', { name: /Edit Roster Name/i })).not.toBeInTheDocument();
+      });
+
+      // Delete Cloud Sync Account opens ModalDialog
+      fireEvent.click(screen.getByRole('button', { name: 'Delete Cloud Sync Account' }));
+      expect(confirmSpy).not.toHaveBeenCalled();
+      const deleteDialog = screen.getByRole('dialog', { name: /Delete Cloud Sync Account\?/i });
+      expect(deleteDialog).toHaveAttribute('aria-modal', 'true');
+
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm Delete Account' }));
+      await waitFor(() => {
+        expect(onDeleteAccount).toHaveBeenCalledTimes(1);
+      });
+    } finally {
+      promptSpy.mockRestore();
+      confirmSpy.mockRestore();
+    }
+  });
 });

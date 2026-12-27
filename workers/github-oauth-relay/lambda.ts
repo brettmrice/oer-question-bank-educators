@@ -76,9 +76,10 @@ export async function handleLambdaEvent(
     headers.set('cookie', event.cookies.join('; '));
   }
 
-  // Fallback client IP when invoked directly without CloudFront headers.
+  // Unconditionally overwrite cf-connecting-ip from the verified API Gateway/Lambda sourceIp
+  // so direct callers cannot spoof CF-Connecting-IP against the Function URL.
   const sourceIp = event.requestContext?.http?.sourceIp?.trim();
-  if (sourceIp && !headers.has('cf-connecting-ip')) {
+  if (sourceIp) {
     headers.set('cf-connecting-ip', sourceIp);
   }
 

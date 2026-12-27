@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React from 'react';
 import {
   BookOpen,
   ExternalLink,
@@ -9,7 +9,7 @@ import {
   UserPlus,
   X,
 } from 'lucide-react';
-import { Badge } from '@/components/ui/primitives';
+import { Badge, ModalDialog } from '@/components/ui/primitives';
 import { GitHubIcon } from '@/components/ui/GitHubIcon';
 import { getEducatorAppBaseUrl, getLearnerAppBaseUrl } from '@/config/appMode';
 import { getGitHubConfig } from '@/config/github';
@@ -53,22 +53,6 @@ export function HelpSopDrawer({
   const educatorUrl = getEducatorAppBaseUrl();
   const learnerUrl = getLearnerAppBaseUrl();
 
-  useEffect(() => {
-    if (!open) return;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKey);
-    return () => {
-      document.body.style.overflow = prevOverflow;
-      window.removeEventListener('keydown', handleKey);
-    };
-  }, [open, onClose]);
-
   if (!open) return null;
 
   const isEducator = appMode === 'educator';
@@ -82,19 +66,13 @@ export function HelpSopDrawer({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-label="About OER Question Bank"
+    <ModalDialog
+      open={open}
+      onClose={onClose}
+      ariaLabel="About OER Question Bank"
+      lockBodyScroll
+      panelClassName="max-w-lg"
     >
-      <div
-        className="fixed inset-0 bg-slate-900/50 backdrop-blur-[1px]"
-        onClick={onClose}
-        aria-hidden="true"
-      />
-
-      <div className="relative z-10 flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] shadow-2xl">
         {/* Header */}
         <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-color)] px-5 py-4">
           <div className="flex min-w-0 items-center gap-2.5">
@@ -427,7 +405,6 @@ export function HelpSopDrawer({
             ))}
           </nav>
         </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 }

@@ -590,6 +590,7 @@ export function PrebuiltCourseDetailView({
       <div
         data-testid="node-launch-config-drawer"
         aria-hidden={!pendingLaunchNode}
+        inert={!pendingLaunchNode}
         className={cn(
           'absolute inset-x-0 bottom-0 z-20 rounded-t-2xl border-t border-[var(--border-color)] bg-[var(--bg-surface)] px-6 py-4 shadow-2xl transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] sm:px-8',
           pendingLaunchNode ? 'translate-y-0' : 'translate-y-full pointer-events-none',

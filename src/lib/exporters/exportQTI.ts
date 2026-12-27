@@ -17,10 +17,25 @@ function toSafePoints(pts: unknown, fallback = 1): number {
   return typeof pts === 'number' && Number.isFinite(pts) && pts > 0 && pts <= 1000 ? pts : fallback;
 }
 
+function findMaxPositiveWeightOptionIndex(
+  options: ReadonlyArray<{ weight: number }>,
+): number {
+  let bestIdx = -1;
+  let bestWeight = 0;
+  for (let i = 0; i < options.length; i += 1) {
+    const w = options[i]?.weight ?? 0;
+    if (w > bestWeight) {
+      bestWeight = w;
+      bestIdx = i;
+    }
+  }
+  return bestIdx >= 0 ? bestIdx : 0;
+}
+
 function buildQti12ItemXml(q: QuestionRecord, pts: number): string {
   const safePts = toSafePoints(pts, 1);
   const itemId = safeXmlId(q.id);
-  const correctOpt = q.options.find((o) => o.weight === 100) ?? q.options[0];
+  const correctOpt = q.options[findMaxPositiveWeightOptionIndex(q.options)];
   const correctRespId = safeXmlId(`${q.id}_${correctOpt?.label ?? 'A'}`);
 
   const choicesXml = q.options
@@ -282,7 +297,7 @@ export function buildQti21PackageFiles(
         usedOptIds.add(optId);
         return optId;
       });
-      const correctIdx = Math.max(0, q.options.findIndex((o) => o.weight === 100));
+      const correctIdx = findMaxPositiveWeightOptionIndex(q.options);
       const correctId = optIds[correctIdx] ?? safeXmlId('opt_A');
 
       const choicesXml = q.options

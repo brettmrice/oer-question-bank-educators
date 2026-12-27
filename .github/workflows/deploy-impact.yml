@@ -25,7 +25,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: "pages-impact"
+  group: "pages-impact-${{ github.ref }}"
   cancel-in-progress: true
 
 jobs:
@@ -54,27 +54,44 @@ jobs:
           cp public/favicon-400x400.png dist-impact/favicon-400x400.png
           cp public/_headers dist-impact/_headers
 
-          if [ -n "$IMPACT_DATA_BASE_URL" ]; then
-            CLEAN_BASE_URL="${IMPACT_DATA_BASE_URL%/}"
-            DATA_ORIGIN="$(python3 -c 'import sys, urllib.parse; u = urllib.parse.urlparse(sys.argv[1]); print(f"{u.scheme}://{u.netloc}" if u.scheme == "https" and u.netloc else "")' "$CLEAN_BASE_URL")"
-            if [ -z "$DATA_ORIGIN" ]; then
-              echo "::error::IMPACT_DATA_BASE_URL must be a valid https:// URL"
-              exit 1
-            fi
-            sed -i "s|__IMPACT_DATA_BASE_URL__|${CLEAN_BASE_URL}|g" dist-impact/index.html
-            sed -i "s|connect-src 'self';|connect-src 'self' ${DATA_ORIGIN};|g" dist-impact/index.html
-          fi
+          python3 - <<'PY'
+          import datetime
+          import os
+          import pathlib
+          import re
+          import urllib.parse
 
-          if [ -n "$IMPACT_ARCHIVE_REPO" ]; then
-            if ! [[ "$IMPACT_ARCHIVE_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
-              echo "::error::Invalid IMPACT_ARCHIVE_REPO format: $IMPACT_ARCHIVE_REPO"
-              exit 1
-            fi
-            sed -i "s|__IMPACT_ARCHIVE_URL__|https://github.com/${IMPACT_ARCHIVE_REPO}|g" dist-impact/index.html
-          fi
+          dist_dir = pathlib.Path("dist-impact")
+          index_path = dist_dir / "index.html"
+          index_html = index_path.read_text(encoding="utf-8")
 
-          LASTMOD="$(date -u +%Y-%m-%d)"
-          sed -i "s|<loc>https://impact.mlsascp.prof/</loc>|<loc>https://impact.mlsascp.prof/</loc>\n    <lastmod>${LASTMOD}</lastmod>|" dist-impact/sitemap.xml
+          raw_base = os.environ.get("IMPACT_DATA_BASE_URL", "").strip().rstrip("/")
+          if raw_base:
+              parsed = urllib.parse.urlsplit(raw_base)
+              if parsed.scheme.lower() != "https" or not parsed.netloc:
+                  raise SystemExit("::error::IMPACT_DATA_BASE_URL must be a valid https:// URL")
+              data_origin = f"{parsed.scheme}://{parsed.netloc}"
+              index_html = index_html.replace("__IMPACT_DATA_BASE_URL__", raw_base)
+              index_html = index_html.replace("connect-src 'self';", f"connect-src 'self' {data_origin};", 1)
+
+          archive_repo = os.environ.get("IMPACT_ARCHIVE_REPO", "").strip()
+          if archive_repo:
+              if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", archive_repo):
+                  raise SystemExit(f"::error::Invalid IMPACT_ARCHIVE_REPO format: {archive_repo}")
+              index_html = index_html.replace("__IMPACT_ARCHIVE_URL__", f"https://github.com/{archive_repo}")
+
+          index_path.write_text(index_html, encoding="utf-8")
+
+          sitemap_path = dist_dir / "sitemap.xml"
+          sitemap_xml = sitemap_path.read_text(encoding="utf-8")
+          lastmod = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+          sitemap_xml = sitemap_xml.replace(
+              "<loc>https://impact.mlsascp.prof/</loc>",
+              f"<loc>https://impact.mlsascp.prof/</loc>\n    <lastmod>{lastmod}</lastmod>",
+              1,
+          )
+          sitemap_path.write_text(sitemap_xml, encoding="utf-8")
+          PY
           printf '%s\n' "$IMPACT_CNAME" > dist-impact/CNAME
           touch dist-impact/.nojekyll
 

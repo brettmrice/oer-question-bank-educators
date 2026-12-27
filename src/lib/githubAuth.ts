@@ -66,6 +66,18 @@ function getModeSessionKeys(): { idbKey: string; storageKey: string } {
     : { idbKey: SESSION_KEY, storageKey: SESSION_STORAGE_KEY };
 }
 
+function clearTransientOAuthStorage(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.removeItem(OAUTH_STATE_STORAGE_KEY);
+    window.sessionStorage.removeItem(OAUTH_SHARED_DEVICE_KEY);
+    window.sessionStorage.removeItem(OAUTH_PKCE_VERIFIER_KEY);
+    window.sessionStorage.removeItem(PENDING_JOIN_CODE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function consumePendingJoinCode(): string {
   if (typeof window === 'undefined') return '';
   try {
@@ -373,12 +385,18 @@ export async function hydrateSharedGitHubSession(): Promise<GitHubSession | null
   if (!res.ok) {
     return null;
   }
-  let payload: { access_token?: string | null; scope?: string; scope_restricted?: boolean };
+  let payload: {
+    access_token?: string | null;
+    scope?: string;
+    scope_restricted?: boolean;
+    sharedDevice?: unknown;
+  };
   try {
     payload = (await res.json()) as {
       access_token?: string | null;
       scope?: string;
       scope_restricted?: boolean;
+      sharedDevice?: unknown;
     };
   } catch {
     return null;
@@ -417,7 +435,7 @@ export async function hydrateSharedGitHubSession(): Promise<GitHubSession | null
     scopes: parsedScopes,
     verifiedEmails: viewer.verifiedEmails,
     connectedAt: new Date().toISOString(),
-    sharedDevice: false,
+    sharedDevice: Boolean((payload as { sharedDevice?: unknown }).sharedDevice),
   };
   await saveGitHubSession(session);
   return session;
@@ -446,7 +464,7 @@ export async function signOutGitHub(
     try {
       window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
       window.sessionStorage.removeItem(LEARNER_SESSION_STORAGE_KEY);
-      window.sessionStorage.removeItem(OAUTH_SHARED_DEVICE_KEY);
+      clearTransientOAuthStorage();
       window.localStorage.removeItem('giscus-session');
     } catch {
       // ignore storage errors
@@ -534,10 +552,11 @@ export function buildGitHubAuthorizeUrl(options: {
   };
 }
 
-export function startGitHubOAuthFlow(options: {
+export async function startGitHubOAuthFlow(options: {
   sharedDevice?: boolean;
   elevateScopes?: boolean;
-} = {}): void {
+  onError?: (message: string) => void;
+} = {}): Promise<void> {
   const navigate = (url: string) => {
     window.location.assign(url);
   };
@@ -554,25 +573,37 @@ export function startGitHubOAuthFlow(options: {
       // ignore storage restriction errors
     }
   }
-  void createPkcePair()
-    .then((pkce) => {
-      if (pkce && typeof window !== 'undefined') {
-        try {
-          window.sessionStorage.setItem(OAUTH_PKCE_VERIFIER_KEY, pkce.verifier);
-        } catch {
-          // ignore storage restriction errors
-        }
+  try {
+    const pkce = await createPkcePair();
+    if (!pkce) {
+      throw new Error(
+        'GitHub sign-in requires browser WebCrypto PKCE support (HTTPS or localhost).',
+      );
+    }
+    if (typeof window !== 'undefined') {
+      try {
+        window.sessionStorage.setItem(OAUTH_PKCE_VERIFIER_KEY, pkce.verifier);
+      } catch {
+        // ignore storage restriction errors
       }
-      const { url } = buildGitHubAuthorizeUrl({
-        elevateScopes: options.elevateScopes,
-        codeChallenge: pkce?.challenge,
-      });
-      navigate(url);
-    })
-    .catch(() => {
-      const { url } = buildGitHubAuthorizeUrl({ elevateScopes: options.elevateScopes });
-      navigate(url);
+    }
+    const { url } = buildGitHubAuthorizeUrl({
+      elevateScopes: options.elevateScopes,
+      codeChallenge: pkce.challenge,
     });
+    navigate(url);
+  } catch (err) {
+    clearTransientOAuthStorage();
+    const message =
+      err instanceof Error
+        ? err.message
+        : 'Unable to initialize secure GitHub OAuth PKCE flow.';
+    if (options.onError) {
+      options.onError(message);
+      return;
+    }
+    throw new Error(message);
+  }
 }
 
 export interface OAuthCallbackResult {
@@ -622,11 +653,7 @@ export async function completeGitHubOAuthCallback(
     };
 
     if (oauthError) {
-      try {
-        window.sessionStorage.removeItem(OAUTH_STATE_STORAGE_KEY);
-      } catch {
-        // ignore storage errors
-      }
+      clearTransientOAuthStorage();
       clearQueryParams();
       return {
         handled: true,
@@ -647,6 +674,7 @@ export async function completeGitHubOAuthCallback(
     }
 
     if (!expectedState || !state || state !== expectedState) {
+      clearTransientOAuthStorage();
       clearQueryParams();
       return {
         handled: true,
@@ -656,6 +684,7 @@ export async function completeGitHubOAuthCallback(
 
     const cfg = getGitHubConfig();
     if (!cfg.oauthRelayUrl) {
+      clearTransientOAuthStorage();
       clearQueryParams();
       return {
         handled: true,
@@ -700,6 +729,7 @@ export async function completeGitHubOAuthCallback(
       };
 
       if (!relayRes.ok || !tokenPayload.access_token) {
+        clearTransientOAuthStorage();
         clearQueryParams();
         return {
           handled: true,
@@ -731,6 +761,7 @@ export async function completeGitHubOAuthCallback(
       clearQueryParams();
       return { handled: true, session };
     } catch (err) {
+      clearTransientOAuthStorage();
       clearQueryParams();
       return {
         handled: true,

@@ -1,6 +1,11 @@
 import 'fake-indexeddb/auto';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { db } from '@/lib/db';
+import {
+  db,
+  resetCurrentLocalSessionIdForTests,
+  setActiveWorkspaceScope,
+} from '@/lib/db';
+import { deleteAdaptiveAttempt, saveAdaptiveAttempt } from '@/lib/adaptiveStore';
 import { clonePrebuiltToWorkspace, encodePrebuiltHashUrl, parsePrebuiltLocationHash } from '@/lib/prebuiltShare';
 import {
   addQuestionsToQuiz,
@@ -8,6 +13,7 @@ import {
   addQuizSection,
   buildMarkQueryConstraint,
   bulkGroupQuizQuestions,
+  clearWorkspaceDirty,
   createQuiz,
   deleteQuiz,
   deleteQuizGroup,
@@ -18,11 +24,15 @@ import {
   exportWorkspaceBackupJson,
   getActiveQuizId,
   getBackupStatus,
+  getLastSyncedRemoteAt,
   hasDuplicateQuizName,
+  hasUnsyncedWorkspaceEdits,
   importWorkspaceBackupJson,
+  importWorkspacePayload,
   isQuestionMarked,
   listQuizzes,
   makeUniqueQuizName,
+  markWorkspaceDirty,
   moveQuizQuestion,
   normalizeQuizName,
   NOTE_MAX_LENGTH,
@@ -35,6 +45,8 @@ import {
   updateQuizGroup,
   updateQuizSection,
 } from '@/lib/quizStore';
+import { deleteRemixedQuestion, saveRemixedQuestion } from '@/lib/remixStore';
+import { DEFAULT_FILTERS } from '@/types/question';
 
 describe('quizStore', () => {
   beforeEach(async () => {
@@ -446,4 +458,155 @@ describe('quizStore', () => {
     expect(rmx?.question.difficulty).toBe(10);
     expect(rmx?.question.options[0].weight).toBe(100);
   });
+
+  it('tracks workspaceDirty across quizStore, remixStore, and adaptiveStore mutators and clears on replace', async () => {
+    setActiveWorkspaceScope('local');
+    resetCurrentLocalSessionIdForTests('session_a');
+    expect(await hasUnsyncedWorkspaceEdits()).toBe(false);
+
+    const qz = await createQuiz('Dirty Check Quiz', '', { questionIds: ['q_1', 'q_2'] });
+    expect(await hasUnsyncedWorkspaceEdits()).toBe(true);
+
+    await clearWorkspaceDirty('2026-12-27T12:00:00.000Z');
+    expect(await hasUnsyncedWorkspaceEdits()).toBe(false);
+    expect(await getLastSyncedRemoteAt()).toBe('2026-12-27T12:00:00.000Z');
+
+    // Local session stamp must update across all quiz mutators
+    resetCurrentLocalSessionIdForTests('session_b');
+    const added = await addQuestionsToQuiz(qz.id, ['q_3']);
+    expect(added.quiz?.localSessionId).toBe('session_b');
+    expect(await hasUnsyncedWorkspaceEdits()).toBe(true);
+
+    await clearWorkspaceDirty();
+    resetCurrentLocalSessionIdForTests('session_c');
+    const reordered = await reorderQuizQuestion(qz.id, 0, 1);
+    expect(reordered?.localSessionId).toBe('session_c');
+    expect(await hasUnsyncedWorkspaceEdits()).toBe(true);
+
+    await clearWorkspaceDirty();
+    const swapped = await swapQuizQuestion(qz.id, 'q_3', 'q_4');
+    expect(swapped?.localSessionId).toBe('session_c');
+    expect(await hasUnsyncedWorkspaceEdits()).toBe(true);
+
+    await clearWorkspaceDirty();
+    const sec = await addQuizSection(qz.id, { title: 'Section 1' });
+    expect(sec.quiz?.localSessionId).toBe('session_c');
+    expect(await hasUnsyncedWorkspaceEdits()).toBe(true);
+
+    await clearWorkspaceDirty();
+    const removed = await removeQuestionFromQuizHelper(qz.id, 'q_4');
+    expect(removed?.localSessionId).toBe('session_c');
+    expect(await hasUnsyncedWorkspaceEdits()).toBe(true);
+
+    // remixStore mutators mark dirty
+    await clearWorkspaceDirty();
+    const remix = await saveRemixedQuestion({
+      parentQuestionId: 'q_1',
+      remixedFromId: 'q_1',
+      question: {
+        displayId: 'CH-1',
+        disciplineCode: 'CH',
+        disciplineName: 'Chemistry',
+        topicCode: 'CH_01',
+        topicName: 'Electrolytes',
+        taxonomicCode: 'CH_01-A',
+        ascpSubtopic: 'Sub',
+        leafTopic: 'Leaf',
+        ascpPath: 'Chemistry > Electrolytes',
+        subsetTags: [],
+        bloomLevel: 'AP',
+        difficulty: 5,
+        difficultyRationale: '',
+        questionType: 'MC',
+        objective: 'Obj',
+        questionText: 'Stem?',
+        options: [{ label: 'A', text: 'Ans', weight: 100, feedback: 'FB' }],
+        hint: '',
+        similarIds: [],
+        sourceFiles: [],
+      },
+    });
+    expect(await hasUnsyncedWorkspaceEdits()).toBe(true);
+    await clearWorkspaceDirty();
+    await deleteRemixedQuestion(remix.id);
+    expect(await hasUnsyncedWorkspaceEdits()).toBe(true);
+
+    // adaptiveStore mutators mark dirty
+    await clearWorkspaceDirty();
+    await saveAdaptiveAttempt({
+      id: 'adp_dirty_1',
+      catalogId: 'cat_1',
+      title: 'Adaptive',
+      mode: 'tutor',
+      presetId: 'quick',
+      totalQuestions: 10,
+      timeLimitSeconds: null,
+      remainingSeconds: null,
+      elapsedSeconds: 0,
+      status: 'in_progress',
+      disciplineSchedule: ['CH'],
+      items: [],
+      currentIndex: 0,
+      currentTheta: 0,
+      currentSe: 1,
+      startedAt: '2026-12-27T00:00:00.000Z',
+      updatedAt: '2026-12-27T00:00:00.000Z',
+    });
+    expect(await hasUnsyncedWorkspaceEdits()).toBe(true);
+    await clearWorkspaceDirty();
+    await deleteAdaptiveAttempt('adp_dirty_1');
+    expect(await hasUnsyncedWorkspaceEdits()).toBe(true);
+
+    // replace import clears workspaceDirty and validates savedQuestions & semanticSearchHistory
+    await markWorkspaceDirty();
+    await importWorkspacePayload(
+      {
+        quizzes: [],
+        savedQuestions: [
+          {
+            questionId: 'q_valid',
+            bookmarkedAt: '2026-12-27T00:00:00.000Z',
+            personalNote: `  ${'a'.repeat(NOTE_MAX_LENGTH + 30)}  `,
+            rating: 'invalid' as unknown as 'good',
+          },
+        ],
+        semanticSearchHistory: [
+          {
+            id: '',
+            prompt: 'bad',
+            resultCount: 1,
+            filters: DEFAULT_FILTERS,
+            activeSemanticShards: [],
+            timestamp: 1,
+          },
+          {
+            id: 'sh_1',
+            prompt: 'electrolyte imbalance',
+            resultCount: -5,
+            filters: DEFAULT_FILTERS,
+            activeSemanticShards: ['CH_01', 123 as unknown as string],
+            timestamp: Number.NaN,
+            note: `  ${'n'.repeat(NOTE_MAX_LENGTH + 10)} `,
+          },
+        ],
+      },
+      'replace',
+    );
+    expect(await hasUnsyncedWorkspaceEdits()).toBe(false);
+    const savedBm = await db.savedQuestions.get('q_valid');
+    expect(savedBm?.rating).toBeNull();
+    expect(savedBm?.personalNote.length).toBe(NOTE_MAX_LENGTH);
+
+    const history = await db.semanticSearchHistory.toArray();
+    expect(history).toHaveLength(1);
+    expect(history[0].id).toBe('sh_1');
+    expect(history[0].resultCount).toBe(0);
+    expect(history[0].activeSemanticShards).toEqual(['CH_01']);
+    expect(history[0].note?.length).toBe(NOTE_MAX_LENGTH);
+  });
 });
+
+async function removeQuestionFromQuizHelper(quizId: string, questionId: string) {
+  const { removeQuestionFromQuiz } = await import('@/lib/quizStore');
+  return removeQuestionFromQuiz(quizId, questionId);
+}

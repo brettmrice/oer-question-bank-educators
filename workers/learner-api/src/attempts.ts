@@ -9,6 +9,7 @@ import type {
   VerifiedGitHubUser,
 } from './types';
 import {
+  D1_IN_CHUNK_SIZE,
   DUE_DATE_GRACE_MS,
   canRevealFeedback,
   checkRateLimit,
@@ -345,6 +346,107 @@ function extractAnswerKeyFromOverrides(rawPayload: Record<string, unknown>): Ass
   return key;
 }
 
+function gradeSubmittedItems(
+  submittedItems: AttemptItemPayload[],
+  answerKey: AssignmentAnswerKeyMap,
+  hasExplicitAnswerKey: boolean,
+  expectation: AssignmentDeliveryExpectation,
+  revealKey: boolean,
+): {
+  gradedItems: AttemptItemPayload[];
+  effectiveTotal: number;
+  effectiveCorrect: number;
+  effectiveScorePct: number;
+} {
+  const seenQids = new Set<string>();
+  const groupPickedCounts = new Map<string, number>();
+  const gradedItems: AttemptItemPayload[] = [];
+  let gradedCorrect = 0;
+  let earnedPoints = 0;
+  let submittedMaxPoints = 0;
+
+  for (const item of submittedItems) {
+    if (!item || typeof item.questionId !== 'string') continue;
+    const qid = item.questionId.trim();
+    if (!qid || seenQids.has(qid)) continue;
+    if (expectation.allowedQuestionIds.size > 0 && !expectation.allowedQuestionIds.has(qid)) {
+      continue;
+    }
+
+    let weight = expectation.pointWeights.get(qid) ?? 1;
+    if (expectation.hasStructuredContent) {
+      if (!expectation.standaloneQuestionIds.has(qid)) {
+        const matchedGroup = expectation.groups.find(
+          (grp) =>
+            grp.questionIds.has(qid) &&
+            (groupPickedCounts.get(grp.id) ?? 0) < grp.pickCount,
+        );
+        if (!matchedGroup) {
+          continue;
+        }
+        groupPickedCounts.set(
+          matchedGroup.id,
+          (groupPickedCounts.get(matchedGroup.id) ?? 0) + 1,
+        );
+        // Match frontend getQuestionEffectivePoints: group.points always overrides customPoints[qid].
+        weight = matchedGroup.pointsPerQuestion;
+      }
+    }
+
+    seenQids.add(qid);
+
+    const selected = normalizeSelectedOption(item.selectedOption);
+    const expected = answerKey[qid];
+    let isCorrect: boolean;
+    if (expected) {
+      const normExpected = normalizeSelectedOption(expected) ?? expected.trim().toUpperCase();
+      isCorrect = selected !== null && selected === normExpected;
+    } else if (hasExplicitAnswerKey) {
+      isCorrect = false;
+    } else {
+      // Legacy pre-0003 assignment without answer_key_json and without override for this QID.
+      isCorrect = Boolean(item.isCorrect === true && selected !== null);
+    }
+
+    submittedMaxPoints += weight;
+    if (isCorrect) {
+      gradedCorrect += 1;
+      earnedPoints += weight;
+    }
+
+    gradedItems.push({
+      ...item,
+      questionId: qid,
+      selectedOption: selected,
+      isCorrect,
+      correctOption: revealKey && expected ? expected : '',
+    });
+  }
+
+  const effectiveTotal =
+    expectation.expectedDeliveredCount > 0
+      ? expectation.expectedDeliveredCount
+      : gradedItems.length;
+  const denomPoints =
+    expectation.expectedMaxPoints > 0
+      ? expectation.expectedMaxPoints
+      : submittedMaxPoints;
+  const effectiveCorrect = Math.min(gradedCorrect, effectiveTotal);
+  const effectiveScorePct =
+    effectiveTotal > 0 && denomPoints > 0
+      ? Math.max(0, Math.min(100, Number(((earnedPoints / denomPoints) * 100).toFixed(2))))
+      : 0;
+
+  return { gradedItems, effectiveTotal, effectiveCorrect, effectiveScorePct };
+}
+
+function isValidArchivedAtValue(val: unknown): val is string | null {
+  if (val === null) return true;
+  if (typeof val !== 'string') return false;
+  const trimmed = val.trim();
+  return trimmed.length > 0 && trimmed.length <= 64 && Number.isFinite(Date.parse(trimmed));
+}
+
 export async function upsertAttemptRecord(
   env: LearnerApiEnv,
   user: VerifiedGitHubUser,
@@ -397,27 +499,32 @@ export async function upsertAttemptRecord(
   if (existing && existing.status === 'completed' && existing.assignment_id !== null) {
     const incomingPayload = (body.payload ?? {}) as Record<string, unknown>;
     const existingPayload = safeParseJson<Record<string, unknown>>(existing.payload_json, {});
-    const isArchiveOnlyUpdate =
+    const hasArchivedAtProp = Object.prototype.hasOwnProperty.call(incomingPayload, 'archivedAt');
+    if (
       body.status === 'completed' &&
-      Object.prototype.hasOwnProperty.call(incomingPayload, 'archivedAt') &&
-      incomingPayload.archivedAt !== existingPayload.archivedAt &&
+      hasArchivedAtProp &&
       body.totalQuestions === existing.total_questions &&
-      body.correctCount === existing.correct_count;
-    if (isArchiveOnlyUpdate) {
-      const mergedPayload = { ...existingPayload, archivedAt: incomingPayload.archivedAt ?? null };
-      await db
-        .prepare(`UPDATE learner_attempts SET payload_json = ?, updated_at = ? WHERE id = ?`)
-        .bind(JSON.stringify(mergedPayload), updatedAt, attemptId)
-        .run();
-      return {
-        ok: true,
-        autoSharedCourseIds: [],
-        graded: {
-          totalQuestions: existing.total_questions,
-          correctCount: existing.correct_count,
-          scorePct: existing.score_pct,
-        },
-      };
+      body.correctCount === existing.correct_count
+    ) {
+      if (!isValidArchivedAtValue(incomingPayload.archivedAt)) {
+        return { ok: false, error: 'invalid_archived_at', status: 400 };
+      }
+      if (incomingPayload.archivedAt !== existingPayload.archivedAt) {
+        const mergedPayload = { ...existingPayload, archivedAt: incomingPayload.archivedAt ?? null };
+        await db
+          .prepare(`UPDATE learner_attempts SET payload_json = ?, updated_at = ? WHERE id = ?`)
+          .bind(JSON.stringify(mergedPayload), updatedAt, attemptId)
+          .run();
+        return {
+          ok: true,
+          autoSharedCourseIds: [],
+          graded: {
+            totalQuestions: existing.total_questions,
+            correctCount: existing.correct_count,
+            scorePct: existing.score_pct,
+          },
+        };
+      }
     }
     return { ok: false, error: 'completed_assignment_immutable', status: 409 };
   }
@@ -585,14 +692,11 @@ export async function upsertAttemptRecord(
       }
     }
 
-    if (
+    const isTimedOverLimit =
       body.status === 'completed' &&
       typeof asg.time_limit_seconds === 'number' &&
       asg.time_limit_seconds > 0 &&
-      effectiveElapsed > asg.time_limit_seconds + TIME_LIMIT_GRACE_SECONDS
-    ) {
-      return { ok: false, error: 'time_limit_exceeded', status: 422 };
-    }
+      effectiveElapsed > asg.time_limit_seconds + TIME_LIMIT_GRACE_SECONDS;
 
     // Authoritative server-side grading using stored answer_key_json + override weights fallback.
     // Runs on every completed assigned attempt — including empty items arrays — and deduplicates QIDs.
@@ -614,100 +718,84 @@ export async function upsertAttemptRecord(
         Object.keys(overrideMap).length > 0 ||
         expectation.allowedQuestionIds.size > 0;
 
-      if (hasAnyGradingKey) {
-        const duePassed =
-          asg.due_at !== null &&
-          Number.isFinite(Date.parse(asg.due_at)) &&
-          nowMs > Date.parse(asg.due_at) + DUE_DATE_GRACE_MS;
-        const hasMoreExamAttempts =
-          asg.mode === 'exam' &&
-          !duePassed &&
-          asgMaxAttempts !== null &&
-          completedCountBeforeThis + 1 < asgMaxAttempts;
-        const revealKey =
-          canRevealFeedback(asg.feedback_policy, asg.due_at, nowMs) && !hasMoreExamAttempts;
-        const submittedItems = effectiveItems ?? [];
-        const seenQids = new Set<string>();
-        const groupPickedCounts = new Map<string, number>();
-        const gradedItems: AttemptItemPayload[] = [];
-        let gradedCorrect = 0;
-        let earnedPoints = 0;
-        let submittedMaxPoints = 0;
+      const duePassed =
+        asg.due_at !== null &&
+        Number.isFinite(Date.parse(asg.due_at)) &&
+        nowMs > Date.parse(asg.due_at) + DUE_DATE_GRACE_MS;
+      const hasMoreExamAttempts =
+        asg.mode === 'exam' &&
+        !duePassed &&
+        asgMaxAttempts !== null &&
+        completedCountBeforeThis + 1 < asgMaxAttempts;
+      const revealKey =
+        canRevealFeedback(asg.feedback_policy, asg.due_at, nowMs) && !hasMoreExamAttempts;
 
-        for (const item of submittedItems) {
-          if (!item || typeof item.questionId !== 'string') continue;
-          const qid = item.questionId.trim();
-          if (!qid || seenQids.has(qid)) continue;
-          if (expectation.allowedQuestionIds.size > 0 && !expectation.allowedQuestionIds.has(qid)) {
-            continue;
+      if (isTimedOverLimit) {
+        if (existing && existing.status === 'in_progress') {
+          const existingPayload = safeParseJson<Record<string, unknown>>(existing.payload_json, {});
+          const existingSavedItems = Array.isArray(existingPayload.items)
+            ? (existingPayload.items as AttemptItemPayload[]).map((item) => ({ ...item }))
+            : [];
+          let finalTotal = existing.total_questions;
+          let finalCorrect = 0;
+          let finalScorePct: number | null = 0;
+          const finalizedPayload: Record<string, unknown> = { ...existingPayload };
+          if (hasAnyGradingKey) {
+            const graded = gradeSubmittedItems(
+              existingSavedItems,
+              answerKey,
+              hasExplicitAnswerKey,
+              expectation,
+              revealKey,
+            );
+            finalizedPayload.items = graded.gradedItems;
+            finalTotal = graded.effectiveTotal;
+            finalCorrect = graded.effectiveCorrect;
+            finalScorePct = graded.effectiveScorePct;
           }
-
-          let weight = expectation.pointWeights.get(qid) ?? 1;
-          if (expectation.hasStructuredContent) {
-            if (!expectation.standaloneQuestionIds.has(qid)) {
-              const matchedGroup = expectation.groups.find(
-                (grp) =>
-                  grp.questionIds.has(qid) &&
-                  (groupPickedCounts.get(grp.id) ?? 0) < grp.pickCount,
-              );
-              if (!matchedGroup) {
-                continue;
-              }
-              groupPickedCounts.set(
-                matchedGroup.id,
-                (groupPickedCounts.get(matchedGroup.id) ?? 0) + 1,
-              );
-              // Match frontend getQuestionEffectivePoints: group.points always overrides customPoints[qid].
-              weight = matchedGroup.pointsPerQuestion;
-            }
-          }
-
-          seenQids.add(qid);
-
-          const selected = normalizeSelectedOption(item.selectedOption);
-          const expected = answerKey[qid];
-          let isCorrect: boolean;
-          if (expected) {
-            const normExpected = normalizeSelectedOption(expected) ?? expected.trim().toUpperCase();
-            isCorrect = selected !== null && selected === normExpected;
-          } else if (hasExplicitAnswerKey) {
-            isCorrect = false;
-          } else {
-            // Legacy pre-0003 assignment without answer_key_json and without override for this QID.
-            isCorrect = Boolean(item.isCorrect === true && selected !== null);
-          }
-
-          submittedMaxPoints += weight;
-          if (isCorrect) {
-            gradedCorrect += 1;
-            earnedPoints += weight;
-          }
-
-          gradedItems.push({
-            ...item,
-            questionId: qid,
-            selectedOption: selected,
-            isCorrect,
-            correctOption: revealKey && expected ? expected : '',
-          });
+          await db.batch([
+            db
+              .prepare(
+                `UPDATE learner_attempts
+                 SET status = 'completed', total_questions = ?, correct_count = ?, score_pct = ?,
+                     elapsed_seconds = ?, completed_at = ?, updated_at = ?, payload_json = ?
+                 WHERE id = ? AND status = 'in_progress'`,
+              )
+              .bind(
+                finalTotal,
+                finalCorrect,
+                finalScorePct,
+                effectiveElapsed,
+                now,
+                now,
+                JSON.stringify(finalizedPayload),
+                attemptId,
+              ),
+            db
+              .prepare(
+                `INSERT INTO shared_attempts (id, attempt_id, course_id, learner_github_id, assignment_id, shared_at, share_source)
+                 VALUES (?, ?, ?, ?, ?, ?, 'assignment')
+                 ON CONFLICT(attempt_id, course_id) DO NOTHING`,
+              )
+              .bind(randomId('shr'), attemptId, asg.course_id, user.githubId, asg.id, now),
+          ]);
         }
+        return { ok: false, error: 'time_limit_exceeded', status: 422 };
+      }
 
-        effectiveItems = gradedItems;
-        payloadCopy.items = gradedItems;
-
-        effectiveTotal =
-          expectation.expectedDeliveredCount > 0
-            ? expectation.expectedDeliveredCount
-            : gradedItems.length;
-        const denomPoints =
-          expectation.expectedMaxPoints > 0
-            ? expectation.expectedMaxPoints
-            : submittedMaxPoints;
-        effectiveCorrect = Math.min(gradedCorrect, effectiveTotal);
-        effectiveScorePct =
-          effectiveTotal > 0 && denomPoints > 0
-            ? Math.max(0, Math.min(100, Number(((earnedPoints / denomPoints) * 100).toFixed(2))))
-            : 0;
+      if (hasAnyGradingKey) {
+        const graded = gradeSubmittedItems(
+          effectiveItems ?? [],
+          answerKey,
+          hasExplicitAnswerKey,
+          expectation,
+          revealKey,
+        );
+        effectiveItems = graded.gradedItems;
+        payloadCopy.items = graded.gradedItems;
+        effectiveTotal = graded.effectiveTotal;
+        effectiveCorrect = graded.effectiveCorrect;
+        effectiveScorePct = graded.effectiveScorePct;
       }
     }
   }
@@ -955,34 +1043,132 @@ export async function handleAttemptsRoute(
       sharesByAttempt.set(s.attempt_id, list);
     }
 
-    const attempts = results.map((row) => ({
-      id: row.id,
-      kind: row.kind,
-      sourceType: row.source_type,
-      sourceId: row.source_id,
-      assignmentId: row.assignment_id,
-      title: row.title,
-      mode: row.mode,
-      status: row.status,
-      totalQuestions: row.total_questions,
-      correctCount: row.correct_count,
-      scorePct: row.score_pct,
-      adaptiveScore: row.adaptive_score,
-      adaptiveTheta: row.adaptive_theta,
-      elapsedSeconds: row.elapsed_seconds,
-      startedAt: row.started_at,
-      completedAt: row.completed_at,
-      updatedAt: row.updated_at,
-      payload: safeParseJson(row.payload_json, {}),
-      shares: (sharesByAttempt.get(row.id as string) ?? []).map((s) => ({
-        shareId: s.id,
-        courseId: s.course_id,
-        courseTitle: s.course_title,
-        assignmentId: s.assignment_id,
-        sharedAt: s.shared_at,
-        shareSource: s.share_source,
-      })),
-    }));
+    const assignmentIds = Array.from(
+      new Set(
+        results
+          .map((r) => (typeof r.assignment_id === 'string' && r.assignment_id ? r.assignment_id : null))
+          .filter((x): x is string => x !== null),
+      ),
+    );
+    const assignmentMetaById = new Map<
+      string,
+      {
+        id: string;
+        feedback_policy: string;
+        due_at: string | null;
+        mode: string;
+        max_attempts: number | null;
+      }
+    >();
+    const completedCountByAsg = new Map<string, number>();
+    const activeInProgressAsgIds = new Set<string>();
+
+    if (assignmentIds.length > 0) {
+      for (let i = 0; i < assignmentIds.length; i += D1_IN_CHUNK_SIZE) {
+        const chunk = assignmentIds.slice(i, i + D1_IN_CHUNK_SIZE);
+        const placeholders = chunk.map(() => '?').join(', ');
+        const { results: asgRows } = await db
+          .prepare(
+            `SELECT id, feedback_policy, due_at, mode, max_attempts
+             FROM assignments WHERE id IN (${placeholders})`,
+          )
+          .bind(...chunk)
+          .all<{
+            id: string;
+            feedback_policy: string;
+            due_at: string | null;
+            mode: string;
+            max_attempts: number | null;
+          }>();
+        for (const a of asgRows) {
+          assignmentMetaById.set(String(a.id), a);
+        }
+      }
+
+      const { results: attemptStateRows } = await db
+        .prepare(
+          `SELECT assignment_id, status, COUNT(*) AS cnt FROM learner_attempts
+           WHERE learner_github_id = ? AND assignment_id IS NOT NULL
+           GROUP BY assignment_id, status`,
+        )
+        .bind(user.githubId)
+        .all<{ assignment_id: string; status: string; cnt: number }>();
+      for (const stateRow of attemptStateRows) {
+        const aid = String(stateRow.assignment_id);
+        if (stateRow.status === 'completed') {
+          completedCountByAsg.set(aid, Number(stateRow.cnt ?? 0));
+        } else if (stateRow.status === 'in_progress' && Number(stateRow.cnt ?? 0) > 0) {
+          activeInProgressAsgIds.add(aid);
+        }
+      }
+    }
+
+    const nowMs = Date.now();
+    const attempts = results.map((row) => {
+      let parsedPayload = safeParseJson<Record<string, unknown>>(row.payload_json, {});
+      if (typeof row.assignment_id === 'string' && row.assignment_id) {
+        const aid = row.assignment_id;
+        const asgMeta = assignmentMetaById.get(aid);
+        let shouldRedact = true;
+        if (asgMeta) {
+          const completedCount = completedCountByAsg.get(aid) ?? 0;
+          const hasActiveAttempt = activeInProgressAsgIds.has(aid);
+          const maxAtt =
+            typeof asgMeta.max_attempts === 'number' && asgMeta.max_attempts > 0
+              ? asgMeta.max_attempts
+              : null;
+          const duePassed =
+            typeof asgMeta.due_at === 'string' &&
+            Number.isFinite(Date.parse(asgMeta.due_at)) &&
+            nowMs > Date.parse(asgMeta.due_at) + DUE_DATE_GRACE_MS;
+          const hasRemainingAttempts = !duePassed && maxAtt !== null && completedCount < maxAtt;
+          const hideForExam =
+            asgMeta.mode === 'exam' &&
+            (completedCount === 0 || hasActiveAttempt || hasRemainingAttempts);
+          shouldRedact =
+            !canRevealFeedback(asgMeta.feedback_policy, asgMeta.due_at, nowMs) || hideForExam;
+        }
+        if (shouldRedact && Array.isArray(parsedPayload.items)) {
+          parsedPayload = {
+            ...parsedPayload,
+            items: parsedPayload.items.map((it) =>
+              it && typeof it === 'object'
+                ? { ...(it as Record<string, unknown>), isCorrect: null, correctOption: '' }
+                : it,
+            ),
+          };
+        }
+      }
+
+      return {
+        id: row.id,
+        kind: row.kind,
+        sourceType: row.source_type,
+        sourceId: row.source_id,
+        assignmentId: row.assignment_id,
+        title: row.title,
+        mode: row.mode,
+        status: row.status,
+        totalQuestions: row.total_questions,
+        correctCount: row.correct_count,
+        scorePct: row.score_pct,
+        adaptiveScore: row.adaptive_score,
+        adaptiveTheta: row.adaptive_theta,
+        elapsedSeconds: row.elapsed_seconds,
+        startedAt: row.started_at,
+        completedAt: row.completed_at,
+        updatedAt: row.updated_at,
+        payload: parsedPayload,
+        shares: (sharesByAttempt.get(row.id as string) ?? []).map((s) => ({
+          shareId: s.id,
+          courseId: s.course_id,
+          courseTitle: s.course_title,
+          assignmentId: s.assignment_id,
+          sharedAt: s.shared_at,
+          shareSource: s.share_source,
+        })),
+      };
+    });
 
     return json({ attempts }, 200, corsHeaders);
   }

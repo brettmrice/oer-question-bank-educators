@@ -40,8 +40,16 @@ sam deploy --guided
 
 During `sam deploy --guided`, supply:
 - `Ga4PropertyId`: your numeric GA4 property ID
+- `Ga4Timezone`: IANA timezone matching your GA4 property reporting timezone (default: `America/New_York`, passed as `GA4_TIMEZONE`)
 - `LearnerApiSummaryUrl`: `https://<your-learner-api>/api/telemetry/impact-summary` (optional; leave empty for GA4-only)
 - `StatsOrigin`: `https://impact.mlsascp.prof`
+- `MinCellThreshold`: small-cell suppression threshold applied across countries, US states, referring sources, events, top pages, and acquisition channels (default `1`)
+
+## Operational & Metric Notes
+
+- **Live Window Aggregation (`realtime.json`):** `windows['30m']` reports deduplicated active users from the GA4 Realtime API (`aggregation: "deduplicated"`). `windows['1h']`, `windows['12h']`, and `windows['24h']` sum 5-minute (`dateHourMinute`) or hourly (`dateHour`) portal buckets floored by shorter windows (`aggregation: "bucket_sum"`), so users active across multiple intervals or portals count per bucket.
+- **Credential Rotation:** SSM `SecureString` credentials (`GA4_CREDENTIALS_PARAM` and `LEARNER_API_TOKEN_PARAM`) are cached in-memory for 20 minutes and evicted immediately on `401`/`403`/`UNAUTHENTICATED` responses.
+- **Scheduler & Timeouts:** `StatsUpdaterFunction` runs with `Timeout: 60` and bounded GA4 report concurrency (`<= 8` concurrent requests). `RealtimeSchedule` sets `RetryPolicy: { MaximumRetryAttempts: 0 }` to avoid overlapping retry storms.
 
 ## Connect to GitHub Pages & Daily Archive
 

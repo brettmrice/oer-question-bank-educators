@@ -505,4 +505,113 @@ describe('LearnerExamRunner', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Back to History' }));
     expect(onExit).toHaveBeenCalledTimes(1);
   });
+
+  it('scores multi-select weight > 0 options in submitted local summary and preserves unchanged answeredAt timestamps', async () => {
+    const onSaveProgress = vi.fn().mockResolvedValue(undefined);
+    const onComplete = vi.fn().mockResolvedValue(undefined);
+    const initialAnsweredAt = '2026-12-20T09:00:00.000Z';
+    const multiQuestion: QuestionRecord = {
+      ...mockQuestions[0],
+      id: 'q_multi',
+      displayId: 'QM1',
+      questionText: 'Select both positive findings.',
+      options: [
+        { label: 'A', text: 'Finding A', weight: 50, feedback: 'A is part of the key.' },
+        { label: 'B', text: 'Finding B', weight: 50, feedback: 'B is part of the key.' },
+        { label: 'C', text: 'Finding C', weight: 0, feedback: 'C is incorrect.' },
+      ],
+    };
+    const secondQuestion: QuestionRecord = {
+      ...mockQuestions[0],
+      id: 'q_second',
+      displayId: 'Q2',
+      questionText: 'Second question stem?',
+    };
+    const resumeAttempt: LearnerAttemptRecord = {
+      id: 'att_multi_1',
+      kind: 'fixed',
+      sourceType: 'custom',
+      sourceId: null,
+      title: 'Multi-Select Quiz',
+      mode: 'tutor',
+      status: 'in_progress',
+      totalQuestions: 2,
+      correctCount: 1,
+      scorePct: null,
+      timeLimitSeconds: null,
+      remainingSeconds: null,
+      elapsedSeconds: 30,
+      currentIndex: 0,
+      items: [
+        {
+          index: 0,
+          questionId: 'q_multi',
+          disciplineCode: 'HE',
+          topicCode: 'HE_01',
+          bloomLevel: 'Apply',
+          difficulty: 3,
+          selectedOption: 'B, A',
+          correctOption: 'A,B',
+          isCorrect: true,
+          flagged: false,
+          eliminatedOptions: [],
+          timeSpentMs: 10000,
+          answeredAt: initialAnsweredAt,
+        },
+        {
+          index: 1,
+          questionId: 'q_second',
+          disciplineCode: 'HE',
+          topicCode: 'HE_01',
+          bloomLevel: 'Apply',
+          difficulty: 3,
+          selectedOption: null,
+          correctOption: 'A',
+          isCorrect: null,
+          flagged: false,
+          eliminatedOptions: [],
+          timeSpentMs: 0,
+        },
+      ],
+      startedAt: '2026-12-20T08:59:00.000Z',
+      completedAt: null,
+      updatedAt: '2026-12-20T09:00:10.000Z',
+    };
+
+    render(
+      <LearnerExamRunner
+        attemptId="att_multi_1"
+        title="Multi-Select Quiz"
+        mode="tutor"
+        sourceType="custom"
+        timeLimitSeconds={null}
+        questions={[multiQuestion, secondQuestion]}
+        resumeAttempt={resumeAttempt}
+        bookmarkedIds={new Set()}
+        onToggleBookmark={vi.fn()}
+        onSaveProgress={onSaveProgress}
+        onComplete={onComplete}
+        onExit={vi.fn()}
+      />,
+    );
+
+    // Move to Q2 without changing Q1 -> Q1 answeredAt must remain preserved
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    expect(onSaveProgress).toHaveBeenCalledTimes(1);
+    expect(onSaveProgress.mock.calls[0][0].items[0].answeredAt).toBe(initialAnsweredAt);
+
+    // Answer Q2 and finish -> local fallback summary counts multi-select weight > 0 as correct (2 / 2, 100%)
+    fireEvent.click(screen.getByText('Low ferritin'));
+    fireEvent.click(screen.getByRole('button', { name: 'Check Answer' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Finish & View Score Report' }));
+
+    await waitFor(() => {
+      expect(onComplete).toHaveBeenCalledTimes(1);
+    });
+    const completedRecord = onComplete.mock.calls[0][0] as LearnerAttemptRecord;
+    expect(completedRecord.items[0].answeredAt).toBe(initialAnsweredAt);
+    expect(completedRecord.items[1].answeredAt).toBeTruthy();
+    expect(screen.getByText('100%')).toBeInTheDocument();
+    expect(screen.getByText(/2 \/ 2 correct/)).toBeInTheDocument();
+  });
 });

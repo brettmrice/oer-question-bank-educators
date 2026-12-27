@@ -437,3 +437,32 @@ export const db: MlsOerDb = new Proxy(localDb, {
     return Reflect.set(active, prop, value, active);
   },
 });
+
+const WORKSPACE_DIRTY_KEY = 'workspaceDirty';
+const LAST_SYNCED_REMOTE_AT_KEY = 'lastSyncedRemoteAt';
+
+export async function markWorkspaceDirty(): Promise<void> {
+  await db.appState.put({ key: WORKSPACE_DIRTY_KEY, value: true });
+}
+
+export async function clearWorkspaceDirty(remoteUpdatedAt?: string | null): Promise<void> {
+  const puts: AppStateRecord[] = [{ key: WORKSPACE_DIRTY_KEY, value: false }];
+  if (remoteUpdatedAt !== undefined) {
+    if (remoteUpdatedAt === null) {
+      await db.appState.delete(LAST_SYNCED_REMOTE_AT_KEY);
+    } else {
+      puts.push({ key: LAST_SYNCED_REMOTE_AT_KEY, value: remoteUpdatedAt });
+    }
+  }
+  await db.appState.bulkPut(puts);
+}
+
+export async function hasUnsyncedWorkspaceEdits(): Promise<boolean> {
+  const row = await db.appState.get(WORKSPACE_DIRTY_KEY);
+  return row?.value === true;
+}
+
+export async function getLastSyncedRemoteAt(): Promise<string | null> {
+  const row = await db.appState.get(LAST_SYNCED_REMOTE_AT_KEY);
+  return typeof row?.value === 'string' && row.value.trim().length > 0 ? row.value : null;
+}

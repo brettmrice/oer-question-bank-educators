@@ -58,7 +58,7 @@ jobs:
       - name: Run ETL unit tests
         env:
           PYTHONPATH: .
-        run: pytest pipeline/tests/test_etl.py -v
+        run: pytest pipeline/tests/ -v
 
       - name: Build Parquet & Vector Shards (when source corpus is present)
         id: etl

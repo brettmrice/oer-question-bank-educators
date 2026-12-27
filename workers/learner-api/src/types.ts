@@ -47,6 +47,11 @@ export interface LearnerApiEnv {
   API_IP_RATE_LIMIT?: string;
   AUTH_VERIFY_RATE_LIMIT?: string;
   RATE_LIMITER?: RateLimiterBinding;
+  RATE_LIMITER_API_IP?: RateLimiterBinding;
+  RATE_LIMITER_AUTH?: RateLimiterBinding;
+  RATE_LIMITER_WRITE?: RateLimiterBinding;
+  RATE_LIMITER_MODERATE?: RateLimiterBinding;
+  RATE_LIMITER_SENSITIVE?: RateLimiterBinding;
 }
 
 export interface VerifiedGitHubUser {

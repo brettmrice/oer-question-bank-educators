@@ -69,21 +69,34 @@ export async function toggleQuestionBookmark(
   return nextBookmarked;
 }
 
-export async function updateMasteryForItems(
+async function applyMasteryForItemsInTx(
   items: LearnerAttemptItemRecord[],
   completedAtIso: string,
   targetDb = getActiveDb(),
 ): Promise<void> {
-  for (const item of items) {
-    if (!item.selectedOption || item.isCorrect === null) continue;
-    const prev = await targetDb.questionMastery.get(item.questionId);
+  const validItems = items.filter((item) => item.selectedOption && item.isCorrect !== null);
+  if (validItems.length === 0) return;
+
+  const uniqueIds = Array.from(new Set(validItems.map((item) => item.questionId)));
+  const existingRows = await targetDb.questionMastery.bulkGet(uniqueIds);
+  const workingMap = new Map<string, QuestionMasteryRecord>();
+  for (let i = 0; i < uniqueIds.length; i += 1) {
+    const row = existingRows[i];
+    if (row) {
+      workingMap.set(uniqueIds[i], row);
+    }
+  }
+
+  const updatedIds = new Set<string>();
+  for (const item of validItems) {
+    const prev = workingMap.get(item.questionId);
     const timesSeen = (prev?.timesSeen ?? 0) + 1;
     const timesCorrect = (prev?.timesCorrect ?? 0) + (item.isCorrect ? 1 : 0);
     const consecutiveCorrect = item.isCorrect ? (prev?.consecutiveCorrect ?? 0) + 1 : 0;
     const lastMissedAt = item.isCorrect ? (prev?.lastMissedAt ?? null) : completedAtIso;
     const nextReviewAt = computeNextReviewIso(consecutiveCorrect, completedAtIso);
 
-    await targetDb.questionMastery.put({
+    workingMap.set(item.questionId, {
       questionId: item.questionId,
       disciplineCode: item.disciplineCode || prev?.disciplineCode || 'UNKNOWN',
       topicCode: item.topicCode || prev?.topicCode || 'UNKNOWN',
@@ -97,7 +110,25 @@ export async function updateMasteryForItems(
       bookmarked: prev?.bookmarked ?? false,
       localSessionId: prev?.localSessionId ?? getCurrentLocalSessionId(),
     });
+    updatedIds.add(item.questionId);
   }
+
+  const recordsToPut = Array.from(updatedIds)
+    .map((id) => workingMap.get(id))
+    .filter((rec): rec is QuestionMasteryRecord => Boolean(rec));
+  if (recordsToPut.length > 0) {
+    await targetDb.questionMastery.bulkPut(recordsToPut);
+  }
+}
+
+export async function updateMasteryForItems(
+  items: LearnerAttemptItemRecord[],
+  completedAtIso: string,
+  targetDb = getActiveDb(),
+): Promise<void> {
+  await targetDb.transaction('rw', targetDb.questionMastery, async () => {
+    await applyMasteryForItemsInTx(items, completedAtIso, targetDb);
+  });
 }
 
 export async function saveLearnerAttempt(
@@ -115,13 +146,23 @@ export async function saveLearnerAttempt(
     localSessionId: attempt.localSessionId ?? getCurrentLocalSessionId(),
   };
 
-  await targetDb.learnerAttempts.put(record);
+  const willRemoteSync = Boolean(
+    options.syncRemote !== false && options.githubToken && isLearnerApiConfigured(),
+  );
+  const deferAssignedMastery = Boolean(isCompleted && record.assignmentId && willRemoteSync);
 
-  if (isCompleted) {
-    await updateMasteryForItems(record.items, record.completedAt ?? now, targetDb);
-  }
+  await targetDb.transaction(
+    'rw',
+    [targetDb.learnerAttempts, targetDb.questionMastery],
+    async () => {
+      await targetDb.learnerAttempts.put(record);
+      if (isCompleted && !deferAssignedMastery) {
+        await applyMasteryForItemsInTx(record.items, record.completedAt ?? now, targetDb);
+      }
+    },
+  );
 
-  if (options.syncRemote !== false && options.githubToken && isLearnerApiConfigured()) {
+  if (willRemoteSync && options.githubToken) {
     try {
       if (isCompleted && record.assignmentId) {
         await flushSyncQueue(options.githubToken).catch(() => undefined);
@@ -133,9 +174,21 @@ export async function saveLearnerAttempt(
         record.scorePct = res.graded.scorePct;
       }
       record.syncedAt = new Date().toISOString();
-      await targetDb.learnerAttempts.put(record);
+      await targetDb.transaction(
+        'rw',
+        [targetDb.learnerAttempts, targetDb.questionMastery],
+        async () => {
+          await targetDb.learnerAttempts.put(record);
+          if (deferAssignedMastery) {
+            await applyMasteryForItemsInTx(record.items, record.completedAt ?? now, targetDb);
+          }
+        },
+      );
     } catch (err) {
       if (isRetryableSyncError(err)) {
+        if (deferAssignedMastery) {
+          await updateMasteryForItems(record.items, record.completedAt ?? now, targetDb);
+        }
         await enqueueSyncMutation(
           `/api/attempts/${encodeURIComponent(record.id)}`,
           'PUT',
@@ -143,11 +196,17 @@ export async function saveLearnerAttempt(
         );
       } else if (record.assignmentId) {
         // Revert local state on authoritative server rejection (4xx) for assigned attempts.
-        if (prevRow) {
-          await targetDb.learnerAttempts.put(prevRow);
-        } else {
-          await targetDb.learnerAttempts.delete(record.id);
-        }
+        await targetDb.transaction(
+          'rw',
+          [targetDb.learnerAttempts, targetDb.questionMastery],
+          async () => {
+            if (prevRow) {
+              await targetDb.learnerAttempts.put(prevRow);
+            } else {
+              await targetDb.learnerAttempts.delete(record.id);
+            }
+          },
+        );
         throw err;
       }
     }
@@ -281,10 +340,12 @@ export async function syncAttemptsFromRemote(token: string): Promise<LearnerAtte
       remoteUpdated >= existing.updatedAt ||
       (record.shares?.length ?? 0) !== (existing.shares?.length ?? 0)
     ) {
-      await db.learnerAttempts.put(record);
-      if (record.status === 'completed' && (!existing || existing.status !== 'completed')) {
-        await updateMasteryForItems(record.items, record.completedAt ?? record.updatedAt);
-      }
+      await db.transaction('rw', [db.learnerAttempts, db.questionMastery], async () => {
+        await db.learnerAttempts.put(record);
+        if (record.status === 'completed' && (!existing || existing.status !== 'completed')) {
+          await applyMasteryForItemsInTx(record.items, record.completedAt ?? record.updatedAt);
+        }
+      });
     }
   }
   return listLearnerAttempts();
@@ -327,12 +388,14 @@ export async function setLearnerAttemptArchived(
       await upsertRemoteAttempt(options.githubToken, next);
       next.syncedAt = new Date().toISOString();
       await db.learnerAttempts.put(next);
-    } catch {
-      await enqueueSyncMutation(
-        `/api/attempts/${encodeURIComponent(next.id)}`,
-        'PUT',
-        serializeAttemptForApi(next),
-      );
+    } catch (err) {
+      if (isRetryableSyncError(err)) {
+        await enqueueSyncMutation(
+          `/api/attempts/${encodeURIComponent(next.id)}`,
+          'PUT',
+          serializeAttemptForApi(next),
+        );
+      }
     }
   }
 
@@ -350,8 +413,10 @@ export async function deleteLearnerAttempt(
   if (options.githubToken && isLearnerApiConfigured()) {
     try {
       await deleteRemoteAttempt(options.githubToken, attemptId);
-    } catch {
-      await enqueueSyncMutation(`/api/attempts/${encodeURIComponent(attemptId)}`, 'DELETE', {});
+    } catch (err) {
+      if (isRetryableSyncError(err)) {
+        await enqueueSyncMutation(`/api/attempts/${encodeURIComponent(attemptId)}`, 'DELETE', {});
+      }
     }
   }
 }

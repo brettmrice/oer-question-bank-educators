@@ -13,7 +13,6 @@ import {
   json,
   parseJsonBodyOrError,
   randomId,
-  redactAssignmentPayloadIfNeeded,
   safeParseJson,
   trimBounded,
 } from './utils';
@@ -348,16 +347,13 @@ export async function handleEducatorRoute(
   if (rosterMatch && request.method === 'GET') {
     const courseId = decodeURIComponent(rosterMatch[1]);
     const course = await env.DB.prepare(
-      `SELECT educator_github_id, educator_email, archived FROM courses WHERE id = ?`,
+      `SELECT educator_github_id, educator_email FROM courses WHERE id = ?`,
     )
       .bind(courseId)
-      .first<{ educator_github_id: number; educator_email: string; archived: number }>();
+      .first<{ educator_github_id: number; educator_email: string }>();
     if (!course) return json({ error: 'not_found' }, 404, corsHeaders);
     if (course.educator_github_id !== user.githubId) {
       return json({ error: 'forbidden' }, 403, corsHeaders);
-    }
-    if (course.archived === 1) {
-      return json({ error: 'course_archived' }, 409, corsHeaders);
     }
 
     const [{ results: learners }, { results: assignments }, { results: invites }] =
@@ -412,11 +408,7 @@ export async function handleEducatorRoute(
           maxAttempts: a.max_attempts,
           dueAt: a.due_at,
           feedbackPolicy: a.feedback_policy,
-          payload: redactAssignmentPayloadIfNeeded(
-            safeParseJson<Record<string, unknown>>(a.payload_json, {}),
-            a.feedback_policy,
-            a.due_at,
-          ),
+          payload: safeParseJson<Record<string, unknown>>(a.payload_json, {}),
           createdAt: a.created_at,
         })),
         invites: invites.map((inv) => ({
@@ -919,16 +911,13 @@ export async function handleEducatorRoute(
   if (courseAttemptsMatch && request.method === 'GET') {
     const courseId = decodeURIComponent(courseAttemptsMatch[1]);
     const course = await env.DB.prepare(
-      `SELECT educator_github_id, archived FROM courses WHERE id = ?`,
+      `SELECT educator_github_id FROM courses WHERE id = ?`,
     )
       .bind(courseId)
-      .first<{ educator_github_id: number; archived: number }>();
+      .first<{ educator_github_id: number }>();
     if (!course) return json({ error: 'not_found' }, 404, corsHeaders);
     if (course.educator_github_id !== user.githubId) {
       return json({ error: 'forbidden' }, 403, corsHeaders);
-    }
-    if (course.archived === 1) {
-      return json({ error: 'course_archived' }, 409, corsHeaders);
     }
 
     const { results } = await env.DB.prepare(

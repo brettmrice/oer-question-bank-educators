@@ -16,6 +16,9 @@ import type {
   VisitorOriginData,
 } from './types';
 
+const SSM_GA4_CACHE_TTL_MS = 20 * 60 * 1000;
+const GA4_MAX_CONCURRENT_REPORTS = 8;
+
 const TRACKED_EVENTS = [
   'quiz_export',
   'search_used',
@@ -25,6 +28,63 @@ const TRACKED_EVENTS = [
   'adaptive_exam_complete',
   'landing_portal_click',
 ];
+
+export const EXCLUDE_LOCAL_HOSTS_FILTER = {
+  notExpression: {
+    orGroup: {
+      expressions: [
+        {
+          filter: {
+            fieldName: 'hostName',
+            stringFilter: { matchType: 'EXACT', value: 'localhost', caseSensitive: false },
+          },
+        },
+        {
+          filter: {
+            fieldName: 'hostName',
+            stringFilter: { matchType: 'BEGINS_WITH', value: 'localhost:', caseSensitive: false },
+          },
+        },
+        {
+          filter: {
+            fieldName: 'hostName',
+            stringFilter: { matchType: 'EXACT', value: '127.0.0.1' },
+          },
+        },
+        {
+          filter: {
+            fieldName: 'hostName',
+            stringFilter: { matchType: 'BEGINS_WITH', value: '127.0.0.1:' },
+          },
+        },
+        {
+          filter: {
+            fieldName: 'hostName',
+            stringFilter: { matchType: 'EXACT', value: '0.0.0.0' },
+          },
+        },
+        {
+          filter: {
+            fieldName: 'hostName',
+            stringFilter: { matchType: 'BEGINS_WITH', value: '0.0.0.0:' },
+          },
+        },
+        {
+          filter: {
+            fieldName: 'hostName',
+            stringFilter: { matchType: 'EXACT', value: '::1' },
+          },
+        },
+        {
+          filter: {
+            fieldName: 'hostName',
+            stringFilter: { matchType: 'BEGINS_WITH', value: '[::1]' },
+          },
+        },
+      ],
+    },
+  },
+};
 
 interface ServiceAccountCredentials {
   client_email: string;
@@ -45,6 +105,41 @@ export interface Ga4ClientLike {
 
 let cachedClient: BetaAnalyticsDataClient | null = null;
 let cachedCredentialsParam: string | null = null;
+let cachedClientExpiresAt = 0;
+
+export function invalidateGa4ClientCache(): void {
+  cachedClient = null;
+  cachedCredentialsParam = null;
+  cachedClientExpiresAt = 0;
+}
+
+export function isGa4AuthError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { code?: unknown; status?: unknown; message?: unknown };
+  if (e.code === 16 || e.status === 401) return true;
+  const msg = typeof e.message === 'string' ? e.message : String(err);
+  return /\b(401|UNAUTHENTICATED|invalid_grant)\b/i.test(msg);
+}
+
+function createConcurrencyLimiter(maxConcurrent: number) {
+  let active = 0;
+  const queue: Array<() => void> = [];
+  return async function limit<T>(fn: () => Promise<T>): Promise<T> {
+    if (active >= maxConcurrent) {
+      await new Promise<void>((resolve) => {
+        queue.push(resolve);
+      });
+    }
+    active += 1;
+    try {
+      return await fn();
+    } finally {
+      active -= 1;
+      const next = queue.shift();
+      if (next) next();
+    }
+  };
+}
 
 function parseMetricInt(value: string | null | undefined): number {
   const num = Number(value ?? 0);
@@ -66,8 +161,16 @@ function formatGa4Date(raw: string | null | undefined): string {
 export async function getGa4Client(
   credentialsParamName: string,
   ssm: SSMClient = new SSMClient({}),
+  createClient: (credentials: ServiceAccountCredentials) => BetaAnalyticsDataClient = (
+    credentials,
+  ) => new BetaAnalyticsDataClient({ credentials }),
 ): Promise<BetaAnalyticsDataClient> {
-  if (cachedClient && cachedCredentialsParam === credentialsParamName) {
+  const now = Date.now();
+  if (
+    cachedClient &&
+    cachedCredentialsParam === credentialsParamName &&
+    now < cachedClientExpiresAt
+  ) {
     return cachedClient;
   }
 
@@ -79,21 +182,22 @@ export async function getGa4Client(
   );
   const raw = res.Parameter?.Value?.trim();
   if (!raw) {
+    invalidateGa4ClientCache();
     throw new Error(`SSM parameter ${credentialsParamName} is empty or missing.`);
   }
 
   const parsed = JSON.parse(raw) as Partial<ServiceAccountCredentials>;
   if (!parsed.client_email || !parsed.private_key) {
+    invalidateGa4ClientCache();
     throw new Error('GA4 service account JSON must contain client_email and private_key.');
   }
 
-  cachedClient = new BetaAnalyticsDataClient({
-    credentials: {
-      client_email: parsed.client_email,
-      private_key: parsed.private_key,
-    },
+  cachedClient = createClient({
+    client_email: parsed.client_email,
+    private_key: parsed.private_key,
   });
   cachedCredentialsParam = credentialsParamName;
+  cachedClientExpiresAt = now + SSM_GA4_CACHE_TTL_MS;
   return cachedClient;
 }
 
@@ -104,27 +208,37 @@ export async function fetchRealtimeSnapshot(
 ): Promise<RealtimeSnapshot> {
   const property = `properties/${propertyId}`;
 
-  const [[totalRes], [trendRes], [countryRes]] = await Promise.all([
-    client.runRealtimeReport({
-      property,
-      metrics: [{ name: 'activeUsers' }],
-      minuteRanges: [{ startMinutesAgo: 29, endMinutesAgo: 0 }],
-    }),
-    client.runRealtimeReport({
-      property,
-      dimensions: [{ name: 'minutesAgo' }],
-      metrics: [{ name: 'activeUsers' }],
-      minuteRanges: [{ startMinutesAgo: 29, endMinutesAgo: 0 }],
-      limit: 30,
-    }),
-    client.runRealtimeReport({
-      property,
-      dimensions: [{ name: 'country' }],
-      metrics: [{ name: 'activeUsers' }],
-      minuteRanges: [{ startMinutesAgo: 29, endMinutesAgo: 0 }],
-      limit: 50,
-    }),
-  ]);
+  let totalRes: Ga4RunResponse;
+  let trendRes: Ga4RunResponse;
+  let countryRes: Ga4RunResponse;
+  try {
+    [[totalRes], [trendRes], [countryRes]] = await Promise.all([
+      client.runRealtimeReport({
+        property,
+        metrics: [{ name: 'activeUsers' }],
+        minuteRanges: [{ startMinutesAgo: 29, endMinutesAgo: 0 }],
+      }),
+      client.runRealtimeReport({
+        property,
+        dimensions: [{ name: 'minutesAgo' }],
+        metrics: [{ name: 'activeUsers' }],
+        minuteRanges: [{ startMinutesAgo: 29, endMinutesAgo: 0 }],
+        limit: 30,
+      }),
+      client.runRealtimeReport({
+        property,
+        dimensions: [{ name: 'country' }],
+        metrics: [{ name: 'activeUsers' }],
+        minuteRanges: [{ startMinutesAgo: 29, endMinutesAgo: 0 }],
+        limit: 50,
+      }),
+    ]);
+  } catch (err) {
+    if (isGa4AuthError(err)) {
+      invalidateGa4ClientCache();
+    }
+    throw err;
+  }
 
   const activeUsers = parseMetricInt(totalRes.rows?.[0]?.metricValues?.[0]?.value);
 
@@ -168,6 +282,9 @@ export async function fetchRealtimeSnapshot(
     portals = breakdown;
     portalSource = 'app_mode';
   } catch (err) {
+    if (isGa4AuthError(err)) {
+      invalidateGa4ClientCache();
+    }
     const message = err instanceof Error ? err.message : String(err);
     console.warn(
       JSON.stringify({
@@ -184,6 +301,7 @@ export async function fetchRealtimeSnapshot(
       label: `${p.minutesAgo}m ago`,
       activeUsers: p.activeUsers,
     })),
+    aggregation: 'deduplicated',
   };
 
   let windows:
@@ -225,14 +343,18 @@ export async function fetchRealtimeSnapshot(
         dateRanges: [{ startDate: 'yesterday', endDate: 'today' }],
         dimensions: [{ name: 'dateHour' }, { name: 'hostName' }],
         metrics: [{ name: 'activeUsers' }],
-        limit: 200,
+        dimensionFilter: EXCLUDE_LOCAL_HOSTS_FILTER,
+        orderBys: [{ dimension: { dimensionName: 'dateHour' }, desc: true }],
+        limit: 500,
       }),
       client.runReport({
         property,
         dateRanges: [{ startDate: 'yesterday', endDate: 'today' }],
         dimensions: [{ name: 'dateHourMinute' }, { name: 'hostName' }],
         metrics: [{ name: 'activeUsers' }],
-        limit: 250,
+        dimensionFilter: EXCLUDE_LOCAL_HOSTS_FILTER,
+        orderBys: [{ dimension: { dimensionName: 'dateHourMinute' }, desc: true }],
+        limit: 4320,
       }),
     ]);
 
@@ -330,10 +452,19 @@ export async function fetchRealtimeSnapshot(
       portals1h.other = Math.max(portals1h.other, win30m.portals.other);
     }
 
+    /**
+     * Multi-bucket aggregation note:
+     * - `win1h` sums 12 x 5-minute buckets (`minUsers` merged with trailing `30m` Realtime max)
+     *   and floors against deduplicated `win30m` totals.
+     * - `win12h` / `win24h` sum hourly `dateHour` buckets floored against the shorter window.
+     * These windows reflect bucket-summed interval activity (`aggregation: 'bucket_sum'`) rather
+     * than cross-bucket deduplicated unique users.
+     */
     const win1h: LiveWindowSnapshot = {
       activeUsers: Math.max(win30m.activeUsers, total1h),
       portals: portals1h,
       trend: trend1h,
+      aggregation: 'bucket_sum',
     };
 
     const buildHourWindow = (count: number, minActive: number): LiveWindowSnapshot => {
@@ -370,6 +501,7 @@ export async function fetchRealtimeSnapshot(
         activeUsers: Math.max(minActive, total),
         portals: sumPortals,
         trend,
+        aggregation: 'bucket_sum',
       };
     };
 
@@ -383,6 +515,9 @@ export async function fetchRealtimeSnapshot(
       '24h': win24h,
     };
   } catch (err) {
+    if (isGa4AuthError(err)) {
+      invalidateGa4ClientCache();
+    }
     console.warn(
       JSON.stringify({
         event: 'ga4_live_windows_unavailable',
@@ -440,7 +575,7 @@ function normalizeSourceLabel(raw: string | null | undefined): string {
   return label;
 }
 
-function parseChannelGroups(res: Ga4RunResponse): OriginCount[] {
+function parseChannelGroups(res: Ga4RunResponse, minCellCount = 1): OriginCount[] {
   const merged = new Map<string, OriginCount>();
   for (const row of res.rows ?? []) {
     const label = sanitizeLabel(row.dimensionValues?.[0]?.value, '');
@@ -456,7 +591,33 @@ function parseChannelGroups(res: Ga4RunResponse): OriginCount[] {
       merged.set(key, { label, users, sessions });
     }
   }
-  return Array.from(merged.values()).sort((a, b) => b.users - a.users);
+  const all = Array.from(merged.values()).sort((a, b) => b.users - a.users);
+  if (minCellCount <= 1) {
+    return all;
+  }
+
+  const { items } = suppressSmallCells(all, minCellCount, 'Other');
+  const keptNonOther = new Set(
+    items.filter((item) => item.label !== 'Other').map((item) => item.label),
+  );
+  const sessionsByLabel = new Map<string, number>();
+  let suppressedSessions = 0;
+  for (const item of all) {
+    const normalized = sanitizeLabel(item.label, 'Other');
+    if (keptNonOther.has(normalized)) {
+      sessionsByLabel.set(normalized, (sessionsByLabel.get(normalized) ?? 0) + item.sessions);
+    } else {
+      suppressedSessions += item.sessions;
+    }
+  }
+  return items.map((item) => ({
+    label: item.label,
+    users: item.users,
+    sessions:
+      item.label === 'Other'
+        ? suppressedSessions
+        : (sessionsByLabel.get(item.label) ?? 0),
+  }));
 }
 
 function parseReferringSources(
@@ -500,6 +661,18 @@ export async function fetchHistorySnapshot(
   allTimeStartDate = '2024-01-01',
 ): Promise<Omit<HistorySnapshot, 'practiceStats'>> {
   const property = `properties/${propertyId}`;
+  const limitReport = createConcurrencyLimiter(GA4_MAX_CONCURRENT_REPORTS);
+  const runReport = (request: Record<string, unknown>) =>
+    limitReport(async () => {
+      try {
+        return await client.runReport(request);
+      } catch (err) {
+        if (isGa4AuthError(err)) {
+          invalidateGa4ClientCache();
+        }
+        throw err;
+      }
+    });
 
   async function fetchRangeDetails(startDate: string) {
     const [
@@ -510,61 +683,79 @@ export async function fetchHistorySnapshot(
       [topPagesRes],
       [eventsRes],
     ] = await Promise.all([
-      client.runReport({
+      runReport({
         property,
         dateRanges: [{ startDate, endDate: 'today' }],
         dimensions: [{ name: 'sessionDefaultChannelGroup' }],
         metrics: [{ name: 'activeUsers' }, { name: 'sessions' }],
+        dimensionFilter: EXCLUDE_LOCAL_HOSTS_FILTER,
         orderBys: [{ metric: { metricName: 'activeUsers' }, desc: true }],
         limit: 20,
       }),
-      client.runReport({
+      runReport({
         property,
         dateRanges: [{ startDate, endDate: 'today' }],
         dimensions: [{ name: 'sessionSource' }],
         metrics: [{ name: 'activeUsers' }, { name: 'sessions' }],
+        dimensionFilter: EXCLUDE_LOCAL_HOSTS_FILTER,
         orderBys: [{ metric: { metricName: 'activeUsers' }, desc: true }],
         limit: 40,
       }),
-      client.runReport({
+      runReport({
         property,
         dateRanges: [{ startDate, endDate: 'today' }],
         dimensions: [{ name: 'country' }],
         metrics: [{ name: 'activeUsers' }],
+        dimensionFilter: EXCLUDE_LOCAL_HOSTS_FILTER,
         orderBys: [{ metric: { metricName: 'activeUsers' }, desc: true }],
         limit: 100,
       }),
-      client.runReport({
+      runReport({
         property,
         dateRanges: [{ startDate, endDate: 'today' }],
         dimensions: [{ name: 'region' }],
         metrics: [{ name: 'activeUsers' }],
         dimensionFilter: {
-          filter: {
-            fieldName: 'country',
-            stringFilter: { matchType: 'EXACT', value: 'United States' },
+          andGroup: {
+            expressions: [
+              EXCLUDE_LOCAL_HOSTS_FILTER,
+              {
+                filter: {
+                  fieldName: 'country',
+                  stringFilter: { matchType: 'EXACT', value: 'United States' },
+                },
+              },
+            ],
           },
         },
         orderBys: [{ metric: { metricName: 'activeUsers' }, desc: true }],
         limit: 60,
       }),
-      client.runReport({
+      runReport({
         property,
         dateRanges: [{ startDate, endDate: 'today' }],
         dimensions: [{ name: 'hostName' }, { name: 'pagePath' }],
         metrics: [{ name: 'screenPageViews' }, { name: 'activeUsers' }],
+        dimensionFilter: EXCLUDE_LOCAL_HOSTS_FILTER,
         orderBys: [{ metric: { metricName: 'screenPageViews' }, desc: true }],
         limit: 40,
       }),
-      client.runReport({
+      runReport({
         property,
         dateRanges: [{ startDate, endDate: 'today' }],
         dimensions: [{ name: 'eventName' }],
         metrics: [{ name: 'eventCount' }, { name: 'activeUsers' }],
         dimensionFilter: {
-          filter: {
-            fieldName: 'eventName',
-            inListFilter: { values: TRACKED_EVENTS },
+          andGroup: {
+            expressions: [
+              EXCLUDE_LOCAL_HOSTS_FILTER,
+              {
+                filter: {
+                  fieldName: 'eventName',
+                  inListFilter: { values: TRACKED_EVENTS },
+                },
+              },
+            ],
           },
         },
         orderBys: [{ metric: { metricName: 'eventCount' }, desc: true }],
@@ -607,7 +798,7 @@ export async function fetchHistorySnapshot(
       }
     }
     const topPages = Array.from(pageMap.values())
-      .filter((p) => p.pageViews > 0)
+      .filter((p) => p.pageViews > 0 && (minCellCount <= 1 || p.users >= minCellCount))
       .sort((a, b) => b.pageViews - a.pageViews)
       .slice(0, 15);
 
@@ -621,7 +812,7 @@ export async function fetchHistorySnapshot(
 
     const sourcesParsed = parseReferringSources(sourcesRes, minCellCount);
     const origin: VisitorOriginData = {
-      channels: parseChannelGroups(channelsRes),
+      channels: parseChannelGroups(channelsRes, minCellCount),
       sources: sourcesParsed.sources,
       suppressedSourceBuckets: sourcesParsed.suppressedSourceBuckets,
     };
@@ -637,7 +828,7 @@ export async function fetchHistorySnapshot(
     };
   }
 
-  // Batch top-level queries (10 concurrent, within GA4 Data API's 10-concurrent-request limit)
+  // Parallelize all independent GA4 Data API queries through a bounded concurrency pool (<= 8 concurrent, within GA4 quota of 10)
   const [
     [dailyRes],
     [dailyPortalsRes],
@@ -649,8 +840,12 @@ export async function fetchHistorySnapshot(
     [portals30dRes],
     [portals90dRes],
     [portalsAllRes],
+    details7d,
+    details30d,
+    details90d,
+    detailsAll,
   ] = await Promise.all([
-    client.runReport({
+    runReport({
       property,
       dateRanges: [{ startDate: allTimeStartDate, endDate: 'today' }],
       dimensions: [{ name: 'date' }],
@@ -659,72 +854,80 @@ export async function fetchHistorySnapshot(
         { name: 'screenPageViews' },
         { name: 'sessions' },
       ],
+      dimensionFilter: EXCLUDE_LOCAL_HOSTS_FILTER,
       orderBys: [{ dimension: { dimensionName: 'date' } }],
-      limit: 1000,
+      limit: 5000,
     }),
-    client.runReport({
+    runReport({
       property,
       dateRanges: [{ startDate: allTimeStartDate, endDate: 'today' }],
       dimensions: [{ name: 'date' }, { name: 'hostName' }],
       metrics: [{ name: 'activeUsers' }],
-      orderBys: [{ dimension: { dimensionName: 'date' } }],
-      limit: 2000,
+      dimensionFilter: EXCLUDE_LOCAL_HOSTS_FILTER,
+      orderBys: [{ dimension: { dimensionName: 'date' }, desc: true }],
+      limit: 10000,
     }),
-    client.runReport({
+    runReport({
       property,
       dateRanges: [{ startDate: '6daysAgo', endDate: 'today' }],
       metrics: [{ name: 'activeUsers' }, { name: 'screenPageViews' }, { name: 'sessions' }],
+      dimensionFilter: EXCLUDE_LOCAL_HOSTS_FILTER,
     }),
-    client.runReport({
+    runReport({
       property,
       dateRanges: [{ startDate: '29daysAgo', endDate: 'today' }],
       metrics: [{ name: 'activeUsers' }, { name: 'screenPageViews' }, { name: 'sessions' }],
+      dimensionFilter: EXCLUDE_LOCAL_HOSTS_FILTER,
     }),
-    client.runReport({
+    runReport({
       property,
       dateRanges: [{ startDate: '89daysAgo', endDate: 'today' }],
       metrics: [{ name: 'activeUsers' }, { name: 'screenPageViews' }, { name: 'sessions' }],
+      dimensionFilter: EXCLUDE_LOCAL_HOSTS_FILTER,
     }),
-    client.runReport({
+    runReport({
       property,
       dateRanges: [{ startDate: allTimeStartDate, endDate: 'today' }],
       metrics: [{ name: 'activeUsers' }, { name: 'screenPageViews' }, { name: 'sessions' }],
+      dimensionFilter: EXCLUDE_LOCAL_HOSTS_FILTER,
     }),
-    client.runReport({
+    runReport({
       property,
       dateRanges: [{ startDate: '6daysAgo', endDate: 'today' }],
       dimensions: [{ name: 'hostName' }],
       metrics: [{ name: 'activeUsers' }, { name: 'screenPageViews' }],
+      dimensionFilter: EXCLUDE_LOCAL_HOSTS_FILTER,
       limit: 25,
     }),
-    client.runReport({
+    runReport({
       property,
       dateRanges: [{ startDate: '29daysAgo', endDate: 'today' }],
       dimensions: [{ name: 'hostName' }],
       metrics: [{ name: 'activeUsers' }, { name: 'screenPageViews' }],
+      dimensionFilter: EXCLUDE_LOCAL_HOSTS_FILTER,
       limit: 25,
     }),
-    client.runReport({
+    runReport({
       property,
       dateRanges: [{ startDate: '89daysAgo', endDate: 'today' }],
       dimensions: [{ name: 'hostName' }],
       metrics: [{ name: 'activeUsers' }, { name: 'screenPageViews' }],
+      dimensionFilter: EXCLUDE_LOCAL_HOSTS_FILTER,
       limit: 25,
     }),
-    client.runReport({
+    runReport({
       property,
       dateRanges: [{ startDate: allTimeStartDate, endDate: 'today' }],
       dimensions: [{ name: 'hostName' }],
       metrics: [{ name: 'activeUsers' }, { name: 'screenPageViews' }],
+      dimensionFilter: EXCLUDE_LOCAL_HOSTS_FILTER,
       limit: 25,
     }),
+    fetchRangeDetails('6daysAgo'),
+    fetchRangeDetails('29daysAgo'),
+    fetchRangeDetails('89daysAgo'),
+    fetchRangeDetails(allTimeStartDate),
   ]);
-
-  // Run each range window sequentially (6 concurrent requests each <= GA4 quota of 10)
-  const details7d = await fetchRangeDetails('6daysAgo');
-  const details30d = await fetchRangeDetails('29daysAgo');
-  const details90d = await fetchRangeDetails('89daysAgo');
-  const detailsAll = await fetchRangeDetails(allTimeStartDate);
 
   const dailyPortalsMap = new Map<string, PortalBreakdown>();
   for (const row of dailyPortalsRes.rows ?? []) {

@@ -12,7 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { FormattedText } from '@/components/FormattedText';
-import { Badge, Button } from '@/components/ui/primitives';
+import { Badge, Button, ModalDialog } from '@/components/ui/primitives';
 import {
   isFromCurrentLocalSession,
   type LocalGuestSnapshot,
@@ -95,18 +95,10 @@ export function LocalImportModal({
     setConfirmDiscardAll(false);
   }, [open, snapshot, partitioned]);
 
-  useEffect(() => {
-    if (!open) return;
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !busy) {
-        onSkip();
-      }
-    };
-    window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
-  }, [open, busy, onSkip]);
-
-  if (!open || !snapshot || snapshot.totalCount === 0) return null;
+  const isModalOpen = Boolean(open && snapshot && snapshot.totalCount > 0);
+  if (!isModalOpen || !snapshot) {
+    return null;
+  }
 
   const selectedBookmarkIds = [
     ...(includeCurrentBookmarks ? partitioned.currentBookmarks.map((b) => b.questionId) : []),
@@ -185,20 +177,16 @@ export function LocalImportModal({
   const hasEarlierSessionItems = snapshot.earlierSessionCount > 0;
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="local-import-modal-title"
+    <ModalDialog
+      open={isModalOpen}
+      onClose={() => {
+        if (!busy) onSkip();
+      }}
+      closeOnEscape={!busy}
+      closeOnBackdropClick={!busy}
+      ariaLabelledBy="local-import-modal-title"
+      panelClassName="max-w-2xl"
     >
-      <div
-        className="fixed inset-0 bg-slate-900/50 backdrop-blur-[1px]"
-        onClick={() => {
-          if (!busy) onSkip();
-        }}
-        aria-hidden="true"
-      />
-      <div className="relative z-10 flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] shadow-2xl">
         <div className="flex items-center justify-between gap-4 border-b border-[var(--border-color)] px-6 py-4">
           <div className="flex items-center gap-2.5">
             <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-indigo-200 bg-indigo-50 text-indigo-700 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300">
@@ -572,7 +560,6 @@ export function LocalImportModal({
             </Button>
           </div>
         </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 }

@@ -7,11 +7,22 @@ import {
 } from '@/lib/quizStructure';
 import { sanitizeGitHubUrl } from './urlSafety';
 import {
+  clearWorkspaceDirty,
   db,
   getActiveWorkspaceScope,
   getCurrentLocalSessionId,
+  getLastSyncedRemoteAt,
+  hasUnsyncedWorkspaceEdits,
+  markWorkspaceDirty,
   type RemixedQuestionRecord,
 } from './db';
+
+export {
+  clearWorkspaceDirty,
+  getLastSyncedRemoteAt,
+  hasUnsyncedWorkspaceEdits,
+  markWorkspaceDirty,
+};
 
 function generateRemixId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -97,6 +108,7 @@ export async function saveRemixedQuestion(
   };
 
   await db.remixedQuestions.put(record);
+  await markWorkspaceDirty();
   return record;
 }
 
@@ -143,4 +155,5 @@ export async function deleteRemixedQuestion(id: string): Promise<void> {
       await db.quizzes.bulkPut(toUpdate);
     }
   });
+  await markWorkspaceDirty();
 }

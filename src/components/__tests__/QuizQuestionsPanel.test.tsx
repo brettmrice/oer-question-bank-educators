@@ -1889,4 +1889,110 @@ describe('QuizQuestionsPanel', () => {
       within(fixedContainer).getByRole('button', { name: 'Move group Fixed Hematology Pool' }),
     ).toBeInTheDocument();
   });
+
+  it('PERF-02: computeFocusedQuestion exits early once cards pass containerRect.bottom', () => {
+    const manyQuestions: QuestionRecord[] = Array.from({ length: 12 }, (_, idx) => ({
+      ...QUESTIONS[0],
+      id: `q-perf-${idx + 1}`,
+      displayId: `PERF-${idx + 1}`,
+      questionText: `Perf Question ${idx + 1}`,
+    }));
+    const bigQuiz: QuizWorkspaceRecord = {
+      ...QUIZ,
+      questionIds: manyQuestions.map((q) => q.id),
+    };
+
+    const { container } = render(
+      <QuizQuestionsPanel
+        quiz={bigQuiz}
+        questions={manyQuestions}
+        loading={false}
+        activeTopicFilter={null}
+        onClearTopicFilter={vi.fn()}
+        onReturnToBank={vi.fn()}
+        onReorderQuestion={vi.fn()}
+        scrollToQuestionRequest={null}
+        questionCardProps={{
+          globalReveal: false,
+          quizzes: [bigQuiz],
+          activeQuizId: bigQuiz.id,
+        }}
+      />,
+    );
+
+    const scrollContainer = container.querySelector('.overflow-y-auto') as HTMLDivElement;
+    expect(scrollContainer).not.toBeNull();
+    Object.defineProperty(scrollContainer, 'clientHeight', { value: 300, configurable: true });
+    Object.defineProperty(scrollContainer, 'scrollHeight', { value: 2400, configurable: true });
+    Object.defineProperty(scrollContainer, 'scrollTop', { value: 200, configurable: true });
+    scrollContainer.getBoundingClientRect = () =>
+      ({ top: 0, bottom: 300, left: 0, right: 600, width: 600, height: 300 }) as DOMRect;
+
+    const spies = manyQuestions.map((q, idx) => {
+      const el = container.querySelector(`[data-quiz-question-id="${q.id}"]`) as HTMLElement;
+      const top = idx * 150 - 150;
+      return vi.spyOn(el, 'getBoundingClientRect').mockReturnValue({
+        top,
+        bottom: top + 120,
+        left: 0,
+        right: 600,
+        width: 600,
+        height: 120,
+        x: 0,
+        y: top,
+        toJSON: () => ({}),
+      } as DOMRect);
+    });
+
+    vi.useFakeTimers();
+    try {
+      spies.forEach((s) => s.mockClear());
+      fireEvent.scroll(scrollContainer);
+      act(() => {
+        vi.advanceTimersByTime(50);
+      });
+      // idx 0 (top -150.. -30), idx 1 (0..120), idx 2 (150..270), idx 3 (300..420), idx 4 (450..570 -> > 300 triggers break)
+      // Remaining tail cards (idx 5..11) should not be measured at all.
+      expect(spies[4]).toHaveBeenCalled();
+      expect(spies[5]).not.toHaveBeenCalled();
+      expect(spies[11]).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('PERF-02: virtualizes flat question lists exceeding 100 items', () => {
+    const largeQuestions: QuestionRecord[] = Array.from({ length: 140 }, (_, idx) => ({
+      ...QUESTIONS[0],
+      id: `q-virt-${idx + 1}`,
+      displayId: `VIRT-${idx + 1}`,
+      questionText: `Virtual Question ${idx + 1}`,
+    }));
+    const largeQuiz: QuizWorkspaceRecord = {
+      ...QUIZ,
+      questionIds: largeQuestions.map((q) => q.id),
+    };
+
+    const { container } = render(
+      <QuizQuestionsPanel
+        quiz={largeQuiz}
+        questions={largeQuestions}
+        loading={false}
+        activeTopicFilter={null}
+        onClearTopicFilter={vi.fn()}
+        onReturnToBank={vi.fn()}
+        onReorderQuestion={vi.fn()}
+        scrollToQuestionRequest={null}
+        questionCardProps={{
+          globalReveal: false,
+          quizzes: [largeQuiz],
+          activeQuizId: largeQuiz.id,
+        }}
+      />,
+    );
+
+    const renderedCards = container.querySelectorAll('[data-quiz-question-id]');
+    expect(renderedCards.length).toBeGreaterThan(0);
+    expect(renderedCards.length).toBeLessThan(largeQuestions.length);
+  });
 });

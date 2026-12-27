@@ -117,13 +117,20 @@ export function buildD2LCsv(
     const { question: q, points: pts, prefix } = rowsToExport[i];
     const title = `${prefix ?? ''}${q.bloomLevel}-${q.leafTopic}-${String(i + 1).padStart(2, '0')}`;
 
+    const safePts =
+      typeof pts === 'number' && Number.isFinite(pts) && pts > 0 && pts <= 1000 ? pts : 1;
+    const safeDifficulty =
+      typeof q.difficulty === 'number' && Number.isFinite(q.difficulty)
+        ? Math.min(10, Math.max(1, Math.round(q.difficulty)))
+        : 5;
+
     const qType = (q.questionType || 'MC').toUpperCase();
     lines.push(csvRow5('NewQuestion', qType));
     lines.push(csvRow5('ID', q.displayId || q.id));
     lines.push(csvRow5('Title', title));
     lines.push(csvRow5('QuestionText', q.questionText));
-    lines.push(csvRow5('Points', pts));
-    lines.push(csvRow5('Difficulty', q.difficulty));
+    lines.push(csvRow5('Points', safePts));
+    lines.push(csvRow5('Difficulty', safeDifficulty));
     lines.push(csvRow5('Image'));
 
     if (qType === 'TF') {

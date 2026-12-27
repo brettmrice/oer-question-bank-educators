@@ -91,6 +91,9 @@ function formatDuration(totalSec: number): string {
   return `${mins}m ${String(secs).padStart(2, '0')}s`;
 }
 
+const REPORT_REVIEW_PAGE_SIZE = 50;
+const REPORT_PAGINATION_THRESHOLD = 100;
+
 export function AdaptiveScoreReport({
   attempt,
   questionsById,
@@ -102,6 +105,7 @@ export function AdaptiveScoreReport({
 }: AdaptiveScoreReportProps): React.ReactElement {
   const [reviewFilter, setReviewFilter] = useState<'all' | 'missed' | 'correct' | 'flagged'>('all');
   const [disciplineFilter, setDisciplineFilter] = useState<string>('ALL');
+  const [reviewPage, setReviewPage] = useState(0);
   const [hoveredPointIdx, setHoveredPointIdx] = useState<number | null>(null);
   const [creatingRemediation, setCreatingRemediation] = useState(false);
 
@@ -312,6 +316,18 @@ export function AdaptiveScoreReport({
   const scorePct = (computedScore.score / 999) * 100;
   const ciLowPct = (computedScore.ciLow / 999) * 100;
   const ciHighPct = (computedScore.ciHigh / 999) * 100;
+
+  const useReviewPagination = filteredItems.length > REPORT_PAGINATION_THRESHOLD;
+  const totalReviewPages = useReviewPagination
+    ? Math.ceil(filteredItems.length / REPORT_REVIEW_PAGE_SIZE)
+    : 1;
+  const safeReviewPage = Math.min(reviewPage, Math.max(0, totalReviewPages - 1));
+  const visibleReviewItems = useReviewPagination
+    ? filteredItems.slice(
+        safeReviewPage * REPORT_REVIEW_PAGE_SIZE,
+        (safeReviewPage + 1) * REPORT_REVIEW_PAGE_SIZE,
+      )
+    : filteredItems;
 
   return (
     <div className="mx-auto w-full max-w-5xl px-4 py-6 sm:px-6 space-y-5">
@@ -757,7 +773,10 @@ export function AdaptiveScoreReport({
                 <button
                   key={tab.id}
                   type="button"
-                  onClick={() => setReviewFilter(tab.id)}
+                  onClick={() => {
+                    setReviewFilter(tab.id);
+                    setReviewPage(0);
+                  }}
                   className={cn(
                     'rounded-md px-2.5 py-1 text-xs font-medium transition cursor-pointer',
                     reviewFilter === tab.id
@@ -773,7 +792,10 @@ export function AdaptiveScoreReport({
             <select
               aria-label="Filter review by discipline"
               value={disciplineFilter}
-              onChange={(e) => setDisciplineFilter(e.target.value)}
+              onChange={(e) => {
+                setDisciplineFilter(e.target.value);
+                setReviewPage(0);
+              }}
               className="h-8 rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)]"
             >
               <option value="ALL">All Disciplines</option>
@@ -786,8 +808,39 @@ export function AdaptiveScoreReport({
           </div>
         </div>
 
+        {useReviewPagination && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-color)] bg-[var(--bg-primary)] px-3 py-2 text-xs">
+            <span className="text-[var(--text-secondary)] tabular-nums">
+              Showing {safeReviewPage * REPORT_REVIEW_PAGE_SIZE + 1}–
+              {Math.min((safeReviewPage + 1) * REPORT_REVIEW_PAGE_SIZE, filteredItems.length)} of{' '}
+              {filteredItems.length}
+            </span>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={safeReviewPage <= 0}
+                onClick={() => setReviewPage((p) => Math.max(0, p - 1))}
+              >
+                Previous
+              </Button>
+              <span className="font-mono text-[var(--text-primary)] tabular-nums">
+                Page {safeReviewPage + 1} / {totalReviewPages}
+              </span>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={safeReviewPage >= totalReviewPages - 1}
+                onClick={() => setReviewPage((p) => Math.min(totalReviewPages - 1, p + 1))}
+              >
+                Next
+              </Button>
+            </div>
+          </div>
+        )}
+
         <div className="space-y-4">
-          {filteredItems.map((item) => {
+          {visibleReviewItems.map((item) => {
             const q = questionsById.get(item.questionId);
             if (!q) return null;
             return (

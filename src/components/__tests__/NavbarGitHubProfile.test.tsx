@@ -3,6 +3,7 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Navbar } from '@/components/Navbar';
+import { LocalOnlyModal } from '@/components/LocalOnlyModal';
 import { db } from '@/lib/db';
 import {
   peekOAuthReturnSnapshot,
@@ -200,9 +201,15 @@ describe('Navbar GitHub profile UI', () => {
   it('omits unsync indicators when there are no unsaved changes', async () => {
     const user = userEvent.setup();
 
+    const testManifest = {
+      totalQuestions: 10,
+      shards: [],
+      license: 'CC0-1.0',
+    } as unknown as ManifestData;
+
     const { rerender } = render(
       <Navbar
-        manifest={sampleManifest}
+        manifest={testManifest}
         activeView="explore"
         activeSemanticShardCount={0}
         quizCount={1}
@@ -226,7 +233,7 @@ describe('Navbar GitHub profile UI', () => {
 
     rerender(
       <Navbar
-        manifest={sampleManifest}
+        manifest={testManifest}
         activeView="explore"
         activeSemanticShardCount={0}
         quizCount={1}
@@ -320,9 +327,15 @@ describe('Navbar GitHub profile UI', () => {
     const user = userEvent.setup();
     const onOpenSyncBackup = vi.fn();
 
+    const testManifest = {
+      totalQuestions: 10,
+      shards: [],
+      license: 'CC0-1.0',
+    } as unknown as ManifestData;
+
     const { rerender } = render(
       <Navbar
-        manifest={sampleManifest}
+        manifest={testManifest}
         activeView="explore"
         activeSemanticShardCount={0}
         quizCount={2}
@@ -375,9 +388,15 @@ describe('Navbar GitHub profile UI', () => {
     const user = userEvent.setup();
     const onGitHubLogin = vi.fn();
 
+    const testManifest = {
+      totalQuestions: 10,
+      shards: [],
+      license: 'CC0-1.0',
+    } as unknown as ManifestData;
+
     const { rerender } = render(
       <Navbar
-        manifest={sampleManifest}
+        manifest={testManifest}
         activeView="explore"
         activeSemanticShardCount={0}
         quizCount={1}
@@ -412,7 +431,7 @@ describe('Navbar GitHub profile UI', () => {
     await openModal();
     rerender(
       <Navbar
-        manifest={sampleManifest}
+        manifest={testManifest}
         activeView="explore"
         activeSemanticShardCount={0}
         quizCount={1}
@@ -849,5 +868,86 @@ describe('Cross-subdomain SSO & scope upgrade helpers', () => {
     await user.click(exploreTab);
     expect(onSelectView).toHaveBeenCalledTimes(1);
     expect(onSelectView).toHaveBeenCalledWith('explore');
+  });
+
+  it('sanitizes untrusted githubSession.avatarUrl and rejects non-GitHub hosts', async () => {
+    const user = userEvent.setup();
+    const evilSession: GitHubSession = {
+      ...SAMPLE_SESSION,
+      avatarUrl: 'https://evil.example.com/tracker.png',
+    };
+
+    const testManifest = {
+      totalQuestions: 10,
+      shards: [],
+      license: 'CC0-1.0',
+    } as unknown as ManifestData;
+
+    const { rerender } = render(
+      <Navbar
+        manifest={testManifest}
+        activeView="explore"
+        activeSemanticShardCount={0}
+        quizCount={0}
+        activeQuizQuestionCount={0}
+        backupStatus={null}
+        githubSession={evilSession}
+        onSelectView={vi.fn()}
+        onOpenSemanticModal={vi.fn()}
+        onOpenFeedback={vi.fn()}
+        onGitHubLogin={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByAltText('@dr_mls')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /@dr_mls/i }));
+    expect(screen.queryByAltText('@dr_mls')).not.toBeInTheDocument();
+
+    rerender(
+      <Navbar
+        manifest={testManifest}
+        activeView="explore"
+        activeSemanticShardCount={0}
+        quizCount={0}
+        activeQuizQuestionCount={0}
+        backupStatus={null}
+        githubSession={{
+          ...SAMPLE_SESSION,
+          avatarUrl: 'http://avatars.githubusercontent.com/u/12345',
+        }}
+        onSelectView={vi.fn()}
+        onOpenSemanticModal={vi.fn()}
+        onOpenFeedback={vi.fn()}
+        onGitHubLogin={vi.fn()}
+      />,
+    );
+    expect(screen.queryByAltText('@dr_mls')).not.toBeInTheDocument();
+  });
+
+  it('supports LocalOnlyModal mode="learner" with learner counts and custom backup handler', async () => {
+    const user = userEvent.setup();
+    const onDownloadBackup = vi.fn().mockResolvedValue(undefined);
+    const onGitHubLogin = vi.fn();
+
+    render(
+      <LocalOnlyModal
+        open={true}
+        mode="learner"
+        localAttemptCount={3}
+        localBookmarkCount={4}
+        onClose={vi.fn()}
+        onGitHubLogin={onGitHubLogin}
+        onDownloadBackup={onDownloadBackup}
+      />,
+    );
+
+    expect(screen.getByText(/Stored locally: 3 attempt\(s\), 4 bookmark\(s\)\./i)).toBeInTheDocument();
+    expect(screen.getByText(/Cross-Device History & Mastery Sync/i)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /^Backup JSON$/i }));
+    expect(onDownloadBackup).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole('button', { name: /Sign in with GitHub/i }));
+    expect(onGitHubLogin).toHaveBeenCalledWith({ sharedDevice: false });
   });
 });

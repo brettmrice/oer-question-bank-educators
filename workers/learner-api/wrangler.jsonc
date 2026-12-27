@@ -13,17 +13,21 @@
     "ALLOW_NON_INSTITUTIONAL_LEARNERS": "false",
     "REQUIRE_TIMED_ATTEMPT_START": "true",
     "MIN_BENCHMARK_SAMPLE": "10",
-    // CloudFront proxies api.mlsascp.prof, so CF-Connecting-IP reflects the CloudFront edge IP.
-    // Set to "false" if DNS is moved directly to a Cloudflare Custom Domain.
+    // Fail-closed default: ignore CloudFront/X-Forwarded-For IP headers unless BOTH
+    // TRUST_CLOUDFRONT_VIEWER_IP === "true" AND the CLOUDFRONT_ORIGIN_SECRET secret matches X-Origin-Verify.
     "TRUST_CLOUDFRONT_VIEWER_IP": "true"
   },
   "placement": {
     "mode": "smart"
   },
-  // Optional Cloudflare native rate limiter binding:
+  // Optional Cloudflare native per-tier rate limiter bindings (populate account-specific namespace_ids):
   // "unsafe": {
   //   "bindings": [
-  //     { "name": "RATE_LIMITER", "type": "ratelimit", "namespace_id": "1001", "simple": { "limit": 60, "period": 60 } }
+  //     { "name": "RATE_LIMITER_API_IP", "type": "ratelimit", "namespace_id": "1001", "simple": { "limit": 600, "period": 60 } },
+  //     { "name": "RATE_LIMITER_AUTH", "type": "ratelimit", "namespace_id": "1002", "simple": { "limit": 150, "period": 60 } },
+  //     { "name": "RATE_LIMITER_WRITE", "type": "ratelimit", "namespace_id": "1003", "simple": { "limit": 120, "period": 60 } },
+  //     { "name": "RATE_LIMITER_MODERATE", "type": "ratelimit", "namespace_id": "1005", "simple": { "limit": 20, "period": 60 } },
+  //     { "name": "RATE_LIMITER_SENSITIVE", "type": "ratelimit", "namespace_id": "1004", "simple": { "limit": 5, "period": 60 } }
   //   ]
   // },
   "env": {
@@ -34,7 +38,9 @@
         "EDUCATOR_AUTO_ALLOW_EDU": "true",
         "EDUCATOR_REQUIRE_APPROVAL": "false",
         "ALLOW_NON_INSTITUTIONAL_LEARNERS": "false",
-        "MIN_BENCHMARK_SAMPLE": "10"
+        "REQUIRE_TIMED_ATTEMPT_START": "true",
+        "MIN_BENCHMARK_SAMPLE": "10",
+        "TRUST_CLOUDFRONT_VIEWER_IP": "false"
       }
     }
   },

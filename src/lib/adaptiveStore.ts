@@ -1,10 +1,21 @@
 import Dexie from 'dexie';
 import {
+  clearWorkspaceDirty,
   db,
   getActiveWorkspaceScope,
   getCurrentLocalSessionId,
+  getLastSyncedRemoteAt,
+  hasUnsyncedWorkspaceEdits,
+  markWorkspaceDirty,
   type AdaptiveAttemptRecord,
 } from '@/lib/db';
+
+export {
+  clearWorkspaceDirty,
+  getLastSyncedRemoteAt,
+  hasUnsyncedWorkspaceEdits,
+  markWorkspaceDirty,
+};
 
 export async function listAdaptiveAttempts(
   catalogId?: string,
@@ -53,10 +64,12 @@ export async function saveAdaptiveAttempt(attempt: AdaptiveAttemptRecord): Promi
       ? { ...attempt, localSessionId: getCurrentLocalSessionId() }
       : attempt;
   await db.adaptiveAttempts.put(record);
+  await markWorkspaceDirty();
   notifyAdaptiveAttemptsChanged();
 }
 
 export async function deleteAdaptiveAttempt(id: string): Promise<void> {
   await db.adaptiveAttempts.delete(id);
+  await markWorkspaceDirty();
   notifyAdaptiveAttemptsChanged();
 }

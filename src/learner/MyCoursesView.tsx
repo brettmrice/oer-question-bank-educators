@@ -14,7 +14,7 @@ import {
 import { CoursesHubLayout } from '@/components/courses/CoursesHubLayout';
 import { PrebuiltCourseDetailView } from '@/components/courses/PrebuiltCourseDetailView';
 import { PrebuiltCoursesCatalog } from '@/components/courses/PrebuiltCoursesCatalog';
-import { Badge, Button, Card, Input } from '@/components/ui/primitives';
+import { Badge, Button, Card, Input, ModalDialog } from '@/components/ui/primitives';
 import { formatQuizQuestionCount, type QuizStructure } from '@/lib/quizStructure';
 import type { LearnerAttemptRecord } from '@/lib/db';
 import { LearnerApiError, type LearnerEnrollment, type RemoteAssignment } from '@/lib/learnerApi';
@@ -135,6 +135,12 @@ export function MyCoursesView({
   const [revokeOnUnlink, setRevokeOnUnlink] = useState(false);
   const [confirmUnlinkId, setConfirmUnlinkId] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  const [editingEnrollment, setEditingEnrollment] = useState<LearnerEnrollment | null>(null);
+  const [editDisplayName, setEditDisplayName] = useState('');
+  const [editStudentId, setEditStudentId] = useState('');
+  const [savingIdentity, setSavingIdentity] = useState(false);
+  const [deleteAccountModalOpen, setDeleteAccountModalOpen] = useState(false);
+  const [deletingAccount, setDeletingAccount] = useState(false);
 
   const courseCatalog = useMemo(
     () => (manifest ? buildPrebuiltCourseCatalog(manifest, prebuilts) : []),
@@ -335,20 +341,9 @@ export function MyCoursesView({
                     variant="outline"
                     size="sm"
                     onClick={() => {
-                      const nextName = window.prompt(
-                        'Display name for this course:',
-                        enr.courseDisplayName ?? '',
-                      );
-                      if (nextName === null) return;
-                      const nextId = window.prompt(
-                        'Student ID for gradebook (optional):',
-                        enr.studentIdentifier ?? '',
-                      );
-                      if (nextId === null) return;
-                      void onUpdateIdentity(enr.enrollmentId, {
-                        courseDisplayName: nextName.trim() || null,
-                        studentIdentifier: nextId.trim() || null,
-                      });
+                      setEditingEnrollment(enr);
+                      setEditDisplayName(enr.courseDisplayName ?? '');
+                      setEditStudentId(enr.studentIdentifier ?? '');
                     }}
                   >
                     Edit Name/ID
@@ -743,15 +738,7 @@ export function MyCoursesView({
             variant="outline"
             size="sm"
             className="border-rose-300 text-rose-700 hover:bg-rose-50 dark:border-rose-800 dark:text-rose-300"
-            onClick={() => {
-              if (
-                window.confirm(
-                  'Permanently delete your cloud sync account, enrollments, and synced attempts? This cannot be undone.',
-                )
-              ) {
-                void onDeleteAccount();
-              }
-            }}
+            onClick={() => setDeleteAccountModalOpen(true)}
           >
             Delete Cloud Sync Account
           </Button>
@@ -770,18 +757,178 @@ export function MyCoursesView({
   );
 
   return (
-    <CoursesHubLayout
-      activeTab={subTab}
-      onSelectTab={(next) => {
-        setSubTab(next);
-        setSelectedCourseId(null);
-      }}
-      ariaLabel="Courses View Switcher"
-      variant="learner"
-      hasBottomBanner={hasBottomBanner}
-      detailView={detailView}
-      myCoursesContent={myCoursesContent}
-      prebuiltsContent={prebuiltsContent}
-    />
+    <>
+      <CoursesHubLayout
+        activeTab={subTab}
+        onSelectTab={(next) => {
+          setSubTab(next);
+          setSelectedCourseId(null);
+        }}
+        ariaLabel="Courses View Switcher"
+        variant="learner"
+        hasBottomBanner={hasBottomBanner}
+        detailView={detailView}
+        myCoursesContent={myCoursesContent}
+        prebuiltsContent={prebuiltsContent}
+      />
+
+      {/* Edit Course Roster Identity Modal */}
+      <ModalDialog
+        open={Boolean(editingEnrollment)}
+        onClose={() => {
+          if (!savingIdentity) setEditingEnrollment(null);
+        }}
+        ariaLabelledBy="edit-identity-modal-title"
+        panelClassName="max-w-md p-6"
+      >
+        {editingEnrollment && (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setSavingIdentity(true);
+              try {
+                await onUpdateIdentity(editingEnrollment.enrollmentId, {
+                  courseDisplayName: editDisplayName.trim() || null,
+                  studentIdentifier: editStudentId.trim() || null,
+                });
+                setEditingEnrollment(null);
+              } catch (err) {
+                setError(err instanceof Error ? err.message : 'Unable to update course identity.');
+              } finally {
+                setSavingIdentity(false);
+              }
+            }}
+            className="space-y-4"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h3
+                id="edit-identity-modal-title"
+                className="text-base font-bold text-[var(--text-primary)]"
+              >
+                Edit Roster Name / Student ID
+              </h3>
+              <button
+                type="button"
+                disabled={savingIdentity}
+                onClick={() => setEditingEnrollment(null)}
+                aria-label="Close modal"
+                className="rounded-md p-1 text-[var(--text-secondary)] hover:bg-[var(--cream-surface-soft)] hover:text-[var(--text-primary)] cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="text-xs text-[var(--text-secondary)]">
+              Update how you appear on the roster for <strong>{editingEnrollment.courseTitle}</strong>.
+            </p>
+            <div className="space-y-3">
+              <div className="space-y-1">
+                <label
+                  htmlFor="edit-course-display-name"
+                  className="block text-xs font-medium text-[var(--text-primary)]"
+                >
+                  Display name for this course
+                </label>
+                <Input
+                  id="edit-course-display-name"
+                  value={editDisplayName}
+                  onChange={(e) => setEditDisplayName(e.target.value)}
+                  placeholder="Display name"
+                />
+              </div>
+              <div className="space-y-1">
+                <label
+                  htmlFor="edit-course-student-id"
+                  className="block text-xs font-medium text-[var(--text-primary)]"
+                >
+                  Student ID for gradebook (optional)
+                </label>
+                <Input
+                  id="edit-course-student-id"
+                  value={editStudentId}
+                  onChange={(e) => setEditStudentId(e.target.value)}
+                  placeholder="Student ID"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={savingIdentity}
+                onClick={() => setEditingEnrollment(null)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" variant="primary" size="sm" disabled={savingIdentity}>
+                {savingIdentity ? 'Saving...' : 'Save Changes'}
+              </Button>
+            </div>
+          </form>
+        )}
+      </ModalDialog>
+
+      {/* Delete Cloud Sync Account Confirmation Modal */}
+      <ModalDialog
+        open={deleteAccountModalOpen}
+        onClose={() => {
+          if (!deletingAccount) setDeleteAccountModalOpen(false);
+        }}
+        ariaLabelledBy="delete-cloud-account-modal-title"
+        panelClassName="max-w-md space-y-4 p-6"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <h3
+            id="delete-cloud-account-modal-title"
+            className="text-base font-bold text-[var(--text-primary)]"
+          >
+            Delete Cloud Sync Account?
+          </h3>
+          <button
+            type="button"
+            disabled={deletingAccount}
+            onClick={() => setDeleteAccountModalOpen(false)}
+            aria-label="Close modal"
+            className="rounded-md p-1 text-[var(--text-secondary)] hover:bg-[var(--cream-surface-soft)] hover:text-[var(--text-primary)] cursor-pointer"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+        <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
+          Permanently delete your cloud sync account, enrollments, and synced attempts from the
+          Learner API database? This cannot be undone.
+        </p>
+        <div className="flex justify-end gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={deletingAccount}
+            onClick={() => setDeleteAccountModalOpen(false)}
+          >
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={deletingAccount}
+            className="border-rose-300 bg-rose-600 text-white hover:bg-rose-700 dark:border-rose-800"
+            onClick={async () => {
+              if (!onDeleteAccount) return;
+              setDeletingAccount(true);
+              try {
+                await onDeleteAccount();
+                setDeleteAccountModalOpen(false);
+              } finally {
+                setDeletingAccount(false);
+              }
+            }}
+          >
+            {deletingAccount ? 'Deleting...' : 'Confirm Delete Account'}
+          </Button>
+        </div>
+      </ModalDialog>
+    </>
   );
 }

@@ -9,9 +9,9 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+from pipeline.constants import CANONICAL_TOPIC_NAMES, DISCIPLINE_NAMES
 from pipeline.parse_mappings import (
     DISCIPLINE_ALIASES,
-    DISCIPLINE_NAMES,
     GuidelineMappings,
     resolve_ascp_metadata_with_guidelines,
 )
@@ -26,60 +26,6 @@ BLOOM_MAP: dict[str, str] = {
     "analyze": "AN",
     "analyse": "AN",
     "an": "AN",
-}
-
-CANONICAL_TOPIC_NAMES: dict[str, str] = {
-    "BB_01": "Blood Products",
-    "BB_02": "Blood Group Systems",
-    "BB_03": "Immunology and Physiology",
-    "BB_04": "Serologic and Molecular Testing",
-    "BB_05": "Transfusion Practice",
-    "BB_06": "Laboratory Operations",
-    "CH_01": "General Chemistry",
-    "CH_02": "Proteins and Enzymes",
-    "CH_03": "Acid-Base, Blood Gases, and Electrolytes",
-    "CH_04": "Special Chemistry",
-    "CH_05": "Laboratory Operations",
-    "HE_01": "Hematology Physiology",
-    "HE_02": "Hematology Disease States",
-    "HE_03": "Hematology Laboratory Testing",
-    "HE_04": "Hemostasis",
-    "HE_05": "Laboratory Operations",
-    "IM_01": "Principles of Immunology",
-    "IM_02": "Diseases of the Immune System",
-    "IM_03": "Transplantation",
-    "IM_04": "Infectious Disease Serology",
-    "IM_05": "Serologic Procedures",
-    "IM_06": "Test Results",
-    "LO_01": "Laboratory Operations",
-    "MB_01": "Molecular Science",
-    "MB_02": "Molecular Techniques",
-    "MB_03": "Applications of Molecular Testing",
-    "MB_04": "Laboratory Operations",
-    "MI_01": "Preanalytic Procedures",
-    "MI_02": "Analytic Procedures for Bacteriology",
-    "MI_03": "Analytic Procedures for Mycobacteriology",
-    "MI_04": "Analytic Procedures for Virology",
-    "MI_05": "Analytic Procedures for Parasitology",
-    "MI_06": "Analytic Procedures for Mycology",
-    "MI_07": "Postanalytic Procedures & Laboratory Operations",
-    "MI_08": "Laboratory Operations",
-    "UA_01": "Urinalysis",
-    "BF_02": "Body Fluids",
-    "CG_01": "Specimen Preparation, Culture, and Harvest",
-    "CG_02": "Molecular Cytogenetic Testing",
-    "CG_03": "Chromosome Analysis and Imaging",
-    "CG_04": "Laboratory Operations",
-    "CYM_01": "Instrumentation",
-    "CYM_02": "Panel/Experiment Design",
-    "CYM_03": "Applications",
-    "CYM_04": "Data",
-    "CYM_05": "Laboratory Operations",
-    "QLS_01": "Management",
-    "QLS_02": "General Safety",
-    "QLS_03": "Chemical Safety",
-    "QLS_04": "Biohazard Control",
-    "QLS_05": "Physical Environment",
 }
 
 TOPIC_LEVEL2_ALIASES: dict[str, tuple[str, ...]] = {

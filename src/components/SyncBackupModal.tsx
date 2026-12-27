@@ -9,7 +9,7 @@ import {
   X,
 } from 'lucide-react';
 import { GitHubIcon } from '@/components/ui/GitHubIcon';
-import { Badge, Button, Input } from '@/components/ui/primitives';
+import { Badge, Button, Input, ModalDialog } from '@/components/ui/primitives';
 import { getGitHubConfig } from '@/config/github';
 import { triggerTextDownload } from '@/lib/exporters/download';
 import {
@@ -69,14 +69,7 @@ export function SyncBackupModal({
     setErrorMsg(null);
     setShowPatBox(false);
     setPatDraft('');
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 
@@ -176,18 +169,12 @@ export function SyncBackupModal({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="sync-backup-modal-title"
+    <ModalDialog
+      open={open}
+      onClose={onClose}
+      ariaLabelledBy="sync-backup-modal-title"
+      panelClassName="max-w-lg"
     >
-      <div
-        className="fixed inset-0 bg-slate-900/50 backdrop-blur-[1px]"
-        onClick={onClose}
-        aria-hidden="true"
-      />
-      <div className="relative z-10 flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] shadow-2xl">
         <div className="flex items-center justify-between gap-4 border-b border-[var(--border-color)] px-6 py-4">
           <div className="flex items-center gap-2.5">
             <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-indigo-200 bg-indigo-50 text-indigo-700 dark:border-indigo-800/80 dark:bg-indigo-950/50 dark:text-indigo-300">
@@ -314,16 +301,11 @@ export function SyncBackupModal({
                       variant="primary"
                       size="sm"
                       onClick={() => {
-                        try {
-                          startGitHubOAuthFlow({
-                            sharedDevice: githubSession?.sharedDevice,
-                            elevateScopes: true,
-                          });
-                        } catch (err) {
-                          setErrorMsg(
-                            err instanceof Error ? err.message : 'Unable to start GitHub OAuth flow.',
-                          );
-                        }
+                        void startGitHubOAuthFlow({
+                          sharedDevice: githubSession?.sharedDevice,
+                          elevateScopes: true,
+                          onError: (msg) => setErrorMsg(msg),
+                        });
                       }}
                     >
                       <Cloud className="h-3.5 w-3.5" aria-hidden="true" />
@@ -469,7 +451,6 @@ export function SyncBackupModal({
             Close
           </Button>
         </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 }

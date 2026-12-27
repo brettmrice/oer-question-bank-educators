@@ -9,9 +9,7 @@ import json
 import math
 import os
 import re
-import shutil
-import subprocess
-import tempfile
+import warnings
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -30,6 +28,7 @@ from pipeline.parse_mappings import (
     load_guideline_mappings,
 )
 from pipeline.parse_md import QuestionRecord, parse_all_markdown
+from pipeline.publish import publish_data_to_orphan_branch
 
 DEFAULT_INPUT_DIR = Path(
     os.environ.get("MLS_OER_INPUT_DIR")
@@ -117,19 +116,6 @@ _STOPWORDS = {
     "elevated", "decreased", "increased", "causes", "cause", "caused", "true",
     "false", "best", "primary", "correct", "incorrect", "option", "question",
     "objective", "assessment", "level", "rate", "time", "type", "system",
-}
-
-_PREBUILT_TITLES: dict[str, tuple[str, str]] = {
-    "A0_EE-A0": ("Exit Exam 0 (Baseline Comprehensive)", "Comprehensive MLS baseline assessment pool across all 8 disciplines."),
-    "A1_EE-A1": ("Exit Exam 1 (Comprehensive)", "Comprehensive MLS exit assessment pool calibrated across AN/AP/UN/RE Bloom's tiers."),
-    "A2_RV-BB": ("Categorical Review: Blood Banking", "Focused Immunohematology / Blood Banking board review pool."),
-    "A3_RV-CH-IM": ("Categorical Review: Chemistry & Immunology", "Focused Chemistry and Immunology review pool."),
-    "A4_RV-HE": ("Categorical Review: Hematology", "Focused Hematology and Hemostasis review pool."),
-    "A5_RV-MI": ("Categorical Review: Microbiology", "Focused Microbiology review pool."),
-    "A6_RV-MB-UA-BF-LO": ("Categorical Review: MB, UA/BF & Lab Ops", "Focused Molecular Biology, Urinalysis/Body Fluids, and Lab Operations review pool."),
-    "A7_EE-A2": ("Exit Exam 2 (Comprehensive)", "Second comprehensive MLS exit assessment pool across all 8 disciplines."),
-    "A8_EE-A3": ("Exit Exam 3 (Comprehensive)", "Third comprehensive MLS exit assessment pool across all 8 disciplines."),
-    "A9_EE-A4": ("Exit Exam 4 (Comprehensive)", "Fourth comprehensive MLS exit assessment pool across all 8 disciplines."),
 }
 
 _TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9\-]{2,}")
@@ -387,46 +373,124 @@ def _write_parquet_shard(path: Path, recs: list[QuestionRecord]) -> None:
     _write_parquet_table(table, path)
 
 
-def _build_prebuilt_quizzes(
-    subset_memberships: dict[str, list[str]],
-    records_by_id: dict[str, QuestionRecord],
+def _has_pool_backed_group(structure: Any) -> bool:
+    if not isinstance(structure, dict):
+        return False
+    items = structure.get("items")
+    if not isinstance(items, list):
+        return False
+
+    def _walk(nodes: list[Any]) -> bool:
+        for node in nodes:
+            if not isinstance(node, dict):
+                continue
+            if node.get("type") == "group":
+                pq_cfg = node.get("poolQuery")
+                if isinstance(pq_cfg, dict) and str(pq_cfg.get("disciplineCode") or "").strip():
+                    return True
+            elif node.get("type") == "section" and isinstance(node.get("items"), list):
+                if _walk(node["items"]):
+                    return True
+        return False
+
+    return _walk(items)
+
+
+def _validate_preserved_prebuilt_quizzes(
+    existing_pb: list[Any],
+    valid_ids: set[str],
+    *,
+    is_partial_build: bool,
 ) -> list[dict[str, Any]]:
-    prebuilt: list[dict[str, Any]] = []
-    for subset_key in sorted(subset_memberships.keys()):
-        q_ids = [qid for qid in subset_memberships[subset_key] if qid in records_by_id]
-        if not q_ids:
-            continue
-        disc_counts: Counter[str] = Counter()
-        bloom_counts: Counter[str] = Counter()
-        diff_sum = 0
-        for qid in q_ids:
-            rec = records_by_id[qid]
-            disc_counts[rec.discipline_code] += 1
-            bloom_counts[rec.bloom_level] += 1
-            diff_sum += rec.difficulty
-        title, desc = _PREBUILT_TITLES.get(
-            subset_key,
-            (f"Assessment Subset {subset_key}", f"Curated question pool from {subset_key}."),
-        )
-        prebuilt.append(
-            {
-                "id": f"prebuilt_{subset_key.lower()}",
-                "subsetKey": subset_key,
-                "title": title,
-                "description": desc,
-                "author": "MLS OER Core Collection",
-                "institution": "Augusta University",
-                "license": "CC0-1.0",
-                "tags": [subset_key, "curated"],
-                "questionIds": q_ids,
-                "questionCount": len(q_ids),
-                "disciplineCounts": dict(sorted(disc_counts.items())),
-                "bloomCounts": dict(sorted(bloom_counts.items())),
-                "avgDifficulty": round(diff_sum / len(q_ids), 2),
-                "estimatedMinutes": max(5, round(len(q_ids) * 1.2)),
-            }
-        )
-    return prebuilt
+    """Preserve existing Pre-Built quizzes and warn/prune stale UIDs on full rebuilds."""
+    items = [dict(item) for item in existing_pb if isinstance(item, dict)]
+    if is_partial_build:
+        return items
+
+    validated: list[dict[str, Any]] = []
+    for item in items:
+        quiz_id = str(item.get("id") or "<unknown>")
+        stale_uids: list[str] = []
+
+        raw_qids = item.get("questionIds")
+        if isinstance(raw_qids, list):
+            kept_qids: list[str] = []
+            for qid in raw_qids:
+                if isinstance(qid, str) and qid in valid_ids:
+                    kept_qids.append(qid)
+                elif isinstance(qid, str):
+                    stale_uids.append(qid)
+            item["questionIds"] = kept_qids
+            item["questionCount"] = len(kept_qids)
+
+        raw_cp = item.get("customPoints")
+        if isinstance(raw_cp, dict):
+            kept_cp: dict[str, Any] = {}
+            for k, v in raw_cp.items():
+                if k in valid_ids:
+                    kept_cp[k] = v
+                else:
+                    stale_uids.append(str(k))
+            if kept_cp:
+                item["customPoints"] = kept_cp
+            else:
+                item.pop("customPoints", None)
+
+        structure = item.get("structure")
+        if isinstance(structure, dict) and isinstance(structure.get("items"), list):
+            def _prune_nodes(nodes: list[Any]) -> list[Any]:
+                pruned: list[Any] = []
+                for node in nodes:
+                    if not isinstance(node, dict):
+                        continue
+                    ntype = node.get("type")
+                    if ntype == "question":
+                        qid = node.get("questionId")
+                        if isinstance(qid, str) and qid in valid_ids:
+                            pruned.append(node)
+                        elif isinstance(qid, str):
+                            stale_uids.append(qid)
+                    elif ntype == "group":
+                        node_copy = dict(node)
+                        gids = node_copy.get("questionIds")
+                        if isinstance(gids, list):
+                            kept_gids = [q for q in gids if isinstance(q, str) and q in valid_ids]
+                            stale_uids.extend(q for q in gids if isinstance(q, str) and q not in valid_ids)
+                            node_copy["questionIds"] = kept_gids
+                        has_pool = isinstance(node_copy.get("poolQuery"), dict) and bool(
+                            str(node_copy["poolQuery"].get("disciplineCode") or "").strip()
+                        )
+                        if (isinstance(node_copy.get("questionIds"), list) and node_copy["questionIds"]) or has_pool:
+                            if not has_pool and isinstance(node_copy.get("pickCount"), int):
+                                node_copy["pickCount"] = min(node_copy["pickCount"], len(node_copy["questionIds"]))
+                            pruned.append(node_copy)
+                    elif ntype == "section" and isinstance(node.get("items"), list):
+                        sec_copy = dict(node)
+                        sec_copy["items"] = _prune_nodes(node["items"])
+                        if sec_copy["items"]:
+                            pruned.append(sec_copy)
+                return pruned
+
+            item["structure"] = {"items": _prune_nodes(structure["items"])}
+
+        if stale_uids:
+            unique_stale = sorted(set(stale_uids))
+            sample = ", ".join(unique_stale[:5])
+            suffix = f" (+{len(unique_stale) - 5} more)" if len(unique_stale) > 5 else ""
+            msg = f"Pre-Built quiz '{quiz_id}' references {len(unique_stale)} stale UID(s) missing from rebuilt corpus: {sample}{suffix}"
+            warnings.warn(msg, UserWarning, stacklevel=2)
+            print(f"[ETL WARN] {msg}")
+
+        has_questions = bool(item.get("questionIds"))
+        has_pool = _has_pool_backed_group(item.get("structure"))
+        if has_questions or has_pool:
+            validated.append(item)
+        else:
+            drop_msg = f"Dropping Pre-Built quiz '{quiz_id}' because zero valid questions remain after rebuild."
+            warnings.warn(drop_msg, UserWarning, stacklevel=2)
+            print(f"[ETL WARN] {drop_msg}")
+
+    return validated
 
 
 def _resolve_extra_input_files(
@@ -745,7 +809,12 @@ def run_etl(
         try:
             existing_pb = json.loads(prebuilt_path.read_text(encoding="utf-8"))
             if isinstance(existing_pb, list):
-                prebuilt_quizzes = [item for item in existing_pb if isinstance(item, dict)]
+                valid_ids = {r.id for r in records}
+                prebuilt_quizzes = _validate_preserved_prebuilt_quizzes(
+                    existing_pb,
+                    valid_ids,
+                    is_partial_build=bool(topics_filter),
+                )
         except (OSError, ValueError):
             prebuilt_quizzes = []
     prebuilt_path.write_text(json.dumps(prebuilt_quizzes, indent=2), encoding="utf-8")
@@ -839,7 +908,7 @@ def refresh_guidelines_in_output_dir(output_dir: Path, mappings_dir: Path) -> di
         parquet_rel = shard_meta.get("parquet", {}).get("path")
         if not parquet_rel:
             continue
-        pq_path = output_dir / parquet_rel
+        pq_path = _safe_resolve_under(output_dir, str(parquet_rel))
         table = pq.read_table(pq_path)
         tax_codes = table.column("taxonomic_code").to_pylist()
         blooms = table.column("bloom_level").to_pylist()
@@ -958,6 +1027,7 @@ def is_etl_stale(
         etl_dir / "build_shards.py",
         etl_dir / "parse_md.py",
         etl_dir / "parse_mappings.py",
+        etl_dir / "constants.py",
     ):
         if code_file.is_file() and code_file.stat().st_mtime > manifest_mtime:
             return True
@@ -984,10 +1054,7 @@ def publish_to_gh_pages(
     cname: str = DEFAULT_CNAME,
     allow_sample_publish: bool = False,
 ) -> None:
-    """Stage runtime data assets + .nojekyll + CNAME in a temp directory and force-push an orphan commit."""
-    runtime_files = ("manifest.json", "prebuilt_quizzes.json", "vocabulary.json", "question_index.json")
-    runtime_dirs = ("topics", "vectors")
-
+    """Verify runtime data assets and force-push an orphan commit via pipeline.publish."""
     manifest_path = output_dir / "manifest.json"
     if not manifest_path.is_file():
         raise FileNotFoundError(f"Cannot publish: {manifest_path} not found.")
@@ -999,47 +1066,14 @@ def publish_to_gh_pages(
             "Pass --allow-sample-publish to override."
         )
 
-    from local import verify_local_data_server
-
-    if not verify_local_data_server(output_dir):
-        raise RuntimeError(
-            f"Refusing to publish: integrity/Range/CORS verification failed for {output_dir}."
-        )
-
-    with tempfile.TemporaryDirectory(prefix="mls-oer-gh-pages-") as tmp_dir_str:
-        tmp_dir = Path(tmp_dir_str)
-        for fname in runtime_files:
-            src = output_dir / fname
-            if src.is_file():
-                shutil.copy2(src, tmp_dir / fname)
-        for dname in runtime_dirs:
-            src_dir = output_dir / dname
-            if src_dir.is_dir():
-                shutil.copytree(src_dir, tmp_dir / dname)
-
-        (tmp_dir / ".nojekyll").write_text("", encoding="utf-8")
-        clean_cname = cname.strip()
-        if clean_cname:
-            (tmp_dir / "CNAME").write_text(f"{clean_cname}\n", encoding="utf-8")
-
-        name_res = subprocess.run(["git", "config", "--get", "user.name"], cwd=tmp_dir, capture_output=True, text=True)
-        email_res = subprocess.run(["git", "config", "--get", "user.email"], cwd=tmp_dir, capture_output=True, text=True)
-        commit_cmd = ["git"]
-        if not (name_res.returncode == 0 and name_res.stdout.strip() and email_res.returncode == 0 and email_res.stdout.strip()):
-            commit_cmd.extend(["-c", "user.name=MLS OER Publisher", "-c", "user.email=mls-oer-publisher@users.noreply.github.com"])
-        commit_cmd.extend(["commit", "-m", "chore(data): publish MLS OER Parquet & vector shards [skip ci]"])
-
-        git_cmds = [
-            ["git", "init", "-b", branch],
-            ["git", "add", "-A"],
-            commit_cmd,
-            ["git", "remote", "add", "origin", repo_url],
-            ["git", "push", "-f", "origin", branch],
-        ]
-        for cmd in git_cmds:
-            subprocess.run(cmd, cwd=tmp_dir, check=True)
-
-    print(f"[Publish] Force-pushed orphan '{branch}' branch (CNAME={clean_cname or 'none'}) to {repo_url}")
+    publish_data_to_orphan_branch(
+        data_dir=output_dir,
+        repo_url=repo_url,
+        branch=branch,
+        commit_message="chore(data): publish MLS OER Parquet & vector shards [skip ci]",
+        verify=True,
+        cname=cname,
+    )
 
 
 def main() -> None:

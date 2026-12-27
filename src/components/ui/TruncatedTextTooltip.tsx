@@ -83,6 +83,7 @@ export function TruncatedTextTooltip(): React.ReactElement | null {
   const timerRef = useRef<number | null>(null);
   const tooltipRef = useRef<HTMLDivElement | null>(null);
   const isTooltipVisibleRef = useRef(false);
+  const lastTouchTimeRef = useRef(0);
 
   const clearHoverTimer = useCallback(() => {
     if (timerRef.current !== null) {
@@ -107,7 +108,26 @@ export function TruncatedTextTooltip(): React.ReactElement | null {
   }, [clearHoverTimer]);
 
   useEffect(() => {
+    const handlePointerTouchCheck = (event: PointerEvent) => {
+      if (event.pointerType === 'touch') {
+        lastTouchTimeRef.current = Date.now();
+        hideTooltip();
+      }
+    };
+
+    const handleTouchStart = () => {
+      lastTouchTimeRef.current = Date.now();
+      hideTooltip();
+    };
+
     const handleMouseOver = (event: MouseEvent) => {
+      const sourceCaps = (
+        event as MouseEvent & { sourceCapabilities?: { firesTouchEvents?: boolean } }
+      ).sourceCapabilities;
+      if (sourceCaps?.firesTouchEvents || Date.now() - lastTouchTimeRef.current < 1000) {
+        return;
+      }
+
       const target = event.target instanceof Element ? event.target : null;
       const truncatedEl = findTruncatedElement(target);
 
@@ -162,6 +182,9 @@ export function TruncatedTextTooltip(): React.ReactElement | null {
       }
     };
 
+    document.addEventListener('pointerover', handlePointerTouchCheck);
+    document.addEventListener('pointerdown', handlePointerTouchCheck);
+    document.addEventListener('touchstart', handleTouchStart, { passive: true });
     document.addEventListener('mouseover', handleMouseOver);
     document.addEventListener('mouseout', handleMouseOut);
     document.addEventListener('pointerdown', hideTooltip);
@@ -171,6 +194,9 @@ export function TruncatedTextTooltip(): React.ReactElement | null {
 
     return () => {
       clearHoverTimer();
+      document.removeEventListener('pointerover', handlePointerTouchCheck);
+      document.removeEventListener('pointerdown', handlePointerTouchCheck);
+      document.removeEventListener('touchstart', handleTouchStart);
       document.removeEventListener('mouseover', handleMouseOver);
       document.removeEventListener('mouseout', handleMouseOut);
       document.removeEventListener('pointerdown', hideTooltip);

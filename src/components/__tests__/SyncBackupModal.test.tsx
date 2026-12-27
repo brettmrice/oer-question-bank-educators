@@ -142,10 +142,13 @@ describe('SyncBackupModal', () => {
     );
 
     await user.click(screen.getByRole('button', { name: /Authorize Gist Sync/i }));
-    expect(mockStartGitHubOAuthFlow).toHaveBeenCalledWith({
-      sharedDevice: true,
-      elevateScopes: true,
-    });
+    expect(mockStartGitHubOAuthFlow).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sharedDevice: true,
+        elevateScopes: true,
+        onError: expect.any(Function),
+      }),
+    );
   });
 
   it('supports local JSON backup download and local guest data merge/undo actions', async () => {

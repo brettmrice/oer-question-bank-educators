@@ -15,8 +15,9 @@ import { readTelemetryPrefs } from '@/lib/telemetryStore';
 export function useTelemetryLifecycle(options: {
   viewKey: string;
   githubSession: GitHubSession | null;
+  consentSyncReady?: boolean;
 }): void {
-  const { viewKey, githubSession } = options;
+  const { viewKey, githubSession, consentSyncReady = true } = options;
   const lastViewRef = useRef<string | null>(null);
   const syncedUserRef = useRef<string | null>(null);
 
@@ -40,6 +41,7 @@ export function useTelemetryLifecycle(options: {
   }, [viewKey]);
 
   useEffect(() => {
+    if (!consentSyncReady) return;
     const username = githubSession?.username ?? null;
     if (!username) {
       syncedUserRef.current = null;
@@ -50,5 +52,5 @@ export function useTelemetryLifecycle(options: {
     if (syncedUserRef.current === username) return;
     syncedUserRef.current = username;
     void syncTelemetryRepoAccess('grant', githubSession);
-  }, [githubSession]);
+  }, [githubSession, consentSyncReady]);
 }

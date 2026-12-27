@@ -46,6 +46,9 @@ function mulberry32(seed: number): () => number {
   };
 }
 
+const SUMMARY_PAGE_SIZE = 50;
+const SUMMARY_PAGINATION_THRESHOLD = 100;
+
 export function StudentPracticeView({
   title,
   subtitle,
@@ -64,6 +67,7 @@ export function StudentPracticeView({
   const [maxReachedIndex, setMaxReachedIndex] = useState(0);
   const [showNavigator, setShowNavigator] = useState(false);
   const [submitted, setSubmitted] = useState(false);
+  const [summaryPage, setSummaryPage] = useState(0);
   const [attemptNonce, setAttemptNonce] = useState<number>(
     () => Math.floor(Math.random() * 1_000_000) + 1,
   );
@@ -141,6 +145,7 @@ export function StudentPracticeView({
     setMaxReachedIndex(0);
     setShowNavigator(false);
     setSubmitted(false);
+    setSummaryPage(0);
     setAttemptNonce((prev) => prev + 1);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -189,12 +194,12 @@ export function StudentPracticeView({
           </div>
 
           {isCorrect ? (
-            <Badge className="bg-emerald-50 text-emerald-700 border-emerald-200">
+            <Badge className="bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800">
               <CheckCircle2 className="h-3 w-3" />
               Correct
             </Badge>
           ) : (
-            <Badge className="bg-rose-50 text-rose-700 border-rose-200">
+            <Badge className="bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800">
               <XCircle className="h-3 w-3" />
               {chosen ? 'Incorrect' : 'Unanswered'}
             </Badge>
@@ -282,6 +287,18 @@ export function StudentPracticeView({
   };
 
   if (submitted && scoreSummary) {
+    const useSummaryPagination = activeItems.length > SUMMARY_PAGINATION_THRESHOLD;
+    const totalSummaryPages = useSummaryPagination
+      ? Math.ceil(activeItems.length / SUMMARY_PAGE_SIZE)
+      : 1;
+    const safeSummaryPage = Math.min(summaryPage, Math.max(0, totalSummaryPages - 1));
+    const visibleSummaryItems = useSummaryPagination
+      ? activeItems.slice(
+          safeSummaryPage * SUMMARY_PAGE_SIZE,
+          (safeSummaryPage + 1) * SUMMARY_PAGE_SIZE,
+        )
+      : activeItems;
+
     return (
       <div className="mx-auto w-full max-w-4xl px-4 py-6 sm:px-6 space-y-5">
         <Card className="p-5 space-y-3">
@@ -316,14 +333,14 @@ export function StudentPracticeView({
           </div>
         </Card>
 
-        <Card className="border-indigo-200 bg-indigo-50/60 p-5 space-y-4">
+        <Card className="border-indigo-200 bg-indigo-50/60 dark:border-indigo-800/70 dark:bg-indigo-950/30 p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h3 className="text-base font-bold text-indigo-950">
+              <h3 className="text-base font-bold text-indigo-950 dark:text-indigo-100">
                 Attempt Score: {scoreSummary.correct} / {scoreSummary.total} ({scoreSummary.pct}
                 %)
               </h3>
-              <p className="text-xs text-indigo-800">
+              <p className="text-xs text-indigo-800 dark:text-indigo-300">
                 Review each question below for full per-option rationales and topic mappings.
               </p>
             </div>
@@ -342,7 +359,66 @@ export function StudentPracticeView({
           </div>
         </Card>
 
-        <div className="space-y-4">{activeItems.map((item) => renderSummaryQuestionCard(item))}</div>
+        {useSummaryPagination && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-4 py-2.5 text-xs">
+            <span className="text-[var(--text-secondary)] tabular-nums">
+              Showing {safeSummaryPage * SUMMARY_PAGE_SIZE + 1}–
+              {Math.min((safeSummaryPage + 1) * SUMMARY_PAGE_SIZE, activeItems.length)} of{' '}
+              {activeItems.length} questions
+            </span>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={safeSummaryPage <= 0}
+                onClick={() => setSummaryPage((p) => Math.max(0, p - 1))}
+              >
+                Previous
+              </Button>
+              <span className="font-mono text-[var(--text-primary)] tabular-nums">
+                Page {safeSummaryPage + 1} / {totalSummaryPages}
+              </span>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={safeSummaryPage >= totalSummaryPages - 1}
+                onClick={() => setSummaryPage((p) => Math.min(totalSummaryPages - 1, p + 1))}
+              >
+                Next
+              </Button>
+            </div>
+          </div>
+        )}
+
+        <div className="space-y-4">
+          {visibleSummaryItems.map((item) => renderSummaryQuestionCard(item))}
+        </div>
+
+        {useSummaryPagination && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] px-4 py-2.5 text-xs">
+            <span className="text-[var(--text-secondary)] tabular-nums">
+              Page {safeSummaryPage + 1} of {totalSummaryPages}
+            </span>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={safeSummaryPage <= 0}
+                onClick={() => setSummaryPage((p) => Math.max(0, p - 1))}
+              >
+                Previous
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={safeSummaryPage >= totalSummaryPages - 1}
+                onClick={() => setSummaryPage((p) => Math.min(totalSummaryPages - 1, p + 1))}
+              >
+                Next
+              </Button>
+            </div>
+          </div>
+        )}
       </div>
     );
   }

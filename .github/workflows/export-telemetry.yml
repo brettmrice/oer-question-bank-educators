@@ -16,6 +16,7 @@ jobs:
       TELEMETRY_EXPORT_TOKEN: ${{ secrets.TELEMETRY_EXPORT_TOKEN }}
       TELEMETRY_DATASET_REPO: ${{ secrets.TELEMETRY_DATASET_REPO }}
       TELEMETRY_DATASET_PUSH_TOKEN: ${{ secrets.TELEMETRY_DATASET_PUSH_TOKEN }}
+      CURRENT_REPO: ${{ github.repository }}
     steps:
       - name: Check secrets configuration
         id: check
@@ -23,12 +24,20 @@ jobs:
           if [[ -z "${TELEMETRY_EXPORT_URL}" || -z "${TELEMETRY_EXPORT_TOKEN}" || -z "${TELEMETRY_DATASET_REPO}" || -z "${TELEMETRY_DATASET_PUSH_TOKEN}" ]]; then
             echo "configured=false" >> "$GITHUB_OUTPUT"
             echo "Telemetry export secrets are not configured; skipping run."
+          elif [[ "${TELEMETRY_DATASET_REPO}" == "${CURRENT_REPO}" ]]; then
+            echo "::error::Refusing to push telemetry dataset snapshots onto the source repository (${CURRENT_REPO})."
+            exit 1
+          elif ! [[ "${TELEMETRY_DATASET_REPO}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+            echo "::error::Invalid TELEMETRY_DATASET_REPO format: ${TELEMETRY_DATASET_REPO}"
+            exit 1
           else
             echo "configured=true" >> "$GITHUB_OUTPUT"
           fi
 
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         if: steps.check.outputs.configured == 'true'
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         if: steps.check.outputs.configured == 'true'
@@ -37,7 +46,7 @@ jobs:
 
       - name: Install pyarrow
         if: steps.check.outputs.configured == 'true'
-        run: pip install pyarrow
+        run: pip install "pyarrow==26.0.1"
 
       - name: Export telemetry snapshot
         if: steps.check.outputs.configured == 'true'
@@ -46,16 +55,22 @@ jobs:
       - name: Commit snapshot to private dataset repo
         if: steps.check.outputs.configured == 'true'
         run: |
-          git clone "https://x-access-token:${TELEMETRY_DATASET_PUSH_TOKEN}@github.com/${TELEMETRY_DATASET_REPO}.git" dataset_repo
+          AUTH_B64="$(printf 'x-access-token:%s' "${TELEMETRY_DATASET_PUSH_TOKEN}" | base64 | tr -d '\n')"
+          echo "::add-mask::${AUTH_B64}"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH_B64}" clone --depth 1 "https://github.com/${TELEMETRY_DATASET_REPO}.git" dataset_repo
           mkdir -p dataset_repo/latest
           cp dataset_out/events.parquet dataset_out/events.csv dataset_out/sessions.parquet dataset_out/sessions.csv dataset_out/DATA_DICTIONARY.md dataset_repo/latest/
           cd dataset_repo
+          DEFAULT_BRANCH="$(git symbolic-ref --short HEAD 2>/dev/null || echo main)"
           git config user.name "oer-telemetry-bot"
           git config user.email "oer-telemetry-bot@users.noreply.github.com"
           git add latest/
-          if git diff --cached --quiet; then
+          if git rev-parse --verify HEAD >/dev/null 2>&1 && git diff --cached --quiet; then
             echo "No telemetry changes to commit."
           else
+            git checkout --orphan "${DEFAULT_BRANCH}-snapshot"
+            git add -A
             git commit -m "chore: daily telemetry snapshot ($(date -u +%Y-%m-%d))"
-            git push origin HEAD
+            git branch -M "${DEFAULT_BRANCH}"
+            git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH_B64}" push --force origin "${DEFAULT_BRANCH}"
           fi

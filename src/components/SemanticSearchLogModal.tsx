@@ -13,7 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { Select } from '@/components/ui/Select';
-import { Badge, Button, Input, Separator } from '@/components/ui/primitives';
+import { Badge, Button, Input, ModalDialog, Separator } from '@/components/ui/primitives';
 import type { QuizWorkspaceRecord, SemanticSearchHistoryRecord } from '@/lib/db';
 import { cn } from '@/lib/utils';
 import { DEFAULT_FILTERS, type FilterState } from '@/types/question';
@@ -146,19 +146,12 @@ export function SemanticSearchLogModal({
   if (!open) return null;
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Semantic Search Log"
+    <ModalDialog
+      open={open}
+      onClose={onClose}
+      ariaLabel="Semantic Search Log"
+      panelClassName="max-w-3xl max-h-[88vh]"
     >
-      <div
-        className="fixed inset-0 bg-slate-900/50 backdrop-blur-[1px]"
-        onClick={onClose}
-        aria-hidden="true"
-      />
-
-      <div className="relative z-10 flex max-h-[88vh] w-full max-w-3xl flex-col rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] shadow-2xl">
         {/* Header */}
         <div className="flex items-start justify-between gap-4 border-b border-[var(--border-color)] px-6 py-4">
           <div>
@@ -563,7 +556,6 @@ export function SemanticSearchLogModal({
             </Button>
           </div>
         </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 }

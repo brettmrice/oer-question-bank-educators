@@ -11,6 +11,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +35,25 @@ EVENT_COLUMNS = [
     "payload_json",
 ]
 
+EVENT_SCHEMA = pa.schema(
+    [
+        ("id", pa.string()),
+        ("participant_id", pa.string()),
+        ("session_id", pa.string()),
+        ("app_mode", pa.string()),
+        ("consent_version", pa.string()),
+        ("event_name", pa.string()),
+        ("event_family", pa.string()),
+        ("client_ts", pa.string()),
+        ("received_at", pa.string()),
+        ("backfilled", pa.int64()),
+        ("viewport_class", pa.string()),
+        ("theme", pa.string()),
+        ("app_version", pa.string()),
+        ("payload_json", pa.string()),
+    ]
+)
+
 SESSION_COLUMNS = [
     "session_id",
     "participant_id",
@@ -46,6 +66,21 @@ SESSION_COLUMNS = [
     "viewport_class",
     "theme",
 ]
+
+SESSION_SCHEMA = pa.schema(
+    [
+        ("session_id", pa.string()),
+        ("participant_id", pa.string()),
+        ("app_mode", pa.string()),
+        ("consent_version", pa.string()),
+        ("first_client_ts", pa.string()),
+        ("last_client_ts", pa.string()),
+        ("event_count", pa.int64()),
+        ("backfilled_count", pa.int64()),
+        ("viewport_class", pa.string()),
+        ("theme", pa.string()),
+    ]
+)
 
 DATA_DICTIONARY_MD = """# OER Question Bank Research Telemetry Data Dictionary
 
@@ -77,15 +112,86 @@ All rows are anonymized and metadata-only (no emails, GitHub handles, IP address
 One aggregated row per `(session_id, participant_id, app_mode)` summarizing session bounds and event counts.
 """
 
+_LOCAL_DEV_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
-def fetch_all_events(
+
+def validate_export_url(export_url: str) -> str:
+    """Enforce https:// (allowing http://localhost or http://127.0.0.1 only for local dev)."""
+    cleaned = export_url.strip()
+    if not cleaned or any(ord(c) < 32 or ord(c) == 127 for c in cleaned):
+        raise ValueError(f"Invalid export URL: {export_url!r}")
+    parsed = urllib.parse.urlsplit(cleaned)
+    scheme = parsed.scheme.lower()
+    host = (parsed.hostname or "").lower()
+    if not parsed.netloc or not host:
+        raise ValueError(f"Export URL must include a valid host: {export_url!r}")
+    if scheme == "https":
+        return cleaned
+    if scheme == "http" and host in _LOCAL_DEV_HOSTS:
+        return cleaned
+    raise ValueError(
+        f"Export URL must use https:// (or http://localhost / http://127.0.0.1 for local dev): {export_url!r}"
+    )
+
+
+def _resolve_schema(columns: list[str], schema: pa.Schema | None) -> pa.Schema:
+    if schema is not None:
+        return schema
+    if columns == EVENT_COLUMNS:
+        return EVENT_SCHEMA
+    if columns == SESSION_COLUMNS:
+        return SESSION_SCHEMA
+    return pa.schema([(col, pa.string()) for col in columns])
+
+
+def _rows_to_table(
+    rows: list[dict[str, Any]],
+    columns: list[str],
+    schema: pa.Schema,
+) -> pa.Table:
+    if not rows:
+        return pa.Table.from_pydict({col: [] for col in columns}, schema=schema)
+
+    data: dict[str, list[Any]] = {}
+    for field in schema:
+        name = field.name
+        if pa.types.is_integer(field.type):
+            data[name] = [int(row.get(name) or 0) for row in rows]
+        else:
+            data[name] = [
+                None if row.get(name) is None else str(row.get(name))
+                for row in rows
+            ]
+    return pa.Table.from_pydict(data, schema=schema)
+
+
+def _iter_ndjson_lines(resp: Any) -> Iterator[str]:
+    if hasattr(resp, "__iter__"):
+        for raw in resp:
+            if isinstance(raw, bytes):
+                line = raw.decode("utf-8").strip()
+            else:
+                line = str(raw).strip()
+            if line:
+                yield line
+        return
+
+    body = resp.read().decode("utf-8")
+    for raw_line in body.splitlines():
+        line = raw_line.strip()
+        if line:
+            yield line
+
+
+def iter_event_pages(
     export_url: str,
     token: str,
     since: str | None = None,
     until: str | None = None,
     limit: int = 5000,
-) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
+) -> Iterator[list[dict[str, Any]]]:
+    """Stream paginated NDJSON event batches from /api/telemetry/export."""
+    validated_url = validate_export_url(export_url)
     cursor: str | None = None
 
     while True:
@@ -97,8 +203,8 @@ def fetch_all_events(
         if cursor:
             params["cursor"] = cursor
 
-        sep = "&" if "?" in export_url else "?"
-        url = f"{export_url}{sep}{urllib.parse.urlencode(params)}"
+        sep = "&" if "?" in validated_url else "?"
+        url = f"{validated_url}{sep}{urllib.parse.urlencode(params)}"
         req = urllib.request.Request(
             url,
             headers={
@@ -109,27 +215,48 @@ def fetch_all_events(
         )
         try:
             with urllib.request.urlopen(req, timeout=60) as resp:
-                body = resp.read().decode("utf-8")
                 next_cursor = resp.headers.get("X-Next-Cursor")
+                batch: list[dict[str, Any]] = []
+                for line in _iter_ndjson_lines(resp):
+                    batch.append(json.loads(line))
+                    if len(batch) >= limit:
+                        yield batch
+                        batch = []
+                if batch:
+                    yield batch
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")
             raise RuntimeError(f"Export API returned HTTP {exc.code}: {detail}") from exc
-
-        for line in body.splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            rows.append(json.loads(line))
 
         if not next_cursor:
             break
         cursor = next_cursor
 
+
+def fetch_all_events(
+    export_url: str,
+    token: str,
+    since: str | None = None,
+    until: str | None = None,
+    limit: int = 5000,
+) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for page in iter_event_pages(
+        export_url,
+        token,
+        since=since,
+        until=until,
+        limit=limit,
+    ):
+        rows.extend(page)
     return rows
 
 
-def build_sessions(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    grouped: dict[tuple[str, str, str], dict[str, Any]] = {}
+def update_sessions(
+    grouped: dict[tuple[str, str, str], dict[str, Any]],
+    events: list[dict[str, Any]],
+) -> None:
+    """Incrementally fold a batch of events into a session summary dict."""
     for ev in events:
         key = (
             str(ev.get("session_id", "")),
@@ -159,6 +286,11 @@ def build_sessions(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 entry["last_client_ts"] = client_ts
             entry["event_count"] += 1
             entry["backfilled_count"] += backfilled
+
+
+def build_sessions(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    grouped: dict[tuple[str, str, str], dict[str, Any]] = {}
+    update_sessions(grouped, events)
     return list(grouped.values())
 
 
@@ -170,14 +302,73 @@ def write_csv(path: Path, columns: list[str], rows: list[dict[str, Any]]) -> Non
             writer.writerow(row)
 
 
-def write_parquet(path: Path, columns: list[str], rows: list[dict[str, Any]]) -> None:
-    if rows:
-        data = {col: [row.get(col) for row in rows] for col in columns}
-        table = pa.table(data)
-    else:
-        schema = pa.schema([(col, pa.string()) for col in columns])
-        table = pa.Table.from_pydict({col: [] for col in columns}, schema=schema)
+def write_parquet(
+    path: Path,
+    columns: list[str],
+    rows: list[dict[str, Any]],
+    schema: pa.Schema | None = None,
+) -> None:
+    resolved_schema = _resolve_schema(columns, schema)
+    table = _rows_to_table(rows, columns, resolved_schema)
     pq.write_table(table, path, compression="zstd")
+
+
+def export_snapshot(
+    export_url: str,
+    token: str,
+    out_dir: Path,
+    since: str | None = None,
+    until: str | None = None,
+    limit: int = 5000,
+) -> tuple[int, int]:
+    """Stream telemetry pages incrementally to events/sessions Parquet + CSV files."""
+    validated_url = validate_export_url(export_url)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    events_csv_path = out_dir / "events.csv"
+    events_pq_path = out_dir / "events.parquet"
+    sessions_csv_path = out_dir / "sessions.csv"
+    sessions_pq_path = out_dir / "sessions.parquet"
+
+    grouped_sessions: dict[tuple[str, str, str], dict[str, Any]] = {}
+    total_events = 0
+
+    with (
+        events_csv_path.open("w", encoding="utf-8", newline="") as csv_fh,
+        pq.ParquetWriter(events_pq_path, EVENT_SCHEMA, compression="zstd") as pq_writer,
+    ):
+        csv_writer = csv.DictWriter(csv_fh, fieldnames=EVENT_COLUMNS, extrasaction="ignore")
+        csv_writer.writeheader()
+
+        for page in iter_event_pages(
+            validated_url,
+            token,
+            since=since,
+            until=until,
+            limit=limit,
+        ):
+            if not page:
+                continue
+            total_events += len(page)
+            csv_writer.writerows(page)
+            pq_writer.write_table(_rows_to_table(page, EVENT_COLUMNS, EVENT_SCHEMA))
+            update_sessions(grouped_sessions, page)
+
+        if total_events == 0:
+            pq_writer.write_table(_rows_to_table([], EVENT_COLUMNS, EVENT_SCHEMA))
+
+    sessions = list(grouped_sessions.values())
+    write_csv(sessions_csv_path, SESSION_COLUMNS, sessions)
+    with pq.ParquetWriter(sessions_pq_path, SESSION_SCHEMA, compression="zstd") as sess_writer:
+        if not sessions:
+            sess_writer.write_table(_rows_to_table([], SESSION_COLUMNS, SESSION_SCHEMA))
+        else:
+            for start in range(0, len(sessions), limit):
+                chunk = sessions[start : start + limit]
+                sess_writer.write_table(_rows_to_table(chunk, SESSION_COLUMNS, SESSION_SCHEMA))
+
+    (out_dir / "DATA_DICTIONARY.md").write_text(DATA_DICTIONARY_MD, encoding="utf-8")
+    return total_events, len(sessions)
 
 
 def main() -> int:
@@ -208,19 +399,19 @@ def main() -> int:
         )
         return 0
 
-    out_dir = Path(args.out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        total_events, total_sessions = export_snapshot(
+            args.export_url,
+            args.token,
+            Path(args.out_dir),
+            since=args.since,
+            until=args.until,
+        )
+    except ValueError as exc:
+        print(f"Telemetry export configuration error: {exc}", file=sys.stderr)
+        return 1
 
-    events = fetch_all_events(args.export_url, args.token, since=args.since, until=args.until)
-    sessions = build_sessions(events)
-
-    write_csv(out_dir / "events.csv", EVENT_COLUMNS, events)
-    write_parquet(out_dir / "events.parquet", EVENT_COLUMNS, events)
-    write_csv(out_dir / "sessions.csv", SESSION_COLUMNS, sessions)
-    write_parquet(out_dir / "sessions.parquet", SESSION_COLUMNS, sessions)
-    (out_dir / "DATA_DICTIONARY.md").write_text(DATA_DICTIONARY_MD, encoding="utf-8")
-
-    print(f"Exported {len(events)} event(s) and {len(sessions)} session(s) to {out_dir}")
+    print(f"Exported {total_events} event(s) and {total_sessions} session(s) to {args.out_dir}")
     return 0
 
 

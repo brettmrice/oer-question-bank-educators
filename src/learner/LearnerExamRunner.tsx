@@ -52,6 +52,32 @@ export interface LearnerExamRunnerProps {
   onExit: (info?: LearnerExamExitInfo) => void;
 }
 
+function normalizeOptionLabels(raw: string): string {
+  return Array.from(
+    new Set(
+      raw
+        .split(',')
+        .map((s) => s.trim().toUpperCase())
+        .filter(Boolean),
+    ),
+  )
+    .sort()
+    .join(',');
+}
+
+function getNormalizedCorrectOptionKey(q: QuestionRecord): string {
+  return Array.from(
+    new Set(
+      q.options
+        .filter((o) => o.weight > 0)
+        .map((o) => o.label.trim().toUpperCase())
+        .filter(Boolean),
+    ),
+  )
+    .sort()
+    .join(',');
+}
+
 function TimerBadge({
   seconds,
   suffix,
@@ -202,6 +228,25 @@ export function LearnerExamRunner({
   } | null>(null);
 
   const startedAtRef = useRef<string>(resumeAttempt?.startedAt || new Date().toISOString());
+  const answeredAtMapRef = useRef<
+    Record<string, { selectedOption: string; answeredAt: string }>
+  >(
+    (() => {
+      const map: Record<string, { selectedOption: string; answeredAt: string }> = {};
+      if (resumeAttempt) {
+        resumeAttempt.items.forEach((item, idx) => {
+          if (item.selectedOption !== null) {
+            const key = endless ? String(idx) : item.questionId;
+            map[key] = {
+              selectedOption: item.selectedOption,
+              answeredAt: item.answeredAt ?? resumeAttempt.updatedAt ?? resumeAttempt.startedAt,
+            };
+          }
+        });
+      }
+      return map;
+    })(),
+  );
   const questionStartMsRef = useRef<number>(Date.now());
   const gaStartedAttemptRef = useRef<string | null>(null);
   useEffect(() => {
@@ -305,35 +350,25 @@ export function LearnerExamRunner({
       const k = itemKey(idx, q);
       const selectedOption = answers[k] ?? null;
       const hasLocalAnswerKey = q.options.some((o) => o.weight > 0);
-      const correctOpt = hasLocalAnswerKey
-        ? Array.from(
-            new Set(
-              q.options
-                .filter((o) => o.weight > 0)
-                .map((o) => o.label.trim().toUpperCase())
-                .filter(Boolean),
-            ),
-          )
-            .sort()
-            .join(',')
-        : '';
+      const correctOpt = hasLocalAnswerKey ? getNormalizedCorrectOptionKey(q) : '';
       const normSelected =
-        selectedOption !== null
-          ? Array.from(
-              new Set(
-                selectedOption
-                  .split(',')
-                  .map((s) => s.trim().toUpperCase())
-                  .filter(Boolean),
-              ),
-            )
-              .sort()
-              .join(',')
-          : null;
+        selectedOption !== null ? normalizeOptionLabels(selectedOption) : null;
       const isCorrect =
         hasLocalAnswerKey && normSelected !== null && correctOpt !== ''
           ? normSelected === correctOpt
           : null;
+      let answeredAt: string | undefined;
+      if (selectedOption) {
+        const cached = answeredAtMapRef.current[k];
+        if (cached && cached.selectedOption === selectedOption) {
+          answeredAt = cached.answeredAt;
+        } else {
+          answeredAt = new Date().toISOString();
+          answeredAtMapRef.current[k] = { selectedOption, answeredAt };
+        }
+      } else {
+        delete answeredAtMapRef.current[k];
+      }
       return {
         index: idx,
         questionId: q.id,
@@ -348,7 +383,7 @@ export function LearnerExamRunner({
         flagged: Boolean(flagged[k]),
         eliminatedOptions: eliminated[k] ?? [],
         timeSpentMs: timeMap[k] ?? 0,
-        answeredAt: selectedOption ? new Date().toISOString() : undefined,
+        answeredAt,
       };
     });
     const items =
@@ -517,8 +552,10 @@ export function LearnerExamRunner({
       .map((q, idx) => ({ q, idx, key: itemKey(idx, q) }))
       .filter(({ key }) => !endless || Boolean(answers[key]));
     const localCorrectCount = summaryEntries.filter(({ q, key }) => {
-      const correctOpt = q.options.find((o) => o.weight === 100)?.label;
-      return answers[key] && answers[key] === correctOpt;
+      const selected = answers[key];
+      if (!selected) return false;
+      const correctOpt = getNormalizedCorrectOptionKey(q);
+      return correctOpt !== '' && normalizeOptionLabels(selected) === correctOpt;
     }).length;
     const correctCount = gradedResult?.correctCount ?? localCorrectCount;
     const displayTotal = gradedResult?.totalQuestions ?? summaryEntries.length;
@@ -572,8 +609,17 @@ export function LearnerExamRunner({
           <div className="space-y-4">
             {summaryEntries.map(({ q, key }, displayIdx) => {
               const selected = answers[key];
-              const correctOpt = q.options.find((o) => o.weight === 100);
-              const isRight = selected && correctOpt && selected === correctOpt.label;
+              const correctOptKey = getNormalizedCorrectOptionKey(q);
+              const normSelected = selected ? normalizeOptionLabels(selected) : '';
+              const isRight = Boolean(normSelected && correctOptKey && normSelected === correctOptKey);
+              const selectedSet = new Set(
+                selected
+                  ? selected
+                      .split(',')
+                      .map((s) => s.trim().toUpperCase())
+                      .filter(Boolean)
+                  : [],
+              );
               const bench = questionBenchmarks[q.id];
               return (
                 <Card key={key} className="space-y-3 p-5">
@@ -628,8 +674,8 @@ export function LearnerExamRunner({
                   )}
                   <div className="space-y-2">
                     {q.options.map((opt) => {
-                      const isCorrectOpt = opt.weight === 100;
-                      const isSelected = selected === opt.label;
+                      const isCorrectOpt = opt.weight > 0;
+                      const isSelected = selectedSet.has(opt.label.trim().toUpperCase());
                       const peerPct =
                         bench && !bench.insufficientSample
                           ? bench.optionPcts?.[opt.label]
@@ -744,13 +790,13 @@ export function LearnerExamRunner({
   const navigatorItems = activeQuestionsList.slice(0, reachedCount).map((q, idx) => {
     const k = itemKey(idx, q);
     const savedItem = resumeAttempt?.items[idx];
-    const correctOpt = q.options.find((o) => o.weight === 100)?.label;
+    const correctOpt = getNormalizedCorrectOptionKey(q);
     const isCorrect =
       reviewMode && canRevealFeedback
         ? typeof savedItem?.isCorrect === 'boolean'
           ? savedItem.isCorrect
           : answers[k] && correctOpt
-            ? answers[k] === correctOpt
+            ? normalizeOptionLabels(answers[k]) === correctOpt
             : false
         : undefined;
     return {
@@ -846,8 +892,16 @@ export function LearnerExamRunner({
           onSelectOption={(label) => {
             if (reviewMode || isTutorChecked) return;
             setAnswers((prev) => ({ ...prev, [activeKey]: label }));
-            const correctOpt = activeQuestion.options.find((o) => o.weight === 100);
-            const isCorrect = Boolean(correctOpt && label === correctOpt.label);
+            if (answeredAtMapRef.current[activeKey]?.selectedOption !== label) {
+              answeredAtMapRef.current[activeKey] = {
+                selectedOption: label,
+                answeredAt: new Date().toISOString(),
+              };
+            }
+            const correctOptKey = getNormalizedCorrectOptionKey(activeQuestion);
+            const isCorrect = Boolean(
+              correctOptKey && normalizeOptionLabels(label) === correctOptKey,
+            );
             recordQuestionResponse(attemptId || 'learner-session', activeQuestion.id, isCorrect);
           }}
           onToggleEliminate={(label) => {

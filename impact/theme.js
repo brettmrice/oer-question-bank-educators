@@ -7,7 +7,7 @@
       if (saved === 'dark' || saved === 'light') {
         return saved;
       }
-    } catch (_err) {
+    } catch {
       // Ignore storage access errors in restricted environments
     }
     return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
@@ -46,7 +46,7 @@
       var next = current === 'dark' ? 'light' : 'dark';
       try {
         localStorage.setItem(STORAGE_KEY, next);
-      } catch (_err) {
+      } catch {
         // Ignore storage access errors in restricted environments
       }
       applyTheme(next);

@@ -9,6 +9,7 @@ dependencies = [
     "torch>=2.2.0",
     "numpy>=1.26.0",
     "pydantic>=2.7.0",
+    "filelock>=3.12.0",
 ]
 
 [project.optional-dependencies]
@@ -19,9 +20,11 @@ dev = [
 [tool.setuptools]
 py-modules = [
     "build_shards",
+    "constants",
     "export_telemetry",
     "parse_mappings",
     "parse_md",
+    "publish",
     "validate_prebuilt",
 ]
 

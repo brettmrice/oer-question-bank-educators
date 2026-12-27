@@ -1605,12 +1605,13 @@ describe('learner-api worker (real SQLite + migrations)', () => {
     expect(row).toEqual({ status: 'revoked', note: null });
   });
 
-  it('uses CloudFront-Viewer-Address and supports classroom login bursts from a shared NAT IP', async () => {
+  it('uses CloudFront-Viewer-Address and supports classroom login bursts from a shared NAT IP when CLOUDFRONT_ORIGIN_SECRET matches X-Origin-Verify (and fails closed otherwise)', async () => {
     clearRateLimitsForTests();
     clearAuthCacheForTests();
     const cfEnv: LearnerApiEnv = {
       ...env,
       TRUST_CLOUDFRONT_VIEWER_IP: 'true',
+      CLOUDFRONT_ORIGIN_SECRET: 'api-burst-secret',
       API_IP_RATE_LIMIT: '10',
     };
 
@@ -1622,6 +1623,7 @@ describe('learner-api worker (real SQLite + migrations)', () => {
             Origin: 'https://learners.mlsascp.prof',
             Authorization: 'Bearer tok_student',
             'CF-Connecting-IP': '198.51.100.1',
+            'X-Origin-Verify': 'api-burst-secret',
             'CloudFront-Viewer-Address': '203.0.113.10:50000',
           },
         }),
@@ -1636,6 +1638,7 @@ describe('learner-api worker (real SQLite + migrations)', () => {
           Origin: 'https://learners.mlsascp.prof',
           Authorization: 'Bearer tok_student',
           'CF-Connecting-IP': '198.51.100.1',
+          'X-Origin-Verify': 'api-burst-secret',
           'CloudFront-Viewer-Address': '203.0.113.10:50001',
         },
       }),
@@ -1651,6 +1654,7 @@ describe('learner-api worker (real SQLite + migrations)', () => {
           Origin: 'https://learners.mlsascp.prof',
           Authorization: 'Bearer tok_student',
           'CF-Connecting-IP': '198.51.100.1',
+          'X-Origin-Verify': 'api-burst-secret',
           'CloudFront-Viewer-Address': '203.0.113.11:50002',
         },
       }),
@@ -1658,6 +1662,45 @@ describe('learner-api worker (real SQLite + migrations)', () => {
       fetchFn,
     );
     expect(learnerB.status).toBe(200);
+
+    // Fail-closed negative check: when CLOUDFRONT_ORIGIN_SECRET is unset, spoofed forwarded headers are ignored
+    clearRateLimitsForTests();
+    clearAuthCacheForTests();
+    const unconfiguredSecretEnv: LearnerApiEnv = {
+      ...env,
+      TRUST_CLOUDFRONT_VIEWER_IP: 'true',
+      API_IP_RATE_LIMIT: '10',
+    };
+    for (let i = 0; i < 10; i += 1) {
+      const ok = await handleLearnerApiRequest(
+        new Request('https://api.example.com/api/me', {
+          headers: {
+            Origin: 'https://learners.mlsascp.prof',
+            Authorization: 'Bearer tok_student',
+            'CF-Connecting-IP': '198.51.100.9',
+            'X-CF-Viewer-IP': `203.0.113.${i + 1}`,
+          },
+        }),
+        unconfiguredSecretEnv,
+        fetchFn,
+      );
+      expect(ok.status).toBe(200);
+    }
+    const spoofBlocked = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/me', {
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          Authorization: 'Bearer tok_student',
+          'CF-Connecting-IP': '198.51.100.9',
+          'X-CF-Viewer-IP': '203.0.113.250',
+          'CloudFront-Viewer-Address': '203.0.113.251:1234',
+          'X-Forwarded-For': '192.0.2.252',
+        },
+      }),
+      unconfiguredSecretEnv,
+      fetchFn,
+    );
+    expect(spoofBlocked.status).toBe(429);
 
     // Classroom burst: 40 distinct learners from one campus NAT IP pass gh-auth-verify (default 150/min)
     clearRateLimitsForTests();
@@ -1687,10 +1730,15 @@ describe('learner-api worker (real SQLite + migrations)', () => {
             Origin: 'https://learners.mlsascp.prof',
             Authorization: `Bearer tok_class_${i}`,
             'CF-Connecting-IP': '198.51.100.1',
+            'X-Origin-Verify': 'api-burst-secret',
             'CloudFront-Viewer-Address': '192.0.2.50:40000',
           },
         }),
-        { ...env, TRUST_CLOUDFRONT_VIEWER_IP: 'true' },
+        {
+          ...env,
+          TRUST_CLOUDFRONT_VIEWER_IP: 'true',
+          CLOUDFRONT_ORIGIN_SECRET: 'api-burst-secret',
+        },
         classFetch,
       );
       expect(res.status).toBe(200);
@@ -2115,25 +2163,27 @@ describe('learner-api worker (real SQLite + migrations)', () => {
     expect(courseDelete.status).toBe(200);
   });
 
-  it('supports GET/PUT /api/workspace for any authenticated user and deletes workspace on DELETE /api/me', async () => {
+  it('gates PUT /api/workspace on verified educator status (403 for non-educators) and deletes workspace on DELETE /api/me', async () => {
     const db = createSqliteD1();
-    const env: LearnerApiEnv = {
+    const localEnv: LearnerApiEnv = {
       DB: db,
       ALLOWED_ORIGINS: 'https://educators.mlsascp.prof',
     };
-    const customFetch = vi.fn(async (url: RequestInfo | URL) => {
+    const customFetch = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
       const target = String(url);
+      const auth = new Headers(init?.headers).get('Authorization') ?? '';
+      const isEdu = auth.includes('tok_edu');
       if (target === 'https://api.github.com/user') {
-        return new Response(JSON.stringify({ id: 777, login: 'basic_user', name: 'Basic User' }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        });
+        return new Response(
+          JSON.stringify({ id: isEdu ? 778 : 777, login: isEdu ? 'edu_user' : 'basic_user', name: 'User' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
       }
       if (target === 'https://api.github.com/user/emails') {
-        return new Response(JSON.stringify([{ email: 'basic@gmail.com', verified: true }]), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        });
+        return new Response(
+          JSON.stringify([{ email: isEdu ? 'prof@augusta.edu' : 'basic@gmail.com', verified: true }]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
       }
       return new Response('not found', { status: 404 });
     });
@@ -2144,32 +2194,18 @@ describe('learner-api worker (real SQLite + migrations)', () => {
         method: 'GET',
         headers: { Origin: 'https://educators.mlsascp.prof' },
       }),
-      env,
+      localEnv,
       customFetch,
     );
     expect(unauthRes.status).toBe(401);
 
-    // Initially empty
-    const getEmptyRes = await handleLearnerApiRequest(
-      new Request('https://api.example.com/api/workspace', {
-        method: 'GET',
-        headers: { Origin: 'https://educators.mlsascp.prof', Authorization: 'Bearer tok_basic' },
-      }),
-      env,
-      customFetch,
-    );
-    expect(getEmptyRes.status).toBe(200);
-    const emptyData = (await getEmptyRes.json()) as { workspace: unknown; updatedAt: string | null };
-    expect(emptyData.workspace).toBeNull();
-    expect(emptyData.updatedAt).toBeNull();
-
-    // PUT workspace saves for non-.edu basic user
+    // Non-educator cannot write to /api/workspace (403 educator_verification_required)
     const workspaceV1 = {
       schemaVersion: 1,
       quizzes: [{ id: 'q1', name: 'My Quiz', questionIds: ['a', 'b'] }],
       savedQuestions: [],
     };
-    const putRes = await handleLearnerApiRequest(
+    const forbiddenPutRes = await handleLearnerApiRequest(
       new Request('https://api.example.com/api/workspace', {
         method: 'PUT',
         headers: {
@@ -2179,7 +2215,38 @@ describe('learner-api worker (real SQLite + migrations)', () => {
         },
         body: JSON.stringify({ workspace: workspaceV1 }),
       }),
-      env,
+      localEnv,
+      customFetch,
+    );
+    expect(forbiddenPutRes.status).toBe(403);
+    expect((await forbiddenPutRes.json()).error).toBe('educator_verification_required');
+
+    // Verified educator initially empty
+    const getEmptyRes = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/workspace', {
+        method: 'GET',
+        headers: { Origin: 'https://educators.mlsascp.prof', Authorization: 'Bearer tok_edu' },
+      }),
+      localEnv,
+      customFetch,
+    );
+    expect(getEmptyRes.status).toBe(200);
+    const emptyData = (await getEmptyRes.json()) as { workspace: unknown; updatedAt: string | null };
+    expect(emptyData.workspace).toBeNull();
+    expect(emptyData.updatedAt).toBeNull();
+
+    // PUT workspace succeeds for verified educator
+    const putRes = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/workspace', {
+        method: 'PUT',
+        headers: {
+          Origin: 'https://educators.mlsascp.prof',
+          Authorization: 'Bearer tok_edu',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ workspace: workspaceV1 }),
+      }),
+      localEnv,
       customFetch,
     );
     expect(putRes.status).toBe(200);
@@ -2191,9 +2258,9 @@ describe('learner-api worker (real SQLite + migrations)', () => {
     const getSavedRes = await handleLearnerApiRequest(
       new Request('https://api.example.com/api/workspace', {
         method: 'GET',
-        headers: { Origin: 'https://educators.mlsascp.prof', Authorization: 'Bearer tok_basic' },
+        headers: { Origin: 'https://educators.mlsascp.prof', Authorization: 'Bearer tok_edu' },
       }),
-      env,
+      localEnv,
       customFetch,
     );
     expect(getSavedRes.status).toBe(200);
@@ -2214,12 +2281,12 @@ describe('learner-api worker (real SQLite + migrations)', () => {
         method: 'PUT',
         headers: {
           Origin: 'https://educators.mlsascp.prof',
-          Authorization: 'Bearer tok_basic',
+          Authorization: 'Bearer tok_edu',
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({ workspace: workspaceV2 }),
       }),
-      env,
+      localEnv,
       customFetch,
     );
     expect(putRes2.status).toBe(200);
@@ -2227,9 +2294,9 @@ describe('learner-api worker (real SQLite + migrations)', () => {
     const getSavedRes2 = await handleLearnerApiRequest(
       new Request('https://api.example.com/api/workspace', {
         method: 'GET',
-        headers: { Origin: 'https://educators.mlsascp.prof', Authorization: 'Bearer tok_basic' },
+        headers: { Origin: 'https://educators.mlsascp.prof', Authorization: 'Bearer tok_edu' },
       }),
-      env,
+      localEnv,
       customFetch,
     );
     const savedData2 = (await getSavedRes2.json()) as { workspace: typeof workspaceV2 };
@@ -2240,16 +2307,16 @@ describe('learner-api worker (real SQLite + migrations)', () => {
     const deleteMeRes = await handleLearnerApiRequest(
       new Request('https://api.example.com/api/me', {
         method: 'DELETE',
-        headers: { Origin: 'https://educators.mlsascp.prof', Authorization: 'Bearer tok_basic' },
+        headers: { Origin: 'https://educators.mlsascp.prof', Authorization: 'Bearer tok_edu' },
       }),
-      env,
+      localEnv,
       customFetch,
     );
     expect(deleteMeRes.status).toBe(200);
 
     const afterDeleteRow = await db
       .prepare('SELECT github_id FROM educator_workspaces WHERE github_id = ?')
-      .bind(777)
+      .bind(778)
       .first();
     expect(afterDeleteRow).toBeNull();
   });
@@ -2430,5 +2497,608 @@ describe('learner-api worker (real SQLite + migrations)', () => {
     );
     const dataAfter = (await resAfter.json()) as { isVerifiedEducator: boolean };
     expect(dataAfter.isVerifiedEducator).toBe(true);
+  });
+
+  it('redacts per-item isCorrect and correctOption in GET /api/attempts while feedback is locked, reveals once unlocked, and includes serverTime in GET /api/enrollments (SEC-02)', async () => {
+    clearRateLimitsForTests();
+    clearAuthCacheForTests();
+    const courseRes = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/educator/courses', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://educators.mlsascp.prof',
+          Authorization: 'Bearer tok_educator',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ title: 'Feedback Lock Course' }),
+      }),
+      env,
+      fetchFn,
+    );
+    const { course } = await courseRes.json();
+
+    await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/enrollments/join', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          Authorization: 'Bearer tok_student',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ inviteCode: course.inviteCode }),
+      }),
+      env,
+      fetchFn,
+    );
+
+    const futureDue = new Date(Date.now() + 86_400_000).toISOString();
+    const createAsg = async (body: Record<string, unknown>) => {
+      const r = await handleLearnerApiRequest(
+        new Request(`https://api.example.com/api/educator/courses/${course.id}/assignments`, {
+          method: 'POST',
+          headers: {
+            Origin: 'https://educators.mlsascp.prof',
+            Authorization: 'Bearer tok_educator',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(body),
+        }),
+        env,
+        fetchFn,
+      );
+      return (await r.json()).assignment;
+    };
+
+    const scoreOnlyAsg = await createAsg({
+      title: 'Score Only',
+      mode: 'tutor',
+      feedbackPolicy: 'score_only',
+      answerKey: { q_1: 'A' },
+      payload: { questionIds: ['q_1'] },
+    });
+    const afterDueAsg = await createAsg({
+      title: 'After Due',
+      mode: 'tutor',
+      dueAt: futureDue,
+      feedbackPolicy: 'after_due_date',
+      answerKey: { q_1: 'A' },
+      payload: { questionIds: ['q_1'] },
+    });
+    const multiExamAsg = await createAsg({
+      title: 'Multi Exam',
+      mode: 'exam',
+      maxAttempts: 2,
+      feedbackPolicy: 'immediate',
+      answerKey: { q_1: 'A' },
+      payload: { questionIds: ['q_1'] },
+    });
+    const immediateTutorAsg = await createAsg({
+      title: 'Immediate Tutor',
+      mode: 'tutor',
+      feedbackPolicy: 'immediate',
+      answerKey: { q_1: 'A' },
+      payload: { questionIds: ['q_1'] },
+    });
+
+    const submitAttempt = async (id: string, assignmentId: string, mode: 'tutor' | 'exam') => {
+      const r = await handleLearnerApiRequest(
+        new Request(`https://api.example.com/api/attempts/${id}`, {
+          method: 'PUT',
+          headers: {
+            Origin: 'https://learners.mlsascp.prof',
+            Authorization: 'Bearer tok_student',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            kind: 'fixed',
+            sourceType: 'assigned',
+            assignmentId,
+            title: id,
+            mode,
+            status: 'completed',
+            totalQuestions: 1,
+            correctCount: 1,
+            startedAt: new Date().toISOString(),
+            completedAt: new Date().toISOString(),
+            payload: {
+              items: [
+                {
+                  questionId: 'q_1',
+                  disciplineCode: 'HE',
+                  topicCode: 'HE_01',
+                  selectedOption: 'A',
+                  isCorrect: true,
+                },
+              ],
+            },
+          }),
+        }),
+        env,
+        fetchFn,
+      );
+      expect(r.status).toBe(200);
+    };
+
+    await submitAttempt('att_score_only', scoreOnlyAsg.id, 'tutor');
+    await submitAttempt('att_after_due', afterDueAsg.id, 'tutor');
+    await submitAttempt('att_exam_1', multiExamAsg.id, 'exam');
+    await submitAttempt('att_tutor_imm', immediateTutorAsg.id, 'tutor');
+
+    const enrRes = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/enrollments', {
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          Authorization: 'Bearer tok_student',
+        },
+      }),
+      env,
+      fetchFn,
+    );
+    expect(enrRes.status).toBe(200);
+    const enrJson = (await enrRes.json()) as { serverTime?: string };
+    expect(typeof enrJson.serverTime).toBe('string');
+    expect(Number.isFinite(Date.parse(enrJson.serverTime!))).toBe(true);
+
+    const attemptsRes = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/attempts', {
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          Authorization: 'Bearer tok_student',
+        },
+      }),
+      env,
+      fetchFn,
+    );
+    expect(attemptsRes.status).toBe(200);
+    const attemptsData = (await attemptsRes.json()) as {
+      attempts: Array<{
+        id: string;
+        correctCount: number;
+        scorePct: number;
+        payload: { items: Array<{ isCorrect: boolean | null; correctOption: string }> };
+      }>;
+    };
+    const byId = new Map(attemptsData.attempts.map((a) => [a.id, a]));
+    // Locked attempts strip per-item isCorrect & correctOption while keeping summary score
+    expect(byId.get('att_score_only')!.correctCount).toBe(1);
+    expect(byId.get('att_score_only')!.payload.items[0].isCorrect).toBeNull();
+    expect(byId.get('att_score_only')!.payload.items[0].correctOption).toBe('');
+    expect(byId.get('att_after_due')!.payload.items[0].isCorrect).toBeNull();
+    expect(byId.get('att_after_due')!.payload.items[0].correctOption).toBe('');
+    expect(byId.get('att_exam_1')!.payload.items[0].isCorrect).toBeNull();
+    expect(byId.get('att_exam_1')!.payload.items[0].correctOption).toBe('');
+    // Unlocked immediate tutor attempt reveals per-item correctness & answer key
+    expect(byId.get('att_tutor_imm')!.payload.items[0].isCorrect).toBe(true);
+    expect(byId.get('att_tutor_imm')!.payload.items[0].correctOption).toBe('A');
+
+    // Completing final attempt on multiExamAsg unlocks feedback
+    await submitAttempt('att_exam_2', multiExamAsg.id, 'exam');
+    const attemptsAfterFinal = (await (
+      await handleLearnerApiRequest(
+        new Request('https://api.example.com/api/attempts', {
+          headers: {
+            Origin: 'https://learners.mlsascp.prof',
+            Authorization: 'Bearer tok_student',
+          },
+        }),
+        env,
+        fetchFn,
+      )
+    ).json()) as { attempts: Array<{ id: string; payload: { items: Array<{ isCorrect: boolean | null; correctOption: string }> } }> };
+    const unlockedExam1 = attemptsAfterFinal.attempts.find((a) => a.id === 'att_exam_1')!;
+    const unlockedExam2 = attemptsAfterFinal.attempts.find((a) => a.id === 'att_exam_2')!;
+    expect(unlockedExam1.payload.items[0].isCorrect).toBe(true);
+    expect(unlockedExam2.payload.items[0].isCorrect).toBe(true);
+    expect(unlockedExam2.payload.items[0].correctOption).toBe('A');
+  });
+
+  it('gates POST /api/benchmarks/contribute behind auth + institutional check and dedupes by githubId, and emits ACAO: * on public benchmark GETs (SEC-03, PERF-03)', async () => {
+    clearRateLimitsForTests();
+    clearAuthCacheForTests();
+    const payload = {
+      participantId: 'part_11111111',
+      kind: 'fixed',
+      sourceType: 'custom',
+      totalQuestions: 1,
+      correctCount: 1,
+      items: [
+        {
+          questionId: 'q_bench_auth',
+          disciplineCode: 'CH',
+          topicCode: 'CH_01',
+          selectedOption: 'A',
+          isCorrect: true,
+          timeSpentMs: 4000,
+        },
+      ],
+    };
+
+    const unauth = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/benchmarks/contribute', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+      }),
+      env,
+      fetchFn,
+    );
+    expect(unauth.status).toBe(401);
+
+    const nonInst = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/benchmarks/contribute', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          Authorization: 'Bearer tok_anon',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+      }),
+      env,
+      fetchFn,
+    );
+    expect(nonInst.status).toBe(403);
+    expect((await nonInst.json()).error).toBe('institutional_required');
+
+    const inst1 = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/benchmarks/contribute', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          Authorization: 'Bearer tok_student',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+      }),
+      env,
+      fetchFn,
+    );
+    expect(inst1.status).toBe(202);
+    expect((await inst1.json()).recorded).toBe(1);
+
+    // Rotating participantId must NOT bypass githubId-based dedup
+    const inst2 = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/benchmarks/contribute', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          Authorization: 'Bearer tok_student',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ ...payload, participantId: 'part_rotated_99999' }),
+      }),
+      env,
+      fetchFn,
+    );
+    expect(inst2.status).toBe(202);
+    expect((await inst2.json()).recorded).toBe(0);
+
+    // Public benchmark GETs return ACAO: * without Vary: Origin
+    const summaryRes = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/benchmarks/summary', {
+        headers: { Origin: 'https://educators.mlsascp.prof' },
+      }),
+      env,
+      fetchFn,
+    );
+    expect(summaryRes.status).toBe(200);
+    expect(summaryRes.headers.get('Access-Control-Allow-Origin')).toBe('*');
+    expect(summaryRes.headers.get('Vary')).toBeNull();
+
+    const catalogRes = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/benchmarks/questions/catalog', {
+        headers: { Origin: 'https://learners.mlsascp.prof' },
+      }),
+      env,
+      fetchFn,
+    );
+    expect(catalogRes.status).toBe(200);
+    expect(catalogRes.headers.get('Access-Control-Allow-Origin')).toBe('*');
+    expect(catalogRes.headers.get('Vary')).toBeNull();
+  });
+
+  it('auto-finalizes expired existing in_progress timed attempts on 422, validates archivedAt, unredacts educator roster overrides, and permits read-only GET on archived courses (REL-07, QUAL-01, ARC-03)', async () => {
+    clearRateLimitsForTests();
+    clearAuthCacheForTests();
+    const courseRes = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/educator/courses', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://educators.mlsascp.prof',
+          Authorization: 'Bearer tok_educator',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ title: 'Archive & Timer Course' }),
+      }),
+      env,
+      fetchFn,
+    );
+    const { course } = await courseRes.json();
+
+    await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/enrollments/join', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          Authorization: 'Bearer tok_student',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ inviteCode: course.inviteCode }),
+      }),
+      env,
+      fetchFn,
+    );
+
+    const asgRes = await handleLearnerApiRequest(
+      new Request(`https://api.example.com/api/educator/courses/${course.id}/assignments`, {
+        method: 'POST',
+        headers: {
+          Origin: 'https://educators.mlsascp.prof',
+          Authorization: 'Bearer tok_educator',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          title: 'Timed Quiz',
+          mode: 'exam',
+          timeLimitSeconds: 60,
+          feedbackPolicy: 'score_only',
+          answerKey: { q_1: 'A' },
+          payload: {
+            questionIds: ['q_1'],
+            questionOverrides: {
+              q_1: {
+                id: 'q_1',
+                hint: 'Educator-only hint',
+                options: [{ label: 'A', text: 'Yes', weight: 100, feedback: 'Educator rationale' }],
+              },
+            },
+          },
+        }),
+      }),
+      env,
+      fetchFn,
+    );
+    const { assignment } = await asgRes.json();
+
+    // Start in_progress attempt with saved item
+    await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/attempts/att_exp_finalize', {
+        method: 'PUT',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          Authorization: 'Bearer tok_student',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          kind: 'fixed',
+          sourceType: 'assigned',
+          assignmentId: assignment.id,
+          title: 'Timed Quiz',
+          mode: 'exam',
+          status: 'in_progress',
+          totalQuestions: 1,
+          correctCount: 0,
+          startedAt: new Date().toISOString(),
+          payload: {
+            items: [{ questionId: 'q_1', disciplineCode: 'CH', topicCode: 'CH_01', selectedOption: 'A', isCorrect: null }],
+          },
+        }),
+      }),
+      env,
+      fetchFn,
+    );
+
+    // Backdate started_at past time_limit_seconds + grace -> submit completed -> 422 AND row auto-finalized + shared
+    await env.DB.prepare(`UPDATE learner_attempts SET started_at = ? WHERE id = ?`)
+      .bind(new Date(Date.now() - 600_000).toISOString(), 'att_exp_finalize')
+      .run();
+
+    const lateSubmit = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/attempts/att_exp_finalize', {
+        method: 'PUT',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          Authorization: 'Bearer tok_student',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          kind: 'fixed',
+          sourceType: 'assigned',
+          assignmentId: assignment.id,
+          title: 'Timed Quiz',
+          mode: 'exam',
+          status: 'completed',
+          totalQuestions: 1,
+          correctCount: 1,
+          startedAt: new Date().toISOString(),
+          completedAt: new Date().toISOString(),
+          payload: { items: [] },
+        }),
+      }),
+      env,
+      fetchFn,
+    );
+    expect(lateSubmit.status).toBe(422);
+    expect((await lateSubmit.json()).error).toBe('time_limit_exceeded');
+
+    const finalizedRow = await env.DB.prepare(
+      `SELECT status, correct_count, score_pct FROM learner_attempts WHERE id = ?`,
+    )
+      .bind('att_exp_finalize')
+      .first<{ status: string; correct_count: number; score_pct: number }>();
+    expect(finalizedRow).toEqual({ status: 'completed', correct_count: 1, score_pct: 100 });
+
+    // Invalid archivedAt on completed assigned attempt is rejected with 400
+    const badArchive = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/attempts/att_exp_finalize', {
+        method: 'PUT',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          Authorization: 'Bearer tok_student',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          kind: 'fixed',
+          sourceType: 'assigned',
+          assignmentId: assignment.id,
+          title: 'Timed Quiz',
+          mode: 'exam',
+          status: 'completed',
+          totalQuestions: 1,
+          correctCount: 1,
+          startedAt: new Date().toISOString(),
+          payload: { archivedAt: { bad: true } },
+        }),
+      }),
+      env,
+      fetchFn,
+    );
+    expect(badArchive.status).toBe(400);
+    expect((await badArchive.json()).error).toBe('invalid_archived_at');
+
+    // Archive course -> GET /roster (with unredacted questionOverrides) & GET /attempts succeed; write mutations stay blocked (409)
+    const archiveRes = await handleLearnerApiRequest(
+      new Request(`https://api.example.com/api/educator/courses/${course.id}`, {
+        method: 'PATCH',
+        headers: {
+          Origin: 'https://educators.mlsascp.prof',
+          Authorization: 'Bearer tok_educator',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ archived: true }),
+      }),
+      env,
+      fetchFn,
+    );
+    expect(archiveRes.status).toBe(200);
+
+    const rosterRes = await handleLearnerApiRequest(
+      new Request(`https://api.example.com/api/educator/courses/${course.id}/roster`, {
+        headers: { Origin: 'https://educators.mlsascp.prof', Authorization: 'Bearer tok_educator' },
+      }),
+      env,
+      fetchFn,
+    );
+    expect(rosterRes.status).toBe(200);
+    const rosterJson = await rosterRes.json();
+    expect(rosterJson.assignments[0].payload.questionOverrides.q_1.hint).toBe('Educator-only hint');
+    expect(rosterJson.assignments[0].payload.questionOverrides.q_1.options[0].weight).toBe(100);
+
+    const attemptsRes = await handleLearnerApiRequest(
+      new Request(`https://api.example.com/api/educator/courses/${course.id}/attempts`, {
+        headers: { Origin: 'https://educators.mlsascp.prof', Authorization: 'Bearer tok_educator' },
+      }),
+      env,
+      fetchFn,
+    );
+    expect(attemptsRes.status).toBe(200);
+    const eduAttempts = await attemptsRes.json();
+    expect(eduAttempts.attempts).toHaveLength(1);
+    expect(eduAttempts.attempts[0].attemptId).toBe('att_exp_finalize');
+
+    const blockedWrite = await handleLearnerApiRequest(
+      new Request(`https://api.example.com/api/educator/courses/${course.id}/assignments`, {
+        method: 'POST',
+        headers: {
+          Origin: 'https://educators.mlsascp.prof',
+          Authorization: 'Bearer tok_educator',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ title: 'Blocked', payload: { questionIds: ['q_1'], answerKey: { q_1: 'A' } } }),
+      }),
+      env,
+      fetchFn,
+    );
+    expect(blockedWrite.status).toBe(409);
+    expect((await blockedWrite.json()).error).toBe('course_archived');
+  });
+
+  it('routes 10-20/min buckets to RATE_LIMITER_MODERATE while keeping account-delete exclusively on RATE_LIMITER_SENSITIVE (SEC-07)', async () => {
+    clearRateLimitsForTests();
+    clearAuthCacheForTests();
+
+    const moderateKeys: string[] = [];
+    const sensitiveKeys: string[] = [];
+    const tieredEnv: LearnerApiEnv = {
+      ...env,
+      RATE_LIMITER_API_IP: { limit: async () => ({ success: true }) },
+      RATE_LIMITER_AUTH: { limit: async () => ({ success: true }) },
+      RATE_LIMITER_WRITE: { limit: async () => ({ success: true }) },
+      RATE_LIMITER_MODERATE: {
+        limit: async ({ key }) => {
+          moderateKeys.push(key);
+          return { success: true };
+        },
+      },
+      RATE_LIMITER_SENSITIVE: {
+        limit: async ({ key }) => {
+          sensitiveKeys.push(key);
+          return { success: true };
+        },
+      },
+    };
+
+    const benchRes = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/benchmarks/contribute', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          Authorization: 'Bearer tok_student',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          kind: 'fixed',
+          sourceType: 'custom',
+          totalQuestions: 1,
+          correctCount: 1,
+          items: [
+            {
+              questionId: 'q_mod_1',
+              disciplineCode: 'CH',
+              topicCode: 'CH_01',
+              selectedOption: 'A',
+              isCorrect: true,
+            },
+          ],
+        }),
+      }),
+      tieredEnv,
+      fetchFn,
+    );
+    expect(benchRes.status).toBe(202);
+
+    const bulkRes = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/attempts/bulk-import', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          Authorization: 'Bearer tok_student',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ attempts: [] }),
+      }),
+      tieredEnv,
+      fetchFn,
+    );
+    expect(bulkRes.status).toBe(200);
+    expect(moderateKeys).toEqual(['benchmarks-contribute:u:200', 'attempt-bulk:u:200']);
+    expect(sensitiveKeys).toHaveLength(0);
+
+    const delMe = await handleLearnerApiRequest(
+      new Request('https://api.example.com/api/me', {
+        method: 'DELETE',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          Authorization: 'Bearer tok_anon',
+        },
+      }),
+      tieredEnv,
+      fetchFn,
+    );
+    expect(delMe.status).toBe(200);
+    expect(sensitiveKeys).toEqual(['account-delete:u:300']);
   });
 });

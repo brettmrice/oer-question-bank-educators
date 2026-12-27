@@ -31,7 +31,7 @@ import { sanitizeGitHubUrl } from '@/lib/urlSafety';
 import { formatAscpBreadcrumb, formatDisciplineName } from '@/lib/utils';
 import type { ManifestData, QuestionOption, QuestionRecord } from '@/types/question';
 import { Select } from '@/components/ui/Select';
-import { Badge, Button, Input } from './ui/primitives';
+import { Badge, Button, Input, ModalDialog } from './ui/primitives';
 
 export interface QuestionRemixModalProps {
   open: boolean;
@@ -141,15 +141,6 @@ export function QuestionRemixModal({
     );
     setCopiedPayload(false);
   }, [open, sourceQuestion, editingRemix]);
-
-  useEffect(() => {
-    if (!open) return;
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
-  }, [open, onClose]);
 
   useEffect(() => {
     if (ascpPathManual) return;
@@ -380,17 +371,15 @@ export function QuestionRemixModal({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="remix-modal-title"
+    <ModalDialog
+      open={open}
+      onClose={onClose}
+      ariaLabelledBy="remix-modal-title"
+      panelClassName="max-w-3xl"
     >
-      <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs" onClick={onClose} />
-
       <form
         onSubmit={handleSubmitCommunity}
-        className="relative z-10 flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] shadow-2xl"
+        className="flex min-h-0 flex-1 flex-col overflow-hidden"
       >
         {/* Header */}
         <div className="flex items-start justify-between gap-3 border-b border-[var(--border-color)] px-6 py-4">
@@ -422,19 +411,19 @@ export function QuestionRemixModal({
         {/* Body */}
         <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5">
           {createdIssue && (
-            <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900 dark:border-emerald-800/80 dark:bg-emerald-950/40 dark:text-emerald-200">
               <div className="flex items-center gap-2 font-semibold">
-                <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
                 Saved locally &amp; submitted to OER Question Bank (#{createdIssue.number})
               </div>
-              <p className="mt-1 text-xs text-emerald-800">
+              <p className="mt-1 text-xs text-emerald-800 dark:text-emerald-300">
                 Your variant is saved in this browser for immediate quiz/export use and queued for community review.
               </p>
               <a
                 href={sanitizeGitHubUrl(createdIssue.url) ?? '#'}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="mt-2 inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 underline"
+                className="mt-2 inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300 underline"
               >
                 View Issue #{createdIssue.number} on GitHub
                 <ExternalLink className="h-3.5 w-3.5" />
@@ -443,12 +432,12 @@ export function QuestionRemixModal({
           )}
 
           {savedLocalRecord && !createdIssue && (
-            <div className="rounded-xl border border-teal-200 bg-teal-50 p-3.5 text-xs text-teal-900">
+            <div className="rounded-xl border border-teal-200 bg-teal-50 p-3.5 text-xs text-teal-900 dark:border-teal-800/80 dark:bg-teal-950/40 dark:text-teal-200">
               <div className="flex items-center gap-2 font-semibold">
-                <CheckCircle2 className="h-4 w-4 text-teal-600" />
+                <CheckCircle2 className="h-4 w-4 text-teal-600 dark:text-teal-400" />
                 Saved locally to this browser
               </div>
-              <p className="mt-0.5 text-teal-800">
+              <p className="mt-0.5 text-teal-800 dark:text-teal-300">
                 You can now switch to this variant in the card&apos;s Variants/Remix bar, add it to quizzes, and export it.
               </p>
             </div>
@@ -711,7 +700,7 @@ export function QuestionRemixModal({
                     key={`remix-opt-${idx}`}
                     className={`rounded-xl border p-3 transition ${
                       isCorrect
-                        ? 'border-emerald-300 bg-emerald-50/40'
+                        ? 'border-emerald-300 bg-emerald-50/40 dark:border-emerald-800/80 dark:bg-emerald-950/30'
                         : 'border-[var(--border-color)] bg-[var(--bg-primary)]'
                     }`}
                   >
@@ -792,7 +781,7 @@ export function QuestionRemixModal({
           </div>
 
           {errorMsg && (
-            <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+            <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:border-rose-800/80 dark:bg-rose-950/40 dark:text-rose-200">
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
               <span>{errorMsg}</span>
             </div>
@@ -846,7 +835,10 @@ export function QuestionRemixModal({
                     variant="outline"
                     size="sm"
                     onClick={() =>
-                      startGitHubOAuthFlow({ sharedDevice: githubSession.sharedDevice })
+                      void startGitHubOAuthFlow({
+                        sharedDevice: githubSession.sharedDevice,
+                        onError: (msg) => setErrorMsg(msg),
+                      })
                     }
                   >
                     Grant GitHub Contribution Access
@@ -864,6 +856,6 @@ export function QuestionRemixModal({
           </div>
         </div>
       </form>
-    </div>
+    </ModalDialog>
   );
 }

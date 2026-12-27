@@ -1,7 +1,11 @@
 import {
+  clearWorkspaceDirty,
   db,
   getActiveWorkspaceScope,
   getCurrentLocalSessionId,
+  getLastSyncedRemoteAt,
+  hasUnsyncedWorkspaceEdits,
+  markWorkspaceDirty,
   type AdaptiveAttemptRecord,
   type QuestionRating,
   type QuizRemixProvenance,
@@ -10,6 +14,13 @@ import {
   type SavedQuestionRecord,
   type SemanticSearchHistoryRecord,
 } from '@/lib/db';
+
+export {
+  clearWorkspaceDirty,
+  getLastSyncedRemoteAt,
+  hasUnsyncedWorkspaceEdits,
+  markWorkspaceDirty,
+};
 import {
   addQuestionsToStructure,
   bulkGroupQuestionsInStructure,
@@ -274,6 +285,7 @@ export async function createQuiz(
   if (options.activate !== false) {
     await setActiveQuizId(record.id);
   }
+  await markWorkspaceDirty();
   return record;
 }
 
@@ -301,6 +313,7 @@ export async function renameQuiz(
     updatedAt: new Date().toISOString(),
   });
   await db.quizzes.put(updated);
+  await markWorkspaceDirty();
   return updated;
 }
 
@@ -350,6 +363,7 @@ export async function deleteQuiz(quizId: string): Promise<void> {
       })),
     );
   }
+  await markWorkspaceDirty();
 }
 
 export async function addQuestionsToQuiz(
@@ -378,28 +392,30 @@ export async function addQuestionsToQuiz(
     const nextQuestionIds = flattenStructureQuestionIds(nextStructure);
     const prunedStructure = pruneStructureIfFlat(nextStructure);
 
-    const updated: QuizWorkspaceRecord = {
+    const updated: QuizWorkspaceRecord = withLocalSessionStamp({
       ...existing,
       questionIds: nextQuestionIds,
       ...(mergedTopicCodes ? { topicCodes: mergedTopicCodes } : {}),
       updatedAt: new Date().toISOString(),
-    };
+    });
     if (prunedStructure) {
       updated.structure = prunedStructure;
     } else {
       delete updated.structure;
     }
     await db.quizzes.put(updated);
+    await markWorkspaceDirty();
     return { addedCount: toAdd.length, quiz: updated };
   }
 
-  const updated: QuizWorkspaceRecord = {
+  const updated: QuizWorkspaceRecord = withLocalSessionStamp({
     ...existing,
     questionIds: [...existing.questionIds, ...toAdd],
     ...(mergedTopicCodes ? { topicCodes: mergedTopicCodes } : {}),
     updatedAt: new Date().toISOString(),
-  };
+  });
   await db.quizzes.put(updated);
+  await markWorkspaceDirty();
   return { addedCount: toAdd.length, quiz: updated };
 }
 
@@ -438,28 +454,30 @@ export async function removeQuestionFromQuiz(
     const base = normalizeQuizStructure(existing.questionIds, existing.structure);
     const nextStructure = removeQuestionFromStructure(base, questionId);
     const pruned = pruneStructureIfFlat(nextStructure);
-    const updated: QuizWorkspaceRecord = {
+    const updated: QuizWorkspaceRecord = withLocalSessionStamp({
       ...existing,
       questionIds: flattenStructureQuestionIds(nextStructure),
       customPoints: nextPoints,
       updatedAt: new Date().toISOString(),
-    };
+    });
     if (pruned) {
       updated.structure = pruned;
     } else {
       delete updated.structure;
     }
     await db.quizzes.put(updated);
+    await markWorkspaceDirty();
     return updated;
   }
 
-  const updated: QuizWorkspaceRecord = {
+  const updated: QuizWorkspaceRecord = withLocalSessionStamp({
     ...existing,
     questionIds: existing.questionIds.filter((id) => id !== questionId),
     customPoints: nextPoints,
     updatedAt: new Date().toISOString(),
-  };
+  });
   await db.quizzes.put(updated);
+  await markWorkspaceDirty();
   return updated;
 }
 
@@ -507,17 +525,18 @@ export async function reorderQuizQuestion(
         });
       }
       const pruned = pruneStructureIfFlat(nextStructure);
-      const updated: QuizWorkspaceRecord = {
+      const updated: QuizWorkspaceRecord = withLocalSessionStamp({
         ...existing,
         questionIds: flattenStructureQuestionIds(nextStructure),
         updatedAt: new Date().toISOString(),
-      };
+      });
       if (pruned) {
         updated.structure = pruned;
       } else {
         delete updated.structure;
       }
       await db.quizzes.put(updated);
+      await markWorkspaceDirty();
       return updated;
     }
   }
@@ -526,12 +545,13 @@ export async function reorderQuizQuestion(
   const [moved] = nextIds.splice(fromIndex, 1);
   nextIds.splice(toIndex, 0, moved);
 
-  const updated: QuizWorkspaceRecord = {
+  const updated: QuizWorkspaceRecord = withLocalSessionStamp({
     ...existing,
     questionIds: nextIds,
     updatedAt: new Date().toISOString(),
-  };
+  });
   await db.quizzes.put(updated);
+  await markWorkspaceDirty();
   return updated;
 }
 
@@ -555,18 +575,19 @@ export async function swapQuizQuestion(
     const base = normalizeQuizStructure(existing.questionIds, existing.structure);
     const nextStructure = swapQuestionInStructure(base, oldQuestionId, newQuestionId);
     const pruned = pruneStructureIfFlat(nextStructure);
-    const updated: QuizWorkspaceRecord = {
+    const updated: QuizWorkspaceRecord = withLocalSessionStamp({
       ...existing,
       questionIds: flattenStructureQuestionIds(nextStructure),
       customPoints: nextPoints,
       updatedAt: new Date().toISOString(),
-    };
+    });
     if (pruned) {
       updated.structure = pruned;
     } else {
       delete updated.structure;
     }
     await db.quizzes.put(updated);
+    await markWorkspaceDirty();
     return updated;
   }
 
@@ -578,13 +599,14 @@ export async function swapQuizQuestion(
     nextIds[replacedIdx] = newQuestionId;
   }
 
-  const updated: QuizWorkspaceRecord = {
+  const updated: QuizWorkspaceRecord = withLocalSessionStamp({
     ...existing,
     questionIds: nextIds,
     customPoints: nextPoints,
     updatedAt: new Date().toISOString(),
-  };
+  });
   await db.quizzes.put(updated);
+  await markWorkspaceDirty();
   return updated;
 }
 
@@ -607,18 +629,19 @@ async function applyQuizStructureUpdate(
   }
 
   const pruned = pruneStructureIfFlat(nextStructure);
-  const updated: QuizWorkspaceRecord = {
+  const updated: QuizWorkspaceRecord = withLocalSessionStamp({
     ...existing,
     questionIds: nextQuestionIds,
     customPoints: nextPoints,
     updatedAt: new Date().toISOString(),
-  };
+  });
   if (pruned) {
     updated.structure = pruned;
   } else {
     delete updated.structure;
   }
   await db.quizzes.put(updated);
+  await markWorkspaceDirty();
   return updated;
 }
 
@@ -786,6 +809,7 @@ export async function setQuestionPoints(
     updatedAt: new Date().toISOString(),
   });
   await db.quizzes.put(updated);
+  await markWorkspaceDirty();
   return updated;
 }
 
@@ -797,6 +821,7 @@ export async function toggleSavedQuestion(questionId: string): Promise<boolean> 
   const existing = await db.savedQuestions.get(questionId);
   if (existing) {
     await db.savedQuestions.delete(questionId);
+    await markWorkspaceDirty();
     return false;
   }
   await db.savedQuestions.put(
@@ -806,6 +831,7 @@ export async function toggleSavedQuestion(questionId: string): Promise<boolean> 
       personalNote: '',
     }),
   );
+  await markWorkspaceDirty();
   return true;
 }
 
@@ -825,6 +851,7 @@ export async function updateSavedNote(
       rating: existing?.rating ?? null,
     }),
   );
+  await markWorkspaceDirty();
 }
 
 export async function updateQuestionMark(
@@ -850,10 +877,12 @@ export async function updateQuestionMark(
 
   if (!isQuestionMarked(next)) {
     await db.savedQuestions.delete(questionId);
+    await markWorkspaceDirty();
     return null;
   }
 
   await db.savedQuestions.put(next);
+  await markWorkspaceDirty();
   return next;
 }
 
@@ -907,23 +936,25 @@ export async function upsertSemanticSearchHistory(
 ): Promise<void> {
   await db.semanticSearchHistory.put(withLocalSessionStamp(entry));
   const totalCount = await db.semanticSearchHistory.count();
-  if (totalCount <= MAX_UNLOCKED_SEARCH_HISTORY) return;
-
-  const unlockedUnlinked = await db.semanticSearchHistory
-    .orderBy('timestamp')
-    .reverse()
-    .filter((item) => !item.locked && !(item.linkedQuizIds && item.linkedQuizIds.length > 0))
-    .toArray();
-  if (unlockedUnlinked.length > MAX_UNLOCKED_SEARCH_HISTORY) {
-    const toDelete = unlockedUnlinked.slice(MAX_UNLOCKED_SEARCH_HISTORY).map((item) => item.id);
-    await db.semanticSearchHistory.bulkDelete(toDelete);
+  if (totalCount > MAX_UNLOCKED_SEARCH_HISTORY) {
+    const unlockedUnlinked = await db.semanticSearchHistory
+      .orderBy('timestamp')
+      .reverse()
+      .filter((item) => !item.locked && !(item.linkedQuizIds && item.linkedQuizIds.length > 0))
+      .toArray();
+    if (unlockedUnlinked.length > MAX_UNLOCKED_SEARCH_HISTORY) {
+      const toDelete = unlockedUnlinked.slice(MAX_UNLOCKED_SEARCH_HISTORY).map((item) => item.id);
+      await db.semanticSearchHistory.bulkDelete(toDelete);
+    }
   }
+  await markWorkspaceDirty();
 }
 
 export async function deleteSemanticSearchHistory(id: string): Promise<void> {
   const existing = await db.semanticSearchHistory.get(id);
   if (existing?.locked) return;
   await db.semanticSearchHistory.delete(id);
+  await markWorkspaceDirty();
 }
 
 export async function clearUnlockedSemanticSearchHistory(): Promise<void> {
@@ -932,6 +963,7 @@ export async function clearUnlockedSemanticSearchHistory(): Promise<void> {
     .toArray();
   if (unlocked.length > 0) {
     await db.semanticSearchHistory.bulkDelete(unlocked.map((item) => item.id));
+    await markWorkspaceDirty();
   }
 }
 
@@ -1196,9 +1228,28 @@ export async function importWorkspacePayload(
       const bookmarksToPut: SavedQuestionRecord[] = [];
       for (const bm of bookmarks) {
         if (!bm || typeof bm.questionId !== 'string' || !bm.questionId.trim()) continue;
+        const safeRating: QuestionRating | null =
+          bm.rating === 'good' || bm.rating === 'bad' ? bm.rating : null;
+        const safeNote =
+          typeof bm.personalNote === 'string'
+            ? bm.personalNote.trim().slice(0, NOTE_MAX_LENGTH)
+            : '';
         bookmarksToPut.push({
-          ...bm,
-          personalNote: typeof bm.personalNote === 'string' ? bm.personalNote : '',
+          questionId: bm.questionId.trim(),
+          bookmarkedAt:
+            typeof bm.bookmarkedAt === 'string' && bm.bookmarkedAt.trim()
+              ? bm.bookmarkedAt
+              : now,
+          ...(typeof bm.updatedAt === 'string' && bm.updatedAt.trim()
+            ? { updatedAt: bm.updatedAt }
+            : {}),
+          personalNote: safeNote,
+          rating: safeRating,
+          ...(typeof bm.localSessionId === 'string' ? { localSessionId: bm.localSessionId } : {}),
+          ...(typeof bm.importedFromLocalAt === 'string'
+            ? { importedFromLocalAt: bm.importedFromLocalAt }
+            : {}),
+          ...(typeof bm.importBatchId === 'string' ? { importBatchId: bm.importBatchId } : {}),
         });
       }
       if (bookmarksToPut.length > 0) {
@@ -1208,8 +1259,57 @@ export async function importWorkspacePayload(
 
       const historyToPut: SemanticSearchHistoryRecord[] = [];
       for (const entry of searchHistory) {
-        if (!entry?.id || !entry?.prompt || !entry?.filters) continue;
-        historyToPut.push(entry);
+        if (
+          !entry ||
+          typeof entry.id !== 'string' ||
+          !entry.id.trim() ||
+          typeof entry.prompt !== 'string' ||
+          !entry.prompt.trim() ||
+          !entry.filters ||
+          typeof entry.filters !== 'object' ||
+          Array.isArray(entry.filters)
+        ) {
+          continue;
+        }
+        historyToPut.push({
+          id: entry.id.trim(),
+          ...(entry.kind === 'keyword' || entry.kind === 'semantic' ? { kind: entry.kind } : {}),
+          prompt: entry.prompt.slice(0, 500),
+          resultCount:
+            typeof entry.resultCount === 'number' &&
+            Number.isFinite(entry.resultCount) &&
+            entry.resultCount >= 0
+              ? Math.floor(entry.resultCount)
+              : 0,
+          filters: entry.filters,
+          activeSemanticShards: Array.isArray(entry.activeSemanticShards)
+            ? entry.activeSemanticShards
+                .filter((s): s is string => typeof s === 'string')
+                .slice(0, 200)
+            : [],
+          timestamp:
+            typeof entry.timestamp === 'number' && Number.isFinite(entry.timestamp)
+              ? entry.timestamp
+              : Date.now(),
+          ...(typeof entry.locked === 'boolean' ? { locked: entry.locked } : {}),
+          ...(Array.isArray(entry.linkedQuizIds)
+            ? {
+                linkedQuizIds: entry.linkedQuizIds
+                  .filter((id): id is string => typeof id === 'string')
+                  .slice(0, 200),
+              }
+            : {}),
+          ...(typeof entry.note === 'string'
+            ? { note: entry.note.trim().slice(0, NOTE_MAX_LENGTH) }
+            : {}),
+          ...(typeof entry.localSessionId === 'string'
+            ? { localSessionId: entry.localSessionId }
+            : {}),
+          ...(typeof entry.importedFromLocalAt === 'string'
+            ? { importedFromLocalAt: entry.importedFromLocalAt }
+            : {}),
+          ...(typeof entry.importBatchId === 'string' ? { importBatchId: entry.importBatchId } : {}),
+        });
       }
       if (historyToPut.length > 0) {
         await db.semanticSearchHistory.bulkPut(historyToPut);
@@ -1234,6 +1334,17 @@ export async function importWorkspacePayload(
         }
       }
       await db.appState.put({ key: 'lastBackupAt', value: now });
+      if (mode === 'replace') {
+        await clearWorkspaceDirty();
+      } else if (
+        importedQuizzesCount > 0 ||
+        importedBookmarksCount > 0 ||
+        historyToPut.length > 0 ||
+        remixesToPut.length > 0 ||
+        adaptiveToPut.length > 0
+      ) {
+        await markWorkspaceDirty();
+      }
     },
   );
 

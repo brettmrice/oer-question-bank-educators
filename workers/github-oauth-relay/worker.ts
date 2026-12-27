@@ -1,5 +1,6 @@
 import {
   PayloadTooLargeError,
+  parseAllowedOrigins,
   parsePositiveIntEnv,
   readJsonBounded,
   resolveClientIp,
@@ -32,6 +33,9 @@ export interface Env {
   RELAY_SESSION_RATE_LIMIT?: string;
   RELAY_LOGOUT_RATE_LIMIT?: string;
   RATE_LIMITER?: RateLimiterBinding;
+  RATE_LIMITER_EXCHANGE?: RateLimiterBinding;
+  RATE_LIMITER_SESSION?: RateLimiterBinding;
+  RATE_LIMITER_LOGOUT?: RateLimiterBinding;
 }
 
 interface ExchangeRequestBody {
@@ -67,44 +71,18 @@ const UPSTREAM_RETRY_DELAYS_MS = [150, 350] as const;
 const RELAY_RATE_WINDOW_MS = 60_000;
 const RELAY_RATE_MAX_KEYS = 2_000;
 
-let cachedOriginsRaw: string | undefined;
-let cachedAllowAny = false;
-let cachedOriginSet = new Set<string>();
 const relayRateMap = new Map<string, { count: number; resetAt: number }>();
 
 export function clearRelayRateLimitsForTests(): void {
   relayRateMap.clear();
 }
 
-function getAllowedOriginSet(raw: string | undefined): { allowAny: boolean; set: Set<string> } {
-  const normalized = raw ?? '';
-  if (cachedOriginsRaw === normalized) {
-    return { allowAny: cachedAllowAny, set: cachedOriginSet };
-  }
-  const entries = normalized
-    .split(',')
-    .map((item) => item.trim().replace(/\/+$/, ''))
-    .filter((item) => item.length > 0);
-  cachedOriginsRaw = normalized;
-  cachedAllowAny = entries.includes('*');
-  cachedOriginSet = new Set(entries);
-  return { allowAny: cachedAllowAny, set: cachedOriginSet };
-}
-
-function buildCorsHeaders(origin: string): Record<string, string> {
-  const useOrigin = origin || '*';
-  const headers: Record<string, string> = {
-    'Access-Control-Allow-Origin': useOrigin,
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type',
-    'Access-Control-Max-Age': '86400',
-    Vary: 'Origin',
-  };
-  if (useOrigin !== '*') {
-    headers['Access-Control-Allow-Credentials'] = 'true';
-  }
-  return headers;
-}
+const PUBLIC_HEALTH_CORS_HEADERS: Record<string, string> = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type',
+  'Access-Control-Max-Age': '86400',
+};
 
 function resolveCorsHeaders(request: Request, env: Env): Record<string, string> | null {
   return resolveOriginCorsHeaders(request, env.ALLOWED_ORIGINS, {
@@ -131,13 +109,26 @@ function jsonResponse(
   });
 }
 
+function selectRelayRateLimiter(
+  env: Env,
+  bucket: 'exchange' | 'logout' | 'session',
+): RateLimiterBinding | undefined {
+  if (bucket === 'exchange') {
+    return env.RATE_LIMITER_EXCHANGE ?? env.RATE_LIMITER;
+  }
+  if (bucket === 'session') {
+    return env.RATE_LIMITER_SESSION ?? env.RATE_LIMITER;
+  }
+  return env.RATE_LIMITER_LOGOUT ?? env.RATE_LIMITER;
+}
+
 async function checkRelayRateLimit(
   request: Request,
   env: Env,
   bucket: 'exchange' | 'logout' | 'session',
   limit: number = DEFAULT_EXCHANGE_RATE_LIMIT,
 ): Promise<boolean> {
-  const ip = resolveClientIp(request, {
+  const ip = await resolveClientIp(request, {
     trustCloudFrontHeaders: env.TRUST_CLOUDFRONT_VIEWER_IP === 'true',
     originVerifySecret: env.CLOUDFRONT_ORIGIN_SECRET,
   });
@@ -165,8 +156,9 @@ async function checkRelayRateLimit(
     }
     entry.count += 1;
   }
-  if (env.RATE_LIMITER && typeof env.RATE_LIMITER.limit === 'function') {
-    const { success } = await env.RATE_LIMITER.limit({ key });
+  const limiter = selectRelayRateLimiter(env, bucket);
+  if (limiter && typeof limiter.limit === 'function') {
+    const { success } = await limiter.limit({ key });
     return success;
   }
   return true;
@@ -480,7 +472,7 @@ export default {
       return jsonResponse(
         { ok: true, service: 'mls-oer-github-oauth-relay' },
         200,
-        corsHeaders ?? buildCorsHeaders('*'),
+        corsHeaders ?? PUBLIC_HEALTH_CORS_HEADERS,
       );
     }
 
@@ -681,11 +673,11 @@ export default {
       if (redirectUri.includes('..') || redirectUri.includes('\\')) {
         return jsonResponse({ error: 'invalid_redirect_uri' }, 400, corsHeaders);
       }
-      const { allowAny, set } = getAllowedOriginSet(env.ALLOWED_ORIGINS);
+      const { allowAny, origins } = parseAllowedOrigins(env.ALLOWED_ORIGINS);
       try {
         const parsedRedirect = new URL(redirectUri);
         const redirectOrigin = parsedRedirect.origin;
-        if (!allowAny && !set.has(redirectOrigin)) {
+        if (!allowAny && !origins.has(redirectOrigin)) {
           return jsonResponse({ error: 'invalid_redirect_uri' }, 400, corsHeaders);
         }
         if (originHeader && redirectOrigin !== originHeader) {
@@ -729,6 +721,7 @@ export default {
         (upstream.status === 429 || upstream.status >= 500) &&
         attempt < UPSTREAM_RETRY_DELAYS_MS.length
       ) {
+        await upstream.body?.cancel().catch(() => {});
         await new Promise((resolve) => setTimeout(resolve, UPSTREAM_RETRY_DELAYS_MS[attempt]));
         continue;
       }

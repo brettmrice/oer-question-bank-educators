@@ -8,20 +8,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-DISCIPLINE_NAMES: dict[str, str] = {
-    "BB": "Blood Banking",
-    "CH": "Chemistry",
-    "HE": "Hematology",
-    "IM": "Immunology",
-    "LO": "Laboratory Operations",
-    "MB": "Molecular Biology",
-    "MI": "Microbiology",
-    "UA": "Urinalysis",
-    "BF": "Body Fluids",
-    "CG": "Cytogenetics",
-    "CYM": "Cytometry",
-    "QLS": "Laboratory Safety",
-}
+from pipeline.constants import DISCIPLINE_NAMES
 
 DISCIPLINE_ALIASES: dict[str, str] = {}
 

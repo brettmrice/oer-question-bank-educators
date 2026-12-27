@@ -6,6 +6,7 @@ import {
   TELEMETRY_FLUSH_INTERVAL_MS,
 } from '@/config/telemetry';
 import type { GitHubSession } from '@/lib/githubAuth';
+import { isLearnerApiConfigured, updateLearnerSettings } from '@/lib/learnerApi';
 import {
   appendLocalTelemetryEvent,
   generateTelemetryId,
@@ -53,12 +54,24 @@ export interface TelemetryRepoAccessState {
   repoUrl: string | null;
 }
 
+export const MAX_CLOUD_QUEUE = 1000;
+
 const cloudQueue: TelemetryEventRecord[] = [];
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
+let activeFlushPromise: Promise<number> | null = null;
+let rerunFlushRequested = false;
+let rerunFlushUseBeacon = false;
 let listenersInstalled = false;
 let currentViewKey = 'initial';
 const scrollMilestonesHit = new Map<string, Set<number>>();
 const recentClickPoints: Array<{ ts: number; x: number; y: number; tag: string }> = [];
+
+function pushCloudQueue(event: TelemetryEventRecord): void {
+  while (cloudQueue.length >= MAX_CLOUD_QUEUE) {
+    cloudQueue.shift();
+  }
+  cloudQueue.push(event);
+}
 
 function detectViewportClass(): TelemetryViewportClass {
   if (typeof window === 'undefined') return 'desktop';
@@ -70,7 +83,10 @@ function detectViewportClass(): TelemetryViewportClass {
 
 function detectTheme(): 'light' | 'dark' {
   if (typeof document === 'undefined') return 'light';
-  return document.documentElement.classList.contains('dark') ? 'dark' : 'light';
+  return document.documentElement.getAttribute('data-theme') === 'dark' ||
+    document.documentElement.classList.contains('dark')
+    ? 'dark'
+    : 'light';
 }
 
 export function sanitizeTelemetryPayload(
@@ -150,21 +166,20 @@ function buildWireEvent(event: TelemetryEventRecord): Record<string, unknown> {
   };
 }
 
-export async function flushTelemetryQueue(useBeacon = false): Promise<number> {
-  if (flushTimer !== null) {
-    clearTimeout(flushTimer);
-    flushTimer = null;
-  }
-  if (cloudQueue.length === 0) return 0;
+async function drainCloudQueueOnce(
+  useBeacon: boolean,
+): Promise<{ sent: number; stoppedByError: boolean }> {
+  if (cloudQueue.length === 0) return { sent: 0, stoppedByError: false };
 
   const config = getTelemetryConfig();
   if (!config.enabled || !config.apiBaseUrl) {
     cloudQueue.length = 0;
-    return 0;
+    return { sent: 0, stoppedByError: false };
   }
 
   const endpoint = `${config.apiBaseUrl}/api/telemetry/events`;
   let totalSent = 0;
+  let stoppedByError = false;
 
   while (cloudQueue.length > 0) {
     const batch = cloudQueue.splice(0, TELEMETRY_BATCH_SIZE);
@@ -198,16 +213,62 @@ export async function flushTelemetryQueue(useBeacon = false): Promise<number> {
         // Put events back only on transient 5xx / 429
         if (res.status >= 500 || res.status === 429) {
           cloudQueue.unshift(...batch);
+          if (cloudQueue.length > MAX_CLOUD_QUEUE) {
+            cloudQueue.length = MAX_CLOUD_QUEUE;
+          }
         }
+        stoppedByError = true;
         break;
       }
     } catch {
       cloudQueue.unshift(...batch);
+      if (cloudQueue.length > MAX_CLOUD_QUEUE) {
+        cloudQueue.length = MAX_CLOUD_QUEUE;
+      }
+      stoppedByError = true;
       break;
     }
   }
 
-  return totalSent;
+  return { sent: totalSent, stoppedByError };
+}
+
+export async function flushTelemetryQueue(useBeacon = false): Promise<number> {
+  if (flushTimer !== null) {
+    clearTimeout(flushTimer);
+    flushTimer = null;
+  }
+  if (activeFlushPromise) {
+    rerunFlushRequested = true;
+    if (useBeacon) {
+      rerunFlushUseBeacon = true;
+    }
+    return activeFlushPromise;
+  }
+
+  const run = async (initialBeacon: boolean): Promise<number> => {
+    let totalSent = 0;
+    let nextBeacon = initialBeacon;
+    try {
+      let stoppedByError = false;
+      do {
+        rerunFlushRequested = false;
+        rerunFlushUseBeacon = false;
+        const result = await drainCloudQueueOnce(nextBeacon);
+        totalSent += result.sent;
+        stoppedByError = result.stoppedByError;
+        nextBeacon = rerunFlushUseBeacon;
+      } while (rerunFlushRequested && cloudQueue.length > 0 && !stoppedByError);
+    } finally {
+      activeFlushPromise = null;
+      rerunFlushRequested = false;
+      rerunFlushUseBeacon = false;
+    }
+    return totalSent;
+  };
+
+  activeFlushPromise = run(useBeacon);
+  return activeFlushPromise;
 }
 
 export function setTelemetryViewContext(viewKey: string): void {
@@ -250,7 +311,7 @@ export function trackTelemetryEvent(
   }
 
   if (shouldSendCloud && getTelemetryConfig().enabled) {
-    cloudQueue.push(event);
+    pushCloudQueue(event);
     if (cloudQueue.length >= TELEMETRY_BATCH_SIZE) {
       void flushTelemetryQueue(false);
     } else {
@@ -339,7 +400,7 @@ export async function optInToStudy(options: {
     for (const row of unsynced) {
       backfilledCount += 1;
       if (config.enabled) {
-        cloudQueue.push({
+        pushCloudQueue({
           id: row.id,
           participantId,
           sessionId: row.sessionId,
@@ -370,6 +431,17 @@ export async function optInToStudy(options: {
   );
 
   await flushTelemetryQueue(false);
+
+  if (options.githubSession?.accessToken && isLearnerApiConfigured()) {
+    try {
+      await updateLearnerSettings(options.githubSession.accessToken, {
+        telemetryConsent: 'opted_in',
+        telemetryConsentUpdatedAt: new Date().toISOString(),
+      });
+    } catch {
+      // Best-effort remote consent sync before repo-access grant; server still enforces consent.
+    }
+  }
 
   const repoAccess = options.githubSession
     ? await syncTelemetryRepoAccess('grant', options.githubSession)
@@ -411,7 +483,7 @@ export async function optOutOfStudy(options: {
       void appendLocalTelemetryEvent(finalEvent, 0);
     }
     if (getTelemetryConfig().enabled) {
-      cloudQueue.push(finalEvent);
+      pushCloudQueue(finalEvent);
       await flushTelemetryQueue(false);
     }
   }
@@ -451,6 +523,9 @@ export function clearTelemetryQueueForTests(): void {
     clearTimeout(flushTimer);
     flushTimer = null;
   }
+  activeFlushPromise = null;
+  rerunFlushRequested = false;
+  rerunFlushUseBeacon = false;
   scrollMilestonesHit.clear();
   recentClickPoints.length = 0;
 }

@@ -701,11 +701,12 @@ describe('github-oauth-relay worker', () => {
     await expect(limited.json()).resolves.toEqual({ error: 'rate_limited' });
   });
 
-  it('uses CloudFront-Viewer-Address and X-Forwarded-For when TRUST_CLOUDFRONT_VIEWER_IP is true', async () => {
+  it('uses CloudFront-Viewer-Address and X-Forwarded-For when TRUST_CLOUDFRONT_VIEWER_IP is true and X-Origin-Verify matches CLOUDFRONT_ORIGIN_SECRET', async () => {
     const cfEnv: Env = {
       ...BASE_ENV,
       ALLOWED_ORIGINS: 'https://educators.mlsascp.prof,https://learners.mlsascp.prof',
       TRUST_CLOUDFRONT_VIEWER_IP: 'true',
+      CLOUDFRONT_ORIGIN_SECRET: 'relay-origin-secret',
       RELAY_SESSION_RATE_LIMIT: '2',
       SESSION_COOKIE_SECRET: 'super-secret-32-byte-encryption-key!',
     };
@@ -717,6 +718,7 @@ describe('github-oauth-relay worker', () => {
           headers: {
             Origin: 'https://learners.mlsascp.prof',
             'CF-Connecting-IP': '198.51.100.1',
+            'X-Origin-Verify': 'relay-origin-secret',
             'CloudFront-Viewer-Address': '203.0.113.10:51234',
           },
         }),
@@ -730,6 +732,7 @@ describe('github-oauth-relay worker', () => {
         headers: {
           Origin: 'https://learners.mlsascp.prof',
           'CF-Connecting-IP': '198.51.100.1',
+          'X-Origin-Verify': 'relay-origin-secret',
           'CloudFront-Viewer-Address': '203.0.113.10:60000',
         },
       }),
@@ -744,6 +747,7 @@ describe('github-oauth-relay worker', () => {
         headers: {
           Origin: 'https://learners.mlsascp.prof',
           'CF-Connecting-IP': '198.51.100.1',
+          'X-Origin-Verify': 'relay-origin-secret',
           'CloudFront-Viewer-Address': '[2001:db8:abcd:0001::5]:44321',
         },
       }),
@@ -758,12 +762,50 @@ describe('github-oauth-relay worker', () => {
         headers: {
           Origin: 'https://learners.mlsascp.prof',
           'CF-Connecting-IP': '198.51.100.1',
+          'X-Origin-Verify': 'relay-origin-secret',
           'X-Forwarded-For': '192.0.2.42, 198.51.100.1',
         },
       }),
       cfEnv,
     );
     expect(learnerC.status).toBe(200);
+  });
+
+  it('fails closed and ignores forwarded viewer IP headers when TRUST_CLOUDFRONT_VIEWER_IP is true without CLOUDFRONT_ORIGIN_SECRET', async () => {
+    const failClosedEnv: Env = {
+      ...BASE_ENV,
+      ALLOWED_ORIGINS: 'https://educators.mlsascp.prof,https://learners.mlsascp.prof',
+      TRUST_CLOUDFRONT_VIEWER_IP: 'true',
+      RELAY_SESSION_RATE_LIMIT: '1',
+      SESSION_COOKIE_SECRET: 'super-secret-32-byte-encryption-key!',
+    };
+    const first = await worker.fetch(
+      new Request('https://relay.example.com/oauth/session', {
+        method: 'GET',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          'CF-Connecting-IP': '198.51.100.7',
+          'X-CF-Viewer-IP': '203.0.113.10',
+        },
+      }),
+      failClosedEnv,
+    );
+    expect(first.status).toBe(200);
+
+    const spoofedSecond = await worker.fetch(
+      new Request('https://relay.example.com/oauth/session', {
+        method: 'GET',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          'CF-Connecting-IP': '198.51.100.7',
+          'X-CF-Viewer-IP': '203.0.113.99',
+          'CloudFront-Viewer-Address': '203.0.113.88:1234',
+          'X-Forwarded-For': '192.0.2.88',
+        },
+      }),
+      failClosedEnv,
+    );
+    expect(spoofedSecond.status).toBe(429);
   });
 
   it('ignores CloudFront-Viewer-Address and X-Forwarded-For when TRUST_CLOUDFRONT_VIEWER_IP is unset', async () => {
@@ -839,6 +881,45 @@ describe('github-oauth-relay worker', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(res.status).toBe(200);
     await expect(res.json()).resolves.toMatchObject({ access_token: 'gho_retry_ok' });
+  });
+
+  it('cancels unconsumed upstream retry response body before retrying 429/5xx', async () => {
+    const retryResponse = new Response('rate limited', {
+      status: 429,
+      headers: { 'Content-Type': 'text/plain' },
+    });
+    const cancelSpy = vi.spyOn(retryResponse.body!, 'cancel');
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(retryResponse)
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ access_token: 'gho_after_cancel', scope: 'read:user' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        }),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res = await worker.fetch(
+      new Request('https://relay.example.com/oauth/exchange', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://learners.mlsascp.prof',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          code: 'code_cancel_body',
+          redirect_uri: 'https://learners.mlsascp.prof/',
+          app: 'learner',
+        }),
+      }),
+      {
+        ...BASE_ENV,
+        ALLOWED_ORIGINS: 'https://educators.mlsascp.prof,https://learners.mlsascp.prof',
+      },
+    );
+    expect(res.status).toBe(200);
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
   });
 
   it('returns clear github_rate_limited error when upstream GitHub keeps returning 429', async () => {
@@ -1104,5 +1185,35 @@ describe('lambda Function URL adapter', () => {
       LAMBDA_ENV,
     );
     expect(limitedA.statusCode).toBe(429);
+  });
+
+  it('unconditionally overwrites spoofed cf-connecting-ip with requestContext.http.sourceIp', async () => {
+    const first = await lambdaHandler(
+      {
+        rawPath: '/oauth/session',
+        headers: {
+          host: 'auth.mlsascp.prof',
+          origin: 'https://learners.mlsascp.prof',
+          'cf-connecting-ip': '198.51.100.111',
+        },
+        requestContext: { http: { method: 'GET', path: '/oauth/session', sourceIp: '203.0.113.55' } },
+      },
+      LAMBDA_ENV,
+    );
+    expect(first.statusCode).toBe(200);
+
+    const spoofed = await lambdaHandler(
+      {
+        rawPath: '/oauth/session',
+        headers: {
+          host: 'auth.mlsascp.prof',
+          origin: 'https://learners.mlsascp.prof',
+          'cf-connecting-ip': '198.51.100.222',
+        },
+        requestContext: { http: { method: 'GET', path: '/oauth/session', sourceIp: '203.0.113.55' } },
+      },
+      LAMBDA_ENV,
+    );
+    expect(spoofed.statusCode).toBe(429);
   });
 });

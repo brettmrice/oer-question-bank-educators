@@ -241,6 +241,10 @@ export function useModeQueryData({
     filters.leafTopics.length > 0 ||
     filters.ascpPaths.length > 0;
   const hasSearchKeyword = mode === 'search' && filters.keyword.trim().length > 0;
+  const hasPsychometricFilters =
+    (filters.empiricalDifficulty?.length ?? 0) > 0 ||
+    (filters.discriminationFlags?.length ?? 0) > 0 ||
+    Boolean(filters.benchmarkConstraint?.includeIds);
   const showTopicSelectionPrompt =
     !hasSelectedTopics && !isSemanticActive && !hasSearchKeyword;
 
@@ -310,6 +314,9 @@ export function useModeQueryData({
     filters.questionTypes,
     filters.keyword,
     filters.marks,
+    filters.empiricalDifficulty,
+    filters.discriminationFlags,
+    filters.benchmarkConstraint,
   ]);
 
   const markCounts = useMemo<MarkCounts>(() => {
@@ -463,9 +470,12 @@ export function useModeQueryData({
         questionTypes: filters.questionTypes,
         marks: filters.marks,
         markConstraint,
+        empiricalDifficulty: filters.empiricalDifficulty,
+        discriminationFlags: filters.discriminationFlags,
+        benchmarkConstraint: filters.benchmarkConstraint,
         keyword: mode === 'search' ? filters.keyword : '',
       }),
-    [filters, requestedTopicCodes, mode],
+    [filters, requestedTopicCodes, mode, markConstraint],
   );
 
   useEffect(() => {
@@ -513,6 +523,9 @@ export function useModeQueryData({
         questionTypes: filters.questionTypes,
         marks: filters.marks,
         markConstraint,
+        empiricalDifficulty: filters.empiricalDifficulty,
+        discriminationFlags: filters.discriminationFlags,
+        benchmarkConstraint: filters.benchmarkConstraint,
       }),
     [filters, markConstraint],
   );
@@ -546,6 +559,9 @@ export function useModeQueryData({
         leafTopics: filters.leafTopics,
         guidelines: filters.guidelines,
         marks: filters.marks,
+        empiricalDifficulty: filters.empiricalDifficulty,
+        discriminationFlags: filters.discriminationFlags,
+        benchmarkConstraint: filters.benchmarkConstraint,
         keyword: mode === 'search' ? filters.keyword : '',
       }),
     [
@@ -556,6 +572,9 @@ export function useModeQueryData({
       filters.leafTopics,
       filters.guidelines,
       filters.marks,
+      filters.empiricalDifficulty,
+      filters.discriminationFlags,
+      filters.benchmarkConstraint,
       filters.keyword,
       mode,
     ],
@@ -602,6 +621,7 @@ export function useModeQueryData({
 
     if (
       !hasSearchKeyword &&
+      !hasPsychometricFilters &&
       filters.ascpPaths.length === 0 &&
       filters.subtopics.length === 0 &&
       filters.leafTopics.length === 0 &&
@@ -649,6 +669,9 @@ export function useModeQueryData({
         questionTypes: filters.questionTypes,
         marks: filters.marks,
         markConstraint,
+        empiricalDifficulty: filters.empiricalDifficulty,
+        discriminationFlags: filters.discriminationFlags,
+        benchmarkConstraint: filters.benchmarkConstraint,
         keyword: mode === 'search' ? filters.keyword : '',
       }),
     [
@@ -664,6 +687,9 @@ export function useModeQueryData({
       filters.questionTypes,
       filters.keyword,
       filters.marks,
+      filters.empiricalDifficulty,
+      filters.discriminationFlags,
+      filters.benchmarkConstraint,
       markConstraint,
       mode,
     ],

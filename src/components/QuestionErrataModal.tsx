@@ -27,7 +27,7 @@ import { sanitizeGitHubUrl } from '@/lib/urlSafety';
 import { formatAscpBreadcrumb } from '@/lib/utils';
 import type { QuestionOption, QuestionRecord } from '@/types/question';
 import { Select } from '@/components/ui/Select';
-import { Badge, Button, Input } from './ui/primitives';
+import { Badge, Button, Input, ModalDialog } from './ui/primitives';
 
 export interface QuestionErrataModalProps {
   open: boolean;
@@ -70,15 +70,6 @@ export function QuestionErrataModal({
     setCreatedIssue(null);
     setCopiedDiff(false);
   }, [open, question]);
-
-  useEffect(() => {
-    if (!open) return;
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
-  }, [open, onClose]);
 
   const diff = useMemo(() => {
     if (!question) return null;
@@ -170,20 +161,15 @@ export function QuestionErrataModal({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Suggest Question Correction"
+    <ModalDialog
+      open={open}
+      onClose={onClose}
+      ariaLabel="Suggest Question Correction"
+      panelClassName="max-w-3xl"
     >
-      <div
-        className="fixed inset-0 bg-slate-900/50 backdrop-blur-[1px]"
-        onClick={onClose}
-        aria-hidden="true"
-      />
       <form
         onSubmit={handleSubmitGitHub}
-        className="relative z-10 flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] shadow-2xl"
+        className="flex min-h-0 flex-1 flex-col overflow-hidden"
       >
         {/* Header */}
         <div className="flex items-start justify-between gap-4 border-b border-[var(--border-color)] px-6 py-4">
@@ -244,9 +230,9 @@ export function QuestionErrataModal({
           ) : (
             <>
           {createdIssue && (
-            <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3.5 text-sm text-emerald-900 flex flex-wrap items-center justify-between gap-2">
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3.5 text-sm text-emerald-900 dark:border-emerald-800/80 dark:bg-emerald-950/40 dark:text-emerald-200 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+                <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                 <span>
                   Errata proposal submitted as GitHub Issue <strong>#{createdIssue.number}</strong>.
                 </span>
@@ -255,7 +241,7 @@ export function QuestionErrataModal({
                 href={sanitizeGitHubUrl(createdIssue.url) ?? '#'}
                 target="_blank"
                 rel="noreferrer"
-                className="inline-flex items-center gap-1 font-semibold text-emerald-800 underline hover:text-emerald-950"
+                className="inline-flex items-center gap-1 font-semibold text-emerald-800 underline hover:text-emerald-950 dark:text-emerald-300 dark:hover:text-emerald-100"
               >
                 View Issue
                 <ExternalLink className="h-3.5 w-3.5" />
@@ -264,8 +250,8 @@ export function QuestionErrataModal({
           )}
 
           {submitError && (
-            <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800 flex items-start gap-2">
-              <AlertCircle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" />
+            <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800 dark:border-rose-800/80 dark:bg-rose-950/40 dark:text-rose-200 flex items-start gap-2">
+              <AlertCircle className="h-4 w-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
               <span>{submitError}</span>
             </div>
           )}
@@ -306,7 +292,7 @@ export function QuestionErrataModal({
                   key={opt.label}
                   className={`rounded-lg border p-3 space-y-2 ${
                     isCorrect
-                      ? 'border-emerald-300 bg-emerald-50/40'
+                      ? 'border-emerald-300 bg-emerald-50/40 dark:border-emerald-800/80 dark:bg-emerald-950/30'
                       : 'border-[var(--border-color)] bg-[var(--bg-primary)]'
                   }`}
                 >
@@ -326,7 +312,7 @@ export function QuestionErrataModal({
                       className="h-8 text-xs"
                     />
                     {isCorrect && (
-                      <Badge variant="default" className="bg-emerald-100 text-emerald-800 border-emerald-200 shrink-0">
+                      <Badge variant="default" className="bg-emerald-100 text-emerald-800 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800 shrink-0">
                         Key (100%)
                       </Badge>
                     )}
@@ -434,7 +420,7 @@ export function QuestionErrataModal({
             </div>
 
             <details className="text-xs">
-              <summary className="cursor-pointer font-medium text-indigo-700 hover:text-indigo-800">
+              <summary className="cursor-pointer font-medium text-indigo-700 hover:text-indigo-800 dark:text-indigo-300 dark:hover:text-indigo-200">
                 Preview Structured GitHub Issue Markdown &amp; JSON Patch
               </summary>
               <pre className="mt-2 max-h-48 overflow-auto rounded-lg border border-[var(--border-color)] bg-[var(--bg-surface)] p-3 text-[11px] font-mono text-[var(--text-primary)] whitespace-pre-wrap">
@@ -515,7 +501,10 @@ export function QuestionErrataModal({
                     variant="outline"
                     size="sm"
                     onClick={() =>
-                      startGitHubOAuthFlow({ sharedDevice: githubSession.sharedDevice })
+                      void startGitHubOAuthFlow({
+                        sharedDevice: githubSession.sharedDevice,
+                        onError: (msg) => setSubmitError(msg),
+                      })
                     }
                   >
                     Grant GitHub Contribution Access
@@ -526,6 +515,6 @@ export function QuestionErrataModal({
         </div>
         )}
       </form>
-    </div>
+    </ModalDialog>
   );
 }

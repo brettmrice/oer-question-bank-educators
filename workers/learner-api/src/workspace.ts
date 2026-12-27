@@ -32,6 +32,17 @@ export async function handleWorkspaceRoute(
 
   // PUT /api/workspace
   if (request.method === 'PUT') {
+    if (!user.isVerifiedEducator) {
+      return json(
+        {
+          error: 'educator_verification_required',
+          message:
+            'Educator workspace sync requires a verified .edu or allowlisted GitHub email address.',
+        },
+        403,
+        corsHeaders,
+      );
+    }
     if (!(await checkRateLimit(env, request, 'workspace-write', `u:${user.githubId}`, 60, 60_000))) {
       return json({ error: 'rate_limited' }, 429, corsHeaders);
     }

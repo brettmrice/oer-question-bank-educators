@@ -1,9 +1,12 @@
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
+import { AdaptiveScoreReport } from '@/components/AdaptiveScoreReport';
 import { StudentPracticeView } from '@/components/StudentPracticeView';
+import { buildBuiltinAdaptivePrebuilts } from '@/lib/adaptiveCatalog';
+import type { AdaptiveAttemptRecord } from '@/lib/db';
 import type { QuizStructure } from '@/lib/quizStructure';
-import type { QuestionRecord } from '@/types/question';
+import type { ManifestData, QuestionRecord } from '@/types/question';
 
 const PRACTICE_QUESTIONS: QuestionRecord[] = [
   {
@@ -148,5 +151,121 @@ describe('StudentPracticeView', () => {
     // Exit Preview calls onExit
     await user.click(screen.getByRole('button', { name: 'Exit Preview' }));
     expect(onExit).toHaveBeenCalledTimes(1);
+  });
+
+  it('paginates AdaptiveScoreReport review cards when more than 100 items are present', async () => {
+    const user = userEvent.setup();
+    const base = PRACTICE_QUESTIONS[0];
+    const manyQuestions: QuestionRecord[] = Array.from({ length: 105 }, (_, i) => ({
+      ...base,
+      id: `q_many_${i + 1}`,
+      displayId: `BB_01-AN-${String(i + 1).padStart(4, '0')}`,
+      questionText: `Paginated stem #${i + 1}`,
+    }));
+    const questionsById = new Map(manyQuestions.map((q) => [q.id, q]));
+    const manifest = {
+      version: '1.0.0',
+      generatedAt: '2026-12-01T00:00:00Z',
+      license: 'CC0-1.0',
+      totalQuestions: 105,
+      questionsWithSiblings: 0,
+      similarityThreshold: 0.9,
+      embeddingModel: 'm',
+      sourceEmbeddingModel: 'm',
+      embeddingDim: 384,
+      vectorQuantization: 'int8',
+      centroids: { path: 'c', bytes: 0, sha256: '', dtype: 'float32', dim: 384, shardOrder: [] },
+      prebuiltCatalog: { path: 'p', bytes: 0, sha256: '', count: 0 },
+      disciplines: {
+        BB: {
+          disciplineCode: 'BB',
+          disciplineName: 'Blood Banking',
+          blueprintWeights: {},
+          totalMappedTopics: 1,
+          level2Topics: {},
+        },
+      },
+      shards: [
+        {
+          shardId: 'BB_01',
+          topicCode: 'BB_01',
+          topicName: 'Blood Products',
+          disciplineCode: 'BB',
+          disciplineName: 'Blood Banking',
+          questionCount: 105,
+          parquet: { path: 'topics/BB_01.parquet', bytes: 10, sha256: '1' },
+          vectors: { path: 'vectors/BB_01.vec.bin', bytes: 10, sha256: '2' },
+          ids: { path: 'vectors/BB_01.ids.json', bytes: 10, sha256: '3' },
+          bloomHistogram: { AN: 105 },
+          difficultyHistogram: { '5': 105 },
+          questionTypeHistogram: { MC: 105 },
+          topKeywords: [],
+        },
+      ],
+      subsetTags: [],
+      parseSummary: {},
+    } as unknown as ManifestData;
+
+    const adaptiveConfig = buildBuiltinAdaptivePrebuilts(manifest)[0].adaptiveConfig!;
+    const attempt: AdaptiveAttemptRecord = {
+      id: 'att_many',
+      catalogId: 'cat_1',
+      title: 'Large Adaptive Exam',
+      mode: 'exam',
+      presetId: 'full',
+      totalQuestions: 105,
+      endless: false,
+      timeLimitSeconds: 9000,
+      remainingSeconds: 1000,
+      elapsedSeconds: 8000,
+      status: 'completed',
+      disciplineSchedule: manyQuestions.map(() => 'BB'),
+      items: manyQuestions.map((q, idx) => ({
+        index: idx,
+        questionId: q.id,
+        topicCode: 'BB_01',
+        disciplineCode: 'BB',
+        bloomLevel: 'AN',
+        difficulty: 5,
+        b: 0,
+        selectedOption: 'B',
+        correctOption: 'B',
+        isCorrect: true,
+        flagged: false,
+        eliminatedOptions: [],
+        locked: true,
+        thetaAfter: 0.5,
+        seAfter: 0.25,
+        scaledAfter: 550,
+        ciLowAfter: 480,
+        ciHighAfter: 620,
+      })),
+      currentIndex: 104,
+      currentTheta: 0.5,
+      currentSe: 0.25,
+      startedAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-01T01:00:00Z',
+      completedAt: '2026-12-01T01:00:00Z',
+    };
+
+    render(
+      <AdaptiveScoreReport
+        attempt={attempt}
+        questionsById={questionsById}
+        manifest={manifest}
+        adaptiveConfig={adaptiveConfig}
+        onStartNew={vi.fn()}
+        onBack={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText(/Showing 1–50 of 105/i)).toBeInTheDocument();
+    expect(screen.getByText('Paginated stem #1')).toBeInTheDocument();
+    expect(screen.queryByText('Paginated stem #51')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /^Next$/i }));
+    expect(screen.getByText(/Showing 51–100 of 105/i)).toBeInTheDocument();
+    expect(screen.getByText('Paginated stem #51')).toBeInTheDocument();
+    expect(screen.queryByText('Paginated stem #1')).not.toBeInTheDocument();
   });
 });

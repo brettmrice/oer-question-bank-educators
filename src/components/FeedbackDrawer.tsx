@@ -42,8 +42,15 @@ import {
   type GitHubSession,
 } from '@/lib/githubAuth';
 import { Select } from '@/components/ui/Select';
-import { sanitizeGitHubUrl } from '@/lib/urlSafety';
+import { sanitizeGitHubAvatarUrl, sanitizeGitHubUrl } from '@/lib/urlSafety';
 import { Badge, Button, Card, Drawer, Input } from './ui/primitives';
+
+const MAX_FALLBACK_ISSUE_BODY_LENGTH = 4000;
+
+function sanitizeIssueText(raw: string, singleLine = false): string {
+  const normalized = singleLine ? raw.replace(/[\r\n\t]+/g, ' ').replace(/\s{2,}/g, ' ') : raw;
+  return normalized.trim().replace(/@/g, '[@]').replace(/`/g, "'");
+}
 
 export type FeedbackTab = 'submit' | 'tracker' | 'activity';
 
@@ -265,12 +272,13 @@ export function FeedbackDrawer({
 
   const handleOAuthClick = () => {
     setAuthError(null);
-    try {
-      startGitHubOAuthFlow({ sharedDevice });
-    } catch (err) {
-      setAuthError(err instanceof Error ? err.message : String(err));
-      setShowPatInput(true);
-    }
+    void startGitHubOAuthFlow({
+      sharedDevice,
+      onError: (msg) => {
+        setAuthError(msg);
+        setShowPatInput(true);
+      },
+    });
   };
 
   const handlePatSubmit = async (e: React.FormEvent) => {
@@ -320,10 +328,11 @@ export function FeedbackDrawer({
         ? await getRecentLocalTelemetryEvents(clampedCount)
         : [];
       const diagnosticSection = formatDiagnosticTelemetryMarkdown(eventsToAttach);
-      const baseBody = issueBody.trim() || '_Submitted via OER Feedback Drawer._';
+      const sanitizedTitle = sanitizeIssueText(issueTitle, true);
+      const sanitizedBody = sanitizeIssueText(issueBody) || '_Submitted via OER Feedback Drawer._';
       const created = await createGitHubIssue(githubSession.accessToken, {
-        title: issueTitle.trim(),
-        body: diagnosticSection ? `${baseBody}\n${diagnosticSection}` : baseBody,
+        title: sanitizedTitle,
+        body: diagnosticSection ? `${sanitizedBody}\n${diagnosticSection}` : sanitizedBody,
         labels: [selectedCategory.apiLabel],
       });
       setCreatedIssue({ number: created.number, url: created.html_url });
@@ -337,13 +346,18 @@ export function FeedbackDrawer({
     }
   };
 
-  const fallbackBody =
+  const sanitizedFallbackBody = sanitizeIssueText(issueBody);
+  const rawFallbackBody =
     attachTelemetry && recentTelemetryEvents.length > 0
-      ? `${issueBody.trim()}\n\n_Diagnostic telemetry log (${recentTelemetryEvents.length} events) copied separately — paste below._`.trim()
-      : issueBody.trim();
+      ? `${sanitizedFallbackBody}\n\n_Diagnostic telemetry log (${recentTelemetryEvents.length} events) copied separately — paste below._`.trim()
+      : sanitizedFallbackBody;
+  const fallbackBody =
+    rawFallbackBody.length > MAX_FALLBACK_ISSUE_BODY_LENGTH
+      ? `${rawFallbackBody.slice(0, MAX_FALLBACK_ISSUE_BODY_LENGTH - 60)}\n\n...(truncated for URL length — paste remaining details manually)`
+      : rawFallbackBody;
 
   const fallbackIssueHref = buildFallbackIssueUrl({
-    title: issueTitle.trim() || `[${selectedCategory.label}] `,
+    title: sanitizeIssueText(issueTitle, true) || `[${selectedCategory.label}] `,
     body: fallbackBody,
     labels: [selectedCategory.apiLabel],
   });
@@ -378,9 +392,9 @@ export function FeedbackDrawer({
               <div className="min-w-0">
                 {githubSession ? (
                   <div className="flex items-center gap-2.5">
-                    {githubSession.avatarUrl && (
+                    {sanitizeGitHubAvatarUrl(githubSession.avatarUrl) && (
                       <img
-                        src={githubSession.avatarUrl}
+                        src={sanitizeGitHubAvatarUrl(githubSession.avatarUrl)!}
                         alt={`@${githubSession.username}`}
                         className="h-7 w-7 rounded-full object-cover border border-[var(--border-color)] shrink-0"
                       />
@@ -712,7 +726,10 @@ export function FeedbackDrawer({
                       variant="outline"
                       size="sm"
                       onClick={() =>
-                        startGitHubOAuthFlow({ sharedDevice: githubSession.sharedDevice })
+                        void startGitHubOAuthFlow({
+                          sharedDevice: githubSession.sharedDevice,
+                          onError: (msg) => setSubmitError(msg),
+                        })
                       }
                     >
                       Grant GitHub Contribution Access

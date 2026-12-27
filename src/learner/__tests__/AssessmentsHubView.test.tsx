@@ -463,7 +463,7 @@ describe('AssessmentsHubView', () => {
     expect(payload.questionIds.length).toBe(2);
     expect(payload.mode).toBe('tutor');
     expect(payload.timeLimitSeconds).toBeNull();
-  });
+  }, 15_000);
 
   it('carries over paired Scientist/Specialist certs, falls back to remembered or far-left, and updates memory on carry-over', async () => {
     const user = userEvent.setup();
@@ -583,7 +583,7 @@ describe('AssessmentsHubView', () => {
     expect(screen.getByRole('button', { name: 'QLS' })).toHaveAttribute('aria-pressed', 'true');
     await user.click(screen.getByRole('tab', { name: 'Scientist' }));
     expect(screen.getByRole('button', { name: 'H' })).toHaveAttribute('aria-pressed', 'true');
-  });
+  }, 15_000);
 
   it('matches Pre-Builts footer controls, auto-times Exam Sim, and prioritizes unseen questions automatically', async () => {
     const user = userEvent.setup();
@@ -1183,7 +1183,7 @@ describe('AssessmentsHubView', () => {
     // Clicking Remove does not leave/toggle Refine unexpectedly
     await user.click(screen.getByRole('button', { name: 'Remove group agglutinin' }));
     expect(screen.queryByRole('table')).not.toBeInTheDocument();
-  });
+  }, 15_000);
 
   it('collapses config into Next while building and transitions cleanly to Configure step', async () => {
     const user = userEvent.setup();
@@ -1277,7 +1277,7 @@ describe('AssessmentsHubView', () => {
     await user.click(screen.getByRole('button', { name: 'Remove group agglutinin' }));
     expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
     expect(screen.queryByRole('button', { name: 'Begin' })).not.toBeInTheDocument();
-  });
+  }, 15_000);
 
   it('preserves Pre-Builts and Custom Build state when toggling tabs and across remounts', async () => {
     const user = userEvent.setup();

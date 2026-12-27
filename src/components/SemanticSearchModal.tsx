@@ -12,7 +12,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { Badge, Button, Checkbox, Input, Separator } from '@/components/ui/primitives';
+import { Badge, Button, Checkbox, Input, ModalDialog, Separator } from '@/components/ui/primitives';
 import type { DownloadedShardRecord } from '@/lib/db';
 import { recommendShardsByKeywords } from '@/lib/hybridRanker';
 import {
@@ -98,17 +98,6 @@ export function SemanticSearchModal({
     }
     refreshCacheState().catch(() => {});
   }, [open, activeShardIds, initialPrompt, allShardIds]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !downloadSnapshot?.isDownloading) {
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, downloadSnapshot?.isDownloading, onClose]);
 
   const disciplineGroups = useMemo(() => {
     const map = new Map<
@@ -229,21 +218,16 @@ export function SemanticSearchModal({
   const hasAnyCachedData = modelCached || cachedRecords.size > 0;
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Consent-Gated Semantic Search Setup"
+    <ModalDialog
+      open={open}
+      onClose={() => {
+        if (!isDownloading) onClose();
+      }}
+      closeOnEscape={!isDownloading}
+      closeOnBackdropClick={!isDownloading}
+      ariaLabel="Consent-Gated Semantic Search Setup"
+      panelClassName="max-w-4xl"
     >
-      <div
-        className="fixed inset-0 bg-slate-900/50 backdrop-blur-[1px]"
-        onClick={() => {
-          if (!isDownloading) onClose();
-        }}
-        aria-hidden="true"
-      />
-
-      <div className="relative z-10 flex max-h-[90vh] w-full max-w-4xl flex-col rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] shadow-2xl">
         {/* Header */}
         <div className="flex items-start justify-between gap-4 border-b border-[var(--border-color)] px-6 py-4">
           <div>
@@ -270,11 +254,11 @@ export function SemanticSearchModal({
         {/* Body */}
         <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
           {/* Stage 1 Smart Shard Recommender */}
-          <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-4 space-y-3">
+          <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 dark:border-indigo-800/70 dark:bg-indigo-950/30 p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <label
                 htmlFor="stage1-recommender"
-                className="text-xs font-semibold uppercase tracking-wider text-indigo-900"
+                className="text-xs font-semibold uppercase tracking-wider text-indigo-900 dark:text-indigo-200"
               >
                 Smart Topic Pack Recommender (Zero-Download Preview)
               </label>
@@ -311,7 +295,7 @@ export function SemanticSearchModal({
                         <div className="font-semibold text-[var(--text-primary)] truncate">
                           {rec.shard.topicCode} — {rec.shard.topicName}
                         </div>
-                        <div className="text-[11px] text-indigo-700 truncate">
+                        <div className="text-[11px] text-indigo-700 dark:text-indigo-300 truncate">
                           Matched: {rec.matchedTerms.join(', ')}
                         </div>
                       </div>
@@ -341,7 +325,7 @@ export function SemanticSearchModal({
               </div>
 
               {modelCached || downloadSnapshot?.model.status === 'cached' ? (
-                <Badge className="bg-emerald-50 text-emerald-700 border-emerald-200">
+                <Badge className="bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800">
                   <CheckCircle2 className="h-3 w-3" />
                   Cached
                 </Badge>
@@ -350,7 +334,7 @@ export function SemanticSearchModal({
                   Downloading {downloadSnapshot.model.percent}%
                 </Badge>
               ) : downloadSnapshot?.model.status === 'cancelled' ? (
-                <Badge className="bg-amber-50 text-amber-800 border-amber-200">
+                <Badge className="bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800">
                   Cancelled
                 </Badge>
               ) : (
@@ -632,8 +616,8 @@ export function SemanticSearchModal({
           )}
 
           {errorMessage && (
-            <div className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-900">
-              <AlertTriangle className="h-4 w-4 shrink-0 text-rose-600 mt-0.5" />
+            <div className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 dark:border-rose-800/80 dark:bg-rose-950/40 p-3 text-xs text-rose-900 dark:text-rose-200">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400 mt-0.5" />
               <span>{errorMessage}</span>
             </div>
           )}
@@ -645,7 +629,7 @@ export function SemanticSearchModal({
         <div className="px-6 py-4 bg-[var(--bg-primary)] rounded-b-2xl space-y-3">
           {downloadSnapshot && isDownloading && (
             <div className="space-y-1">
-              <div className="flex justify-between text-xs font-medium text-indigo-900">
+              <div className="flex justify-between text-xs font-medium text-indigo-900 dark:text-indigo-200">
                 <span>Overall Semantic Setup Progress</span>
                 <span className="font-mono">{downloadSnapshot.overallPercent}%</span>
               </div>
@@ -720,7 +704,6 @@ export function SemanticSearchModal({
             </div>
           </div>
         </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 }

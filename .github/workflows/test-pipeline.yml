@@ -50,4 +50,4 @@ jobs:
       - name: Run ETL unit tests
         env:
           PYTHONPATH: .
-        run: pytest pipeline/tests/test_etl.py -v
+        run: pytest pipeline/tests/ -v

@@ -6,6 +6,10 @@ export function sanitizeFilename(name: string): string {
   return cleaned || 'mls_oer_quiz';
 }
 
+export function deferRevokeObjectUrl(url: string, delayMs = 1000): void {
+  globalThis.setTimeout(() => URL.revokeObjectURL(url), delayMs);
+}
+
 export function triggerBlobDownload(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -14,7 +18,7 @@ export function triggerBlobDownload(blob: Blob, filename: string): void {
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  deferRevokeObjectUrl(url, 1000);
 }
 
 export function triggerTextDownload(

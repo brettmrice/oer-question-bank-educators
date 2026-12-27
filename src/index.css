@@ -439,6 +439,9 @@ body {
   .animate-header-notice-out,
   .animate-slide-in-left,
   .animate-slide-out-left,
+  .animate-slide-in-right,
+  .animate-slide-out-right,
+  .animate-card-enter,
   .semantic-input-neon-trace::before {
     animation: none;
   }

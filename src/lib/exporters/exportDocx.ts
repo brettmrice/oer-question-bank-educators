@@ -12,7 +12,10 @@ import {
 } from 'docx';
 import { flattenFormattedRuns, stripXmlIllegalChars } from '@/lib/formattedText';
 
-function buildFormattedTextRuns(text: string): TextRun[] {
+function buildFormattedTextRuns(
+  text: string,
+  defaults?: { size?: number; italics?: boolean },
+): TextRun[] {
   const tokens = flattenFormattedRuns(stripXmlIllegalChars(text));
   if (tokens.length === 0) return [new TextRun({ text: '' })];
   const runs: TextRun[] = [];
@@ -23,7 +26,8 @@ function buildFormattedTextRuns(text: string): TextRun[] {
         new TextRun({
           text: stripXmlIllegalChars(line),
           bold: tok.bold,
-          italics: tok.italic,
+          italics: tok.italic || defaults?.italics,
+          size: defaults?.size,
           font: tok.code ? 'Consolas' : undefined,
           break: idx > 0 ? 1 : undefined,
         }),
@@ -162,16 +166,19 @@ export async function buildDocxBlob(
       ? `${delivery.totalDelivered} Delivered (${delivery.totalPool} Pool)`
       : `${activeItems.length} Questions`;
 
+  const safeTitle = stripXmlIllegalChars(title);
+  const safeDescription = stripXmlIllegalChars(description);
+
   const children: Array<Paragraph | Table> = [
     new Paragraph({
       heading: HeadingLevel.HEADING_1,
-      children: [new TextRun({ text: title, bold: true })],
+      children: [new TextRun({ text: safeTitle, bold: true })],
     }),
-    ...(description
+    ...(safeDescription
       ? [
           new Paragraph({
             spacing: { after: 120 },
-            children: [new TextRun({ text: description, italics: true })],
+            children: [new TextRun({ text: safeDescription, italics: true })],
           }),
         ]
       : []),
@@ -237,14 +244,20 @@ export async function buildDocxBlob(
           new Paragraph({
             spacing: { before: 240, after: 60 },
             heading: HeadingLevel.HEADING_3,
-            children: [new TextRun({ text: sec.title, bold: true })],
+            children: [new TextRun({ text: stripXmlIllegalChars(sec.title), bold: true })],
           }),
         );
         if (sec.description) {
           children.push(
             new Paragraph({
               spacing: { after: 100 },
-              children: [new TextRun({ text: sec.description, italics: true, color: '475569' })],
+              children: [
+                new TextRun({
+                  text: stripXmlIllegalChars(sec.description),
+                  italics: true,
+                  color: '475569',
+                }),
+              ],
             }),
           );
         }
@@ -261,7 +274,13 @@ export async function buildDocxBlob(
             children.push(
               new Paragraph({
                 spacing: { before: 200, after: 40 },
-                children: [new TextRun({ text: gLabel, bold: true, color: '3730A3' })],
+                children: [
+                  new TextRun({
+                    text: stripXmlIllegalChars(gLabel),
+                    bold: true,
+                    color: '3730A3',
+                  }),
+                ],
               }),
             );
             for (const gItem of g.items) {
@@ -295,17 +314,25 @@ export async function buildDocxBlob(
 
   for (const item of activeItems) {
     const q = item.question;
-    const correct = q.options.find((o) => o.weight === 100) ?? q.options[0];
+    const correct =
+      q.options.reduce<QuestionRecord['options'][number] | undefined>(
+        (best, o) => (o.weight > (best?.weight ?? 0) ? o : best),
+        undefined,
+      ) ?? q.options[0];
+    const safeDisplayId = stripXmlIllegalChars(q.displayId);
+    const safeId = stripXmlIllegalChars(q.id);
+    const safeBloom = stripXmlIllegalChars(q.bloomLevel);
+    const safeAscpPath = stripXmlIllegalChars(formatAscpBreadcrumb(q.ascpPath));
     children.push(
       new Paragraph({
         spacing: { before: 160, after: 40 },
         children: [
           new TextRun({
-            text: `${item.displayLabel}. Answer: ${correct?.label ?? 'A'} `,
+            text: `${item.displayLabel}. Answer: ${stripXmlIllegalChars(correct?.label ?? 'A')} `,
             bold: true,
           }),
           new TextRun({
-            text: `(${q.displayId} • ${q.id} • ${q.bloomLevel} • Diff ${typeof q.difficulty === 'number' && Number.isFinite(q.difficulty) ? Math.min(10, Math.max(1, Math.round(q.difficulty))) : 5}/10)`,
+            text: `(${safeDisplayId} • ${safeId} • ${safeBloom} • Diff ${typeof q.difficulty === 'number' && Number.isFinite(q.difficulty) ? Math.min(10, Math.max(1, Math.round(q.difficulty))) : 5}/10)`,
             size: 18,
             color: '475569',
           }),
@@ -315,7 +342,7 @@ export async function buildDocxBlob(
         indent: { left: 240 },
         spacing: { after: 40 },
         children: [
-          new TextRun({ text: `Topic Path: ${formatAscpBreadcrumb(q.ascpPath)}`, size: 18, color: '475569' }),
+          new TextRun({ text: `Topic Path: ${safeAscpPath}`, size: 18, color: '475569' }),
         ],
       }),
     );
@@ -327,7 +354,7 @@ export async function buildDocxBlob(
           spacing: { after: 40 },
           children: [
             new TextRun({ text: 'Objective: ', bold: true, size: 18 }),
-            new TextRun({ text: q.objective, size: 18 }),
+            new TextRun({ text: stripXmlIllegalChars(q.objective), size: 18 }),
           ],
         }),
       );
@@ -340,8 +367,12 @@ export async function buildDocxBlob(
           indent: { left: 360 },
           spacing: { after: 30 },
           children: [
-            new TextRun({ text: `${opt.label}) `, bold: opt.weight === 100, size: 18 }),
-            new TextRun({ text: opt.feedback, size: 18 }),
+            new TextRun({
+              text: `${stripXmlIllegalChars(opt.label)}) `,
+              bold: opt.weight > 0,
+              size: 18,
+            }),
+            ...buildFormattedTextRuns(opt.feedback, { size: 18 }),
           ],
         }),
       );
@@ -354,7 +385,7 @@ export async function buildDocxBlob(
           spacing: { after: 60 },
           children: [
             new TextRun({ text: 'Hint: ', bold: true, size: 18 }),
-            new TextRun({ text: q.hint, italics: true, size: 18 }),
+            ...buildFormattedTextRuns(q.hint, { italics: true, size: 18 }),
           ],
         }),
       );
@@ -362,8 +393,8 @@ export async function buildDocxBlob(
   }
 
   const doc = new Document({
-    title,
-    description,
+    title: safeTitle,
+    description: safeDescription,
     sections: [{ children }],
   });
 

@@ -2789,4 +2789,29 @@ describe('QuizBuilderSidebar', () => {
     const unsavedDot = within(myQuizzesTab).getByLabelText('2 unsaved changes');
     expect(unsavedDot).toHaveClass('absolute', 'top-2', 'right-2', 'bg-amber-500');
   });
+
+  it('REL-08: delete quiz modal traps focus, dismisses on Escape, and restores focus to trigger button', async () => {
+    const user = userEvent.setup();
+    renderSidebar({ onDeleteQuiz: vi.fn() });
+
+    const deleteBtn = screen.getByRole('button', { name: 'Delete quiz Hematology Midterm' });
+    deleteBtn.focus();
+    await user.click(deleteBtn);
+
+    const dialog = screen.getByRole('dialog', { name: 'Delete Quiz?' });
+    const cancelBtn = within(dialog).getByRole('button', { name: 'Cancel' });
+    const confirmBtn = within(dialog).getByRole('button', { name: 'Delete Quiz' });
+
+    expect(document.activeElement).toBe(cancelBtn);
+    await user.tab();
+    expect(document.activeElement).toBe(confirmBtn);
+    await user.tab();
+    expect(document.activeElement).toBe(cancelBtn);
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(confirmBtn);
+
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog', { name: 'Delete Quiz?' })).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(deleteBtn);
+  });
 });

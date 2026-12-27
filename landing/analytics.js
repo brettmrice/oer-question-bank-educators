@@ -24,7 +24,7 @@
           if (value === '1' || value === '0') return value;
         }
       }
-    } catch (_err) {
+    } catch {
       // Ignore cookie access errors in restricted environments
     }
     return null;
@@ -36,7 +36,7 @@
     if (cookieVal === '0') return false;
     try {
       return window.localStorage.getItem(GA_OPT_OUT_KEY) === '1';
-    } catch (_err) {
+    } catch {
       return false;
     }
   }

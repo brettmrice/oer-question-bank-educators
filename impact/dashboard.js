@@ -3,16 +3,6 @@
   var HISTORY_POLL_MS = 900000;
   var SVG_NS = 'http://www.w3.org/2000/svg';
 
-  var EVENT_LABELS = {
-    quiz_export: 'Quiz Exports',
-    search_used: 'Question Searches',
-    practice_exam_start: 'Practice Exams Started',
-    practice_exam_complete: 'Practice Exams Completed',
-    adaptive_exam_start: 'Adaptive Exams Started',
-    adaptive_exam_complete: 'Adaptive Exams Completed',
-    landing_portal_click: 'Portal Clicks (Landing)',
-  };
-
   var state = {
     range: '30d',
     liveRange: '30m',
@@ -75,7 +65,7 @@
     try {
       var host = window.location.hostname;
       return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
-    } catch (_) {
+    } catch {
       return false;
     }
   }
@@ -83,7 +73,7 @@
   function isDemoForced() {
     try {
       return new URLSearchParams(window.location.search).get('demo') === '1';
-    } catch (_) {
+    } catch {
       return false;
     }
   }
@@ -1036,11 +1026,6 @@
     renderTrendChart(history);
     renderVisitorOrigin(history);
     renderFilteredSections(history);
-
-    var updatedEl = document.getElementById('history-updated');
-    if (updatedEl) {
-      updatedEl.textContent = 'History updated: ' + formatTimestamp(history.generatedAt);
-    }
   }
 
   function fetchJson(url) {
@@ -1087,6 +1072,8 @@
       var href = archiveLink.getAttribute('href') || '';
       if (!href || href.indexOf('__IMPACT_ARCHIVE_URL__') !== -1) {
         archiveLink.hidden = true;
+      } else {
+        archiveLink.hidden = false;
       }
     }
 
@@ -1209,7 +1196,7 @@
           url.searchParams.delete('demo');
         }
         window.history.replaceState({}, '', url.pathname + url.search + url.hash);
-      } catch (_) {
+      } catch {
         // Ignore history API errors in restricted environments
       }
     }

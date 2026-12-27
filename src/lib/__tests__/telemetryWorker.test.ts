@@ -453,4 +453,408 @@ describe('worker telemetry endpoints', () => {
       telemetryEvents: 0,
     });
   });
+
+  it('enforces SEC-05 strict allowlists, password/pat key blocking, and CSV formula neutralization', async () => {
+    const { db, rows } = createMockTelemetryDb();
+    const env: LearnerApiEnv = {
+      DB: createMainDbStub(),
+      TELEMETRY_DB: db,
+      TELEMETRY_EXPORT_TOKEN: 'secret-token-123',
+      ALLOWED_ORIGINS: 'https://educators.mlsascp.prof',
+    };
+
+    const ingestRes = await handleLearnerApiRequest(
+      new Request('https://api.example/api/telemetry/events', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://educators.mlsascp.prof',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          events: [
+            {
+              id: 'evt_ok',
+              participant_id: 'p_1',
+              session_id: 's_1',
+              app_mode: 'educator',
+              consent_version: '2026-12-v1',
+              event_name: 'view_change',
+              event_family: 'workflow',
+              client_ts: '2026-12-23T12:00:00.000Z',
+              viewport_class: 'desktop',
+              theme: 'dark',
+              app_version: '0.1.0',
+              payload: { action: '=HYPERLINK("http://evil.example","click")' },
+            },
+            {
+              id: 'evt_bad_theme',
+              participant_id: 'p_1',
+              session_id: 's_1',
+              app_mode: 'educator',
+              consent_version: '2026-12-v1',
+              event_name: 'view_change',
+              event_family: 'workflow',
+              client_ts: '2026-12-23T12:00:00.000Z',
+              theme: '=cmd()',
+              payload: {},
+            },
+            {
+              id: 'evt_bad_pat',
+              participant_id: 'p_1',
+              session_id: 's_1',
+              app_mode: 'educator',
+              consent_version: '2026-12-v1',
+              event_name: 'view_change',
+              event_family: 'workflow',
+              client_ts: '2026-12-23T12:00:00.000Z',
+              payload: { pat: 'ghp_secret' },
+            },
+            {
+              id: 'evt_bad_password',
+              participant_id: 'p_1',
+              session_id: 's_1',
+              app_mode: 'educator',
+              consent_version: '2026-12-v1',
+              event_name: 'view_change',
+              event_family: 'workflow',
+              client_ts: '2026-12-23T12:00:00.000Z',
+              payload: { nested: { password: '123' } },
+            },
+          ],
+        }),
+      }),
+      env,
+    );
+    expect(ingestRes.status).toBe(202);
+    expect(await ingestRes.json()).toEqual({ accepted: 1, skipped: 3 });
+
+    // Also test direct formula-prefix cell in CSV export
+    rows.push({
+      id: '=1+1',
+      participant_id: '+cmd',
+      session_id: '-1',
+      app_mode: '@sum',
+      consent_version: '2026-12-v1',
+      event_name: '\tformula',
+      event_family: 'workflow',
+      client_ts: '2026-12-23T12:00:00.000Z',
+      received_at: '2026-12-23T12:00:01.000Z',
+      backfilled: 0,
+      viewport_class: 'desktop',
+      theme: 'light',
+      app_version: '0.1.0',
+      payload_json: '{}',
+    });
+
+    const csvRes = await handleLearnerApiRequest(
+      new Request('https://api.example/api/telemetry/export?format=csv', {
+        method: 'GET',
+        headers: { Authorization: 'Bearer secret-token-123' },
+      }),
+      env,
+    );
+    expect(csvRes.status).toBe(200);
+    const csvText = await csvRes.text();
+    const lines = csvText.trim().split('\n');
+    const formulaRowCols = lines[2].split(',');
+    expect(formulaRowCols[0]).toBe("'=1+1");
+    expect(formulaRowCols[1]).toBe("'+cmd");
+    expect(formulaRowCols[2]).toBe("'-1");
+    expect(formulaRowCols[3]).toBe("'@sum");
+    expect(formulaRowCols[5]).toBe("'\tformula");
+  });
+
+  it('enforces SEC-03 rate limits on events (60/min), question-responses (20/min), and api-ip ahead of export/impact-summary, and segregates unverified question responses', async () => {
+    const { db } = createMockTelemetryDb();
+    const aggregateDb: D1DatabaseLike = {
+      prepare: (sql: string) => {
+        let boundArgs: unknown[] = [];
+        return {
+          bind(...args: unknown[]) {
+            boundArgs = args;
+            return this;
+          },
+          first: async <T,>() => {
+            if (sql.includes('FROM global_question_stats')) {
+              return { questions_answered: 50, questions_correct: 40, distinct_questions_practiced: 10 } as T;
+            }
+            if (sql.includes('FROM learner_attempts')) {
+              // REL-07: verify ISO-8601 cutoffs are passed as bound ? parameters
+              expect(boundArgs.length).toBe(3);
+              for (const arg of boundArgs) {
+                expect(typeof arg).toBe('string');
+                expect(String(arg)).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+              }
+              return {
+                completed_exams: 5,
+                exam_questions_completed: 60,
+                exam_questions_correct: 45,
+                exam_questions_7d: 20,
+                exam_correct_7d: 15,
+                exam_questions_30d: 40,
+                exam_correct_30d: 30,
+                exam_questions_90d: 60,
+                exam_correct_90d: 45,
+              } as T;
+            }
+            if (sql.includes('FROM courses')) {
+              return { active_courses: 2 } as T;
+            }
+            if (sql.includes('FROM daily_question_responses')) {
+              return {
+                total_all_time: 999999,
+                correct_all_time: 999999,
+                total_7d: 50000,
+                correct_7d: 50000,
+                total_30d: 100000,
+                correct_30d: 100000,
+                total_90d: 500000,
+                correct_90d: 500000,
+              } as T;
+            }
+            return null;
+          },
+          all: async () => ({ results: [] }),
+          run: async () => ({ success: true }),
+        };
+      },
+      batch: async () => [],
+    };
+
+    const env: LearnerApiEnv = {
+      DB: aggregateDb,
+      TELEMETRY_DB: db,
+      TELEMETRY_EXPORT_TOKEN: 'export-tok',
+      IMPACT_SUMMARY_TOKEN: 'impact-tok',
+      ALLOWED_ORIGINS: 'https://educators.mlsascp.prof',
+      API_IP_RATE_LIMIT: '10',
+    };
+
+    // Unauthenticated daily_question_responses must NOT inflate verified questionsAnswered / questionsPercentCorrect
+    const summaryRes = await handleLearnerApiRequest(
+      new Request('https://api.example/api/telemetry/impact-summary', {
+        method: 'GET',
+        headers: {
+          Authorization: 'Bearer impact-tok',
+          'CF-Connecting-IP': '198.51.100.10',
+        },
+      }),
+      env,
+    );
+    expect(summaryRes.status).toBe(200);
+    const summary = (await summaryRes.json()) as Record<string, unknown>;
+    expect(summary.questionsAnswered).toBe(60);
+    expect(summary.questionsPercentCorrect).toBe(75);
+    expect(summary.questionsAnsweredRanges).toEqual({
+      '7d': 20,
+      '30d': 40,
+      '90d': 60,
+      allTime: 60,
+    });
+    expect(summary.unverifiedQuestionResponses).toBe(999999);
+
+    // Exhaust remaining 9 requests of api-ip (limit=10) on export/impact-summary -> 11th returns 429
+    for (let i = 0; i < 9; i += 1) {
+      const r = await handleLearnerApiRequest(
+        new Request('https://api.example/api/telemetry/export', {
+          method: 'GET',
+          headers: {
+            Authorization: 'Bearer export-tok',
+            'CF-Connecting-IP': '198.51.100.10',
+          },
+        }),
+        env,
+      );
+      expect(r.status).toBe(200);
+    }
+    const limitedSummary = await handleLearnerApiRequest(
+      new Request('https://api.example/api/telemetry/impact-summary', {
+        method: 'GET',
+        headers: {
+          Authorization: 'Bearer impact-tok',
+          'CF-Connecting-IP': '198.51.100.10',
+        },
+      }),
+      env,
+    );
+    expect(limitedSummary.status).toBe(429);
+
+    // question-responses enforces 20/min/IP
+    clearRateLimitsForTests();
+    const defaultApiEnv: LearnerApiEnv = {
+      ...env,
+      API_IP_RATE_LIMIT: undefined,
+    };
+    for (let i = 0; i < 20; i += 1) {
+      const r = await handleLearnerApiRequest(
+        new Request('https://api.example/api/telemetry/question-responses', {
+          method: 'POST',
+          headers: {
+            Origin: 'https://educators.mlsascp.prof',
+            'Content-Type': 'application/json',
+            'CF-Connecting-IP': '198.51.100.20',
+          },
+          body: JSON.stringify({ count: 1, correctCount: 1 }),
+        }),
+        defaultApiEnv,
+      );
+      expect(r.status).toBe(202);
+    }
+    const qRespLimited = await handleLearnerApiRequest(
+      new Request('https://api.example/api/telemetry/question-responses', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://educators.mlsascp.prof',
+          'Content-Type': 'application/json',
+          'CF-Connecting-IP': '198.51.100.20',
+        },
+        body: JSON.stringify({ count: 1, correctCount: 1 }),
+      }),
+      defaultApiEnv,
+    );
+    expect(qRespLimited.status).toBe(429);
+
+    // telemetry/events enforces 60/min/IP
+    clearRateLimitsForTests();
+    for (let i = 0; i < 60; i += 1) {
+      const r = await handleLearnerApiRequest(
+        new Request('https://api.example/api/telemetry/events', {
+          method: 'POST',
+          headers: {
+            Origin: 'https://educators.mlsascp.prof',
+            'Content-Type': 'application/json',
+            'CF-Connecting-IP': '198.51.100.30',
+          },
+          body: JSON.stringify({ events: [] }),
+        }),
+        defaultApiEnv,
+      );
+      expect(r.status).toBe(202);
+    }
+    const eventsLimited = await handleLearnerApiRequest(
+      new Request('https://api.example/api/telemetry/events', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://educators.mlsascp.prof',
+          'Content-Type': 'application/json',
+          'CF-Connecting-IP': '198.51.100.30',
+        },
+        body: JSON.stringify({ events: [] }),
+      }),
+      defaultApiEnv,
+    );
+    expect(eventsLimited.status).toBe(429);
+  });
+
+  it('gates POST /api/telemetry/repo-access on institutional/educator role, telemetry_consent, rate limit (10/min), and AbortSignal timeout', async () => {
+    let consentValue: string | null = 'opted_out';
+    let returnLearnerRow = true;
+    const db: D1DatabaseLike = {
+      prepare: (sql: string) => ({
+        bind() {
+          return this;
+        },
+        first: async <T,>() => {
+          if (sql.includes('SELECT telemetry_consent FROM learners') && returnLearnerRow) {
+            return { telemetry_consent: consentValue } as T;
+          }
+          return null;
+        },
+        all: async () => ({ results: [] }),
+        run: async () => ({ success: true }),
+      }),
+      batch: async () => [],
+    };
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const auth = new Headers(init?.headers).get('Authorization') ?? '';
+      if (url === 'https://api.github.com/user') {
+        const isGmail = auth.includes('gmail');
+        return new Response(
+          JSON.stringify({ id: isGmail ? 501 : 502, login: isGmail ? 'gmailuser' : 'eduuser', name: 'User' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url === 'https://api.github.com/user/emails') {
+        const isGmail = auth.includes('gmail');
+        return new Response(
+          JSON.stringify([{ email: isGmail ? 'u@gmail.com' : 'u@augusta.edu', verified: true }]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/collaborators/') && init?.method === 'PUT') {
+        expect(init.signal).toBeInstanceOf(AbortSignal);
+        return new Response('{}', { status: 201 });
+      }
+      return new Response('not found', { status: 404 });
+    });
+
+    const env: LearnerApiEnv = {
+      DB: db,
+      ALLOWED_ORIGINS: 'https://educators.mlsascp.prof',
+      TELEMETRY_DATASET_REPO: 'owner/oer-research-data',
+      TELEMETRY_REPO_TOKEN: 'ghp_repo_admin_token',
+    };
+
+    // Non-institutional / non-educator user rejected (403 institutional_required)
+    const nonInstRes = await handleLearnerApiRequest(
+      new Request('https://api.example/api/telemetry/repo-access', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://educators.mlsascp.prof',
+          Authorization: 'Bearer tok_gmail',
+        },
+      }),
+      env,
+      fetchMock as typeof fetch,
+    );
+    expect(nonInstRes.status).toBe(403);
+    expect((await nonInstRes.json()).error).toBe('institutional_required');
+
+    // Institutional user with telemetry_consent !== 'opted_in' rejected (403 consent_required)
+    const notOptedInRes = await handleLearnerApiRequest(
+      new Request('https://api.example/api/telemetry/repo-access', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://educators.mlsascp.prof',
+          Authorization: 'Bearer tok_edu',
+        },
+      }),
+      env,
+      fetchMock as typeof fetch,
+    );
+    expect(notOptedInRes.status).toBe(403);
+    expect((await notOptedInRes.json()).error).toBe('consent_required');
+
+    // Opted-in institutional user succeeds up to 10/min, then 11th is 429 rate_limited
+    consentValue = 'opted_in';
+    returnLearnerRow = true;
+    for (let i = 0; i < 10; i += 1) {
+      const ok = await handleLearnerApiRequest(
+        new Request('https://api.example/api/telemetry/repo-access', {
+          method: 'POST',
+          headers: {
+            Origin: 'https://educators.mlsascp.prof',
+            Authorization: 'Bearer tok_edu',
+          },
+        }),
+        env,
+        fetchMock as typeof fetch,
+      );
+      expect(ok.status).toBe(200);
+    }
+    const limited = await handleLearnerApiRequest(
+      new Request('https://api.example/api/telemetry/repo-access', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://educators.mlsascp.prof',
+          Authorization: 'Bearer tok_edu',
+        },
+      }),
+      env,
+      fetchMock as typeof fetch,
+    );
+    expect(limited.status).toBe(429);
+  });
 });

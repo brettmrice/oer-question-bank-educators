@@ -391,4 +391,67 @@ describe('useModeQueryData', () => {
     });
     expect(vi.mocked(duckdb.queryBloomCounts)).toHaveBeenCalledTimes(1);
   });
+
+  it('re-queries secondary counts and bypasses sync shard bloom shortcut when psychometric filters change', async () => {
+    vi.mocked(duckdb.queryQuestions).mockResolvedValue({
+      items: [],
+      questionRanges: {},
+      selectedVariantIdsByRep: {},
+      shardsQueried: 1,
+      total: 10,
+      rawTotal: 10,
+      elapsedMs: 4,
+    });
+
+    const savedMarksById = new Map();
+    const relevantMarkedIds = ['q_1'];
+    const requestedTopicCodes: string[] = [];
+    const recordLoadTime = vi.fn();
+
+    const { rerender } = renderHook(
+      ({ filters }) =>
+        useModeQueryData({
+          mode: 'explore',
+          manifest: MOCK_MANIFEST,
+          activeView: 'explore',
+          filters,
+          setModeFilters: vi.fn(),
+          savedMarksById,
+          relevantMarkedIds,
+          requestedTopicCodes,
+          recordLoadTime,
+        }),
+      {
+        initialProps: {
+          filters: { ...DEFAULT_FILTERS, disciplines: ['CH'], page: 1 } as FilterState,
+        },
+      },
+    );
+
+    await waitFor(() => {
+      expect(vi.mocked(duckdb.queryBloomCounts)).toHaveBeenCalledTimes(1);
+    });
+    // Initially without psychometric filters, deriveSyncBloomLevelsFromShards succeeds synchronously without DuckDB query
+    expect(vi.mocked(duckdb.queryAvailableBloomLevels)).toHaveBeenCalledTimes(0);
+    expect(vi.mocked(duckdb.queryMatchingQuestionIds)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(duckdb.queryAscpPathFacets)).toHaveBeenCalledTimes(1);
+
+    rerender({
+      filters: {
+        ...DEFAULT_FILTERS,
+        disciplines: ['CH'],
+        page: 1,
+        empiricalDifficulty: ['hard'],
+        discriminationFlags: ['review'],
+        benchmarkConstraint: { includeIds: ['q_1'] },
+      },
+    });
+
+    await waitFor(() => {
+      expect(vi.mocked(duckdb.queryBloomCounts)).toHaveBeenCalledTimes(2);
+      expect(vi.mocked(duckdb.queryAvailableBloomLevels)).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(duckdb.queryMatchingQuestionIds)).toHaveBeenCalledTimes(2);
+      expect(vi.mocked(duckdb.queryAscpPathFacets)).toHaveBeenCalledTimes(2);
+    });
+  });
 });

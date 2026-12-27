@@ -1,3 +1,4 @@
+import { constantTimeEqualDigest } from '../../shared/http';
 import type {
   D1PreparedStatementLike,
   LearnerApiEnv,
@@ -9,6 +10,14 @@ const MAX_EVENTS_PER_BATCH = 100;
 const MAX_PAYLOAD_BYTES = 4_096;
 const DEFAULT_EXPORT_LIMIT = 5_000;
 const MAX_EXPORT_LIMIT = 10_000;
+const GITHUB_TIMEOUT_MS = 8_000;
+
+const TELEMETRY_ID_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
+const TELEMETRY_EVENT_NAME_RE = /^[A-Za-z0-9_.:-]{1,96}$/;
+const TELEMETRY_CONSENT_VERSION_RE = /^[A-Za-z0-9_.-]{1,64}$/;
+const TELEMETRY_VIEWPORT_RE = /^(mobile|tablet|desktop)$/;
+const TELEMETRY_THEME_RE = /^(light|dark)$/;
+const TELEMETRY_APP_VERSION_RE = /^[A-Za-z0-9_.-]{1,32}$/;
 
 const ALLOWED_APP_MODES = new Set(['educator', 'learner']);
 const ALLOWED_EVENT_FAMILIES = new Set([
@@ -38,6 +47,8 @@ const FORBIDDEN_PAYLOAD_KEYS = new Set([
   'token',
   'accesstoken',
   'authorization',
+  'password',
+  'pat',
 ]);
 
 interface TelemetryEventRow {
@@ -110,23 +121,13 @@ function hasForbiddenKey(obj: unknown, depth = 0): boolean {
   return false;
 }
 
-function constantTimeEquals(a: string, b: string): boolean {
-  const aBytes = new TextEncoder().encode(a);
-  const bBytes = new TextEncoder().encode(b);
-  if (aBytes.length !== bBytes.length) return false;
-  let diff = 0;
-  for (let i = 0; i < aBytes.length; i += 1) {
-    diff |= aBytes[i] ^ bBytes[i];
-  }
-  return diff === 0;
-}
-
 function escapeCsvCell(value: unknown): string {
   const str = value === null || value === undefined ? '' : String(value);
-  if (/[",\r\n]/.test(str)) {
-    return `"${str.replace(/"/g, '""')}"`;
+  const formulaSafe = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+  if (/[",\r\n]/.test(formulaSafe)) {
+    return `"${formulaSafe.replace(/"/g, '""')}"`;
   }
-  return str;
+  return formulaSafe;
 }
 
 function parseRepoSlug(raw: string | undefined): { owner: string; repo: string; url: string } | null {
@@ -167,12 +168,17 @@ function normalizeEvent(
 
   if (
     !id ||
+    !TELEMETRY_ID_RE.test(id) ||
     !participantId ||
+    !TELEMETRY_ID_RE.test(participantId) ||
     !sessionId ||
+    !TELEMETRY_ID_RE.test(sessionId) ||
     !appMode ||
     !ALLOWED_APP_MODES.has(appMode) ||
     !consentVersion ||
+    !TELEMETRY_CONSENT_VERSION_RE.test(consentVersion) ||
     !eventName ||
+    !TELEMETRY_EVENT_NAME_RE.test(eventName) ||
     !eventFamily ||
     !ALLOWED_EVENT_FAMILIES.has(eventFamily) ||
     !clientTs ||
@@ -195,9 +201,32 @@ function normalizeEvent(
   }
 
   const backfilled = raw.backfilled === true || raw.backfilled === 1 ? 1 : 0;
-  const viewportClass = asTrimmedString(raw.viewportClass ?? raw.viewport_class, 24);
-  const theme = asTrimmedString(raw.theme, 16);
-  const appVersion = asTrimmedString(raw.appVersion ?? raw.app_version, 32);
+
+  const rawViewport = raw.viewportClass ?? raw.viewport_class;
+  let viewportClass: string | null = null;
+  if (rawViewport !== undefined && rawViewport !== null && rawViewport !== '') {
+    viewportClass = asTrimmedString(rawViewport, 24);
+    if (!viewportClass || !TELEMETRY_VIEWPORT_RE.test(viewportClass)) {
+      return { ok: false };
+    }
+  }
+
+  let theme: string | null = null;
+  if (raw.theme !== undefined && raw.theme !== null && raw.theme !== '') {
+    theme = asTrimmedString(raw.theme, 16);
+    if (!theme || !TELEMETRY_THEME_RE.test(theme)) {
+      return { ok: false };
+    }
+  }
+
+  const rawAppVersion = raw.appVersion ?? raw.app_version;
+  let appVersion: string | null = null;
+  if (rawAppVersion !== undefined && rawAppVersion !== null && rawAppVersion !== '') {
+    appVersion = asTrimmedString(rawAppVersion, 32);
+    if (!appVersion || !TELEMETRY_APP_VERSION_RE.test(appVersion)) {
+      return { ok: false };
+    }
+  }
 
   return {
     ok: true,
@@ -231,7 +260,7 @@ export async function handlePublicTelemetryRoute(
     if (request.method !== 'POST') {
       return json({ error: 'method_not_allowed' }, 405, corsHeaders);
     }
-    if (!(await checkRateLimit(env, request, 'question-resp-ip', null, 60, 60_000))) {
+    if (!(await checkRateLimit(env, request, 'question-resp-ip', null, 20, 60_000))) {
       return json({ error: 'rate_limited' }, 429, corsHeaders);
     }
 
@@ -279,6 +308,9 @@ export async function handlePublicTelemetryRoute(
   if (path === '/api/telemetry/events') {
     if (request.method !== 'POST') {
       return json({ error: 'method_not_allowed' }, 405, corsHeaders);
+    }
+    if (!(await checkRateLimit(env, request, 'telemetry-events-ip', null, 60, 60_000))) {
+      return json({ error: 'rate_limited' }, 429, corsHeaders);
     }
     if (!env.TELEMETRY_DB) {
       return json({ error: 'telemetry_disabled' }, 503, corsHeaders);
@@ -343,7 +375,7 @@ export async function handlePublicTelemetryRoute(
     }
     const authHeader = request.headers.get('Authorization') ?? '';
     const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-    if (!token || !constantTimeEquals(token, configuredToken)) {
+    if (!token || !(await constantTimeEqualDigest(token, configuredToken))) {
       return json({ error: 'unauthorized' }, 401, corsHeaders);
     }
 
@@ -459,9 +491,14 @@ export async function handlePublicTelemetryRoute(
     }
     const authHeader = request.headers.get('Authorization') ?? '';
     const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-    if (!token || !constantTimeEquals(token, configuredToken)) {
+    if (!token || !(await constantTimeEqualDigest(token, configuredToken))) {
       return json({ error: 'unauthorized' }, 401, corsHeaders);
     }
+
+    const nowMs = Date.now();
+    const cutoff7d = new Date(nowMs - 7 * 86_400_000).toISOString();
+    const cutoff30d = new Date(nowMs - 30 * 86_400_000).toISOString();
+    const cutoff90d = new Date(nowMs - 90 * 86_400_000).toISOString();
 
     const [
       questionStatsRow,
@@ -484,25 +521,27 @@ export async function handlePublicTelemetryRoute(
         `SELECT COUNT(*) AS completed_exams,
                 COALESCE(SUM(total_questions), 0) AS exam_questions_completed,
                 COALESCE(SUM(correct_count), 0) AS exam_questions_correct,
-                COALESCE(SUM(CASE WHEN completed_at >= datetime('now', '-7 days') THEN total_questions ELSE 0 END), 0) AS exam_questions_7d,
-                COALESCE(SUM(CASE WHEN completed_at >= datetime('now', '-7 days') THEN correct_count ELSE 0 END), 0) AS exam_correct_7d,
-                COALESCE(SUM(CASE WHEN completed_at >= datetime('now', '-30 days') THEN total_questions ELSE 0 END), 0) AS exam_questions_30d,
-                COALESCE(SUM(CASE WHEN completed_at >= datetime('now', '-30 days') THEN correct_count ELSE 0 END), 0) AS exam_correct_30d,
-                COALESCE(SUM(CASE WHEN completed_at >= datetime('now', '-90 days') THEN total_questions ELSE 0 END), 0) AS exam_questions_90d,
-                COALESCE(SUM(CASE WHEN completed_at >= datetime('now', '-90 days') THEN correct_count ELSE 0 END), 0) AS exam_correct_90d
+                COALESCE(SUM(CASE WHEN completed_at >= ?1 THEN total_questions ELSE 0 END), 0) AS exam_questions_7d,
+                COALESCE(SUM(CASE WHEN completed_at >= ?1 THEN correct_count ELSE 0 END), 0) AS exam_correct_7d,
+                COALESCE(SUM(CASE WHEN completed_at >= ?2 THEN total_questions ELSE 0 END), 0) AS exam_questions_30d,
+                COALESCE(SUM(CASE WHEN completed_at >= ?2 THEN correct_count ELSE 0 END), 0) AS exam_correct_30d,
+                COALESCE(SUM(CASE WHEN completed_at >= ?3 THEN total_questions ELSE 0 END), 0) AS exam_questions_90d,
+                COALESCE(SUM(CASE WHEN completed_at >= ?3 THEN correct_count ELSE 0 END), 0) AS exam_correct_90d
          FROM learner_attempts
          WHERE status = 'completed'`,
-      ).first<{
-        completed_exams: number | null;
-        exam_questions_completed: number | null;
-        exam_questions_correct: number | null;
-        exam_questions_7d: number | null;
-        exam_correct_7d: number | null;
-        exam_questions_30d: number | null;
-        exam_correct_30d: number | null;
-        exam_questions_90d: number | null;
-        exam_correct_90d: number | null;
-      }>(),
+      )
+        .bind(cutoff7d, cutoff30d, cutoff90d)
+        .first<{
+          completed_exams: number | null;
+          exam_questions_completed: number | null;
+          exam_questions_correct: number | null;
+          exam_questions_7d: number | null;
+          exam_correct_7d: number | null;
+          exam_questions_30d: number | null;
+          exam_correct_30d: number | null;
+          exam_questions_90d: number | null;
+          exam_correct_90d: number | null;
+        }>(),
       env.DB.prepare(
         `SELECT COUNT(*) AS active_courses
          FROM courses
@@ -562,20 +601,18 @@ export async function handlePublicTelemetryRoute(
     const examQuestionsCompleted = Number(attemptStatsRow?.exam_questions_completed ?? 0);
     const examQuestionsCorrect = Number(attemptStatsRow?.exam_questions_correct ?? 0);
 
+    // Verified totals come strictly from learner_attempts and global_question_stats;
+    // unauthenticated daily_question_responses are segregated below.
     const win7d = pickWindowStats([
-      { total: Number(dailyRespRow?.total_7d ?? 0), correct: Number(dailyRespRow?.correct_7d ?? 0) },
       { total: Number(attemptStatsRow?.exam_questions_7d ?? 0), correct: Number(attemptStatsRow?.exam_correct_7d ?? 0) },
     ]);
     const win30d = pickWindowStats([
-      { total: Number(dailyRespRow?.total_30d ?? 0), correct: Number(dailyRespRow?.correct_30d ?? 0) },
       { total: Number(attemptStatsRow?.exam_questions_30d ?? 0), correct: Number(attemptStatsRow?.exam_correct_30d ?? 0) },
     ]);
     const win90d = pickWindowStats([
-      { total: Number(dailyRespRow?.total_90d ?? 0), correct: Number(dailyRespRow?.correct_90d ?? 0) },
       { total: Number(attemptStatsRow?.exam_questions_90d ?? 0), correct: Number(attemptStatsRow?.exam_correct_90d ?? 0) },
     ]);
     const winAll = pickWindowStats([
-      { total: Number(dailyRespRow?.total_all_time ?? 0), correct: Number(dailyRespRow?.correct_all_time ?? 0) },
       { total: examQuestionsCompleted, correct: examQuestionsCorrect },
       { total: benchmarkQuestionsAnswered, correct: benchmarkQuestionsCorrect },
     ]);
@@ -595,11 +632,18 @@ export async function handlePublicTelemetryRoute(
 
     return json(
       {
-        generatedAt: new Date().toISOString(),
+        generatedAt: new Date(nowMs).toISOString(),
         questionsAnswered: questionsAnsweredRanges.allTime,
         questionsAnsweredRanges,
         questionsPercentCorrect: questionsPercentCorrectRanges.allTime,
         questionsPercentCorrectRanges,
+        unverifiedQuestionResponses: Number(dailyRespRow?.total_all_time ?? 0),
+        unverifiedQuestionResponsesRanges: {
+          '7d': Number(dailyRespRow?.total_7d ?? 0),
+          '30d': Number(dailyRespRow?.total_30d ?? 0),
+          '90d': Number(dailyRespRow?.total_90d ?? 0),
+          allTime: Number(dailyRespRow?.total_all_time ?? 0),
+        },
         distinctQuestionsPracticed: Number(questionStatsRow?.distinct_questions_practiced ?? 0),
         completedExams: Number(attemptStatsRow?.completed_exams ?? 0),
         examQuestionsCompleted,
@@ -626,7 +670,7 @@ async function checkCollaboratorStatus(
   const headers = githubHeaders(token);
   const collabRes = await fetchFn(
     `https://api.github.com/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.repo)}/collaborators/${encodeURIComponent(username)}`,
-    { method: 'GET', headers },
+    { method: 'GET', headers, signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS) },
   );
   if (collabRes.status === 204) {
     return 'active';
@@ -634,7 +678,7 @@ async function checkCollaboratorStatus(
 
   const invitesRes = await fetchFn(
     `https://api.github.com/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.repo)}/invitations?per_page=100`,
-    { method: 'GET', headers },
+    { method: 'GET', headers, signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS) },
   );
   if (invitesRes.ok) {
     const invites = (await invitesRes.json()) as Array<{
@@ -678,6 +722,21 @@ export async function handleTelemetryRepoAccessRoute(
   }
 
   if (request.method === 'POST') {
+    if (!user.isVerifiedEducator && !user.isInstitutionalLearner) {
+      return json({ error: 'institutional_required' }, 403, corsHeaders);
+    }
+    const consentRow = await env.DB.prepare(
+      `SELECT telemetry_consent FROM learners WHERE github_id = ?`,
+    )
+      .bind(user.githubId)
+      .first<{ telemetry_consent: string | null }>();
+    if (consentRow && consentRow.telemetry_consent !== 'opted_in') {
+      return json({ error: 'consent_required' }, 403, corsHeaders);
+    }
+    if (!(await checkRateLimit(env, request, 'telemetry-repo-access', `u:${user.githubId}`, 10, 60_000))) {
+      return json({ error: 'rate_limited' }, 429, corsHeaders);
+    }
+
     const putRes = await fetchFn(
       `${baseUrl}/collaborators/${encodeURIComponent(user.githubLogin)}`,
       {
@@ -687,6 +746,7 @@ export async function handleTelemetryRepoAccessRoute(
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({ permission: 'pull' }),
+        signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS),
       },
     );
     if (putRes.status === 204) {
@@ -706,11 +766,13 @@ export async function handleTelemetryRepoAccessRoute(
     await fetchFn(`${baseUrl}/collaborators/${encodeURIComponent(user.githubLogin)}`, {
       method: 'DELETE',
       headers,
+      signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS),
     });
 
     const invitesRes = await fetchFn(`${baseUrl}/invitations?per_page=100`, {
       method: 'GET',
       headers,
+      signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS),
     });
     if (invitesRes.ok) {
       const invites = (await invitesRes.json()) as Array<{
@@ -723,6 +785,7 @@ export async function handleTelemetryRepoAccessRoute(
           await fetchFn(`${baseUrl}/invitations/${inv.id}`, {
             method: 'DELETE',
             headers,
+            signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS),
           });
         }
       }

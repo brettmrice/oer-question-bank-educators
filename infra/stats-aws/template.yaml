@@ -18,6 +18,10 @@ Parameters:
     Type: String
     Default: '2024-01-01'
     Description: Start date (YYYY-MM-DD) for all-time GA4 impact totals.
+  Ga4Timezone:
+    Type: String
+    Default: America/New_York
+    Description: IANA timezone matching the GA4 property reporting timezone.
   LearnerApiSummaryUrl:
     Type: String
     Default: ''
@@ -39,6 +43,10 @@ Parameters:
     Type: String
     Default: rate(1 hour)
     Description: EventBridge Scheduler expression for history.json refreshes.
+
+Conditions:
+  HasLeadingSlashGa4Param: !Equals [!Select [0, !Split ['/', !Ref Ga4CredentialsParam]], '']
+  HasLeadingSlashLearnerParam: !Equals [!Select [0, !Split ['/', !Ref LearnerApiTokenParam]], '']
 
 Resources:
   StatsDataBucket:
@@ -170,7 +178,7 @@ Resources:
       Architectures:
         - arm64
       MemorySize: 256
-      Timeout: 30
+      Timeout: 60
       CodeUri: dist
       Handler: handler.handler
       Environment:
@@ -179,6 +187,7 @@ Resources:
           GA4_PROPERTY_ID: !Ref Ga4PropertyId
           GA4_CREDENTIALS_PARAM: !Ref Ga4CredentialsParam
           GA4_START_DATE: !Ref Ga4StartDate
+          GA4_TIMEZONE: !Ref Ga4Timezone
           LEARNER_API_SUMMARY_URL: !Ref LearnerApiSummaryUrl
           LEARNER_API_TOKEN_PARAM: !Ref LearnerApiTokenParam
           MIN_CELL_THRESHOLD: !Ref MinCellThreshold
@@ -196,8 +205,14 @@ Resources:
               Action:
                 - ssm:GetParameter
               Resource:
-                - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${Ga4CredentialsParam}'
-                - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${LearnerApiTokenParam}'
+                - !If
+                  - HasLeadingSlashGa4Param
+                  - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${Ga4CredentialsParam}'
+                  - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${Ga4CredentialsParam}'
+                - !If
+                  - HasLeadingSlashLearnerParam
+                  - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${LearnerApiTokenParam}'
+                  - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${LearnerApiTokenParam}'
       Events:
         RealtimeSchedule:
           Type: ScheduleV2
@@ -206,6 +221,8 @@ Resources:
             Description: Refresh realtime.json from GA4 Realtime API
             ScheduleExpression: !Ref RealtimeScheduleExpression
             Input: '{"mode":"realtime"}'
+            RetryPolicy:
+              MaximumRetryAttempts: 0
         HistorySchedule:
           Type: ScheduleV2
           Properties:

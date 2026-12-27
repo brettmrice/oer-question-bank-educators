@@ -957,4 +957,76 @@ describe('AdaptiveExamView', () => {
       expect(screen.getByText(new RegExp(`Question ${saved.currentIndex + 1} of ${saved.totalQuestions}`, 'i'))).toBeInTheDocument();
     });
   });
+
+  it('cleans up prepare hold timers on unmount and surfaces save/delete errors cleanly', async () => {
+    const user = userEvent.setup();
+    const onNotice = vi.fn();
+    const catalogItem = buildBuiltinAdaptivePrebuilts(MOCK_MANIFEST)[0];
+
+    // Unmount mid-prepare should clear the pending hold timer without throwing or leaking timers
+    const setTimeoutSpy = vi.spyOn(window, 'setTimeout');
+    const clearTimeoutSpy = vi.spyOn(window, 'clearTimeout');
+    const { unmount } = render(
+      <AdaptiveExamView
+        manifest={MOCK_MANIFEST}
+        catalogItem={catalogItem}
+        autoStart={true}
+        onExit={vi.fn()}
+        onNotice={onNotice}
+      />,
+    );
+    await waitFor(() => {
+      expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 260);
+    });
+    unmount();
+    expect(clearTimeoutSpy).toHaveBeenCalled();
+    setTimeoutSpy.mockRestore();
+    clearTimeoutSpy.mockRestore();
+
+    // Error during discard surfaces via onNotice without unhandled rejection
+    const adaptiveStore = await import('@/lib/adaptiveStore');
+    await adaptiveStore.saveAdaptiveAttempt({
+      id: 'att_err_1',
+      catalogId: catalogItem.id,
+      title: catalogItem.title,
+      mode: 'tutor',
+      presetId: catalogItem.adaptiveConfig!.defaultPresetId,
+      totalQuestions: 2,
+      endless: false,
+      timeLimitSeconds: null,
+      remainingSeconds: null,
+      elapsedSeconds: 10,
+      status: 'in_progress',
+      disciplineSchedule: ['BB', 'BB'],
+      items: [],
+      currentIndex: 0,
+      currentTheta: 0,
+      currentSe: 1.25,
+      startedAt: '2026-12-20T00:00:00Z',
+      updatedAt: '2026-12-20T00:01:00Z',
+    });
+
+    const deleteSpy = vi
+      .spyOn(adaptiveStore, 'deleteAdaptiveAttempt')
+      .mockRejectedValueOnce(new Error('IDB delete failed'));
+
+    render(
+      <AdaptiveExamView
+        manifest={MOCK_MANIFEST}
+        catalogItem={catalogItem}
+        onExit={vi.fn()}
+        onNotice={onNotice}
+      />,
+    );
+
+    const viewBtn = await screen.findByRole('button', { name: /^View$/i });
+    await user.click(viewBtn);
+    const discardBtns = await screen.findAllByRole('button', { name: /Discard/i });
+    await user.click(discardBtns[0]);
+
+    await waitFor(() => {
+      expect(onNotice).toHaveBeenCalledWith('IDB delete failed');
+    });
+    deleteSpy.mockRestore();
+  });
 });

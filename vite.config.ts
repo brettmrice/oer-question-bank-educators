@@ -1,9 +1,99 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
-import { loadEnv } from 'vite';
+import { loadEnv, type Plugin } from 'vite';
 import { defineConfig } from 'vitest/config';
 import { buildSeoAssets } from './src/lib/seoMetadata.ts';
+
+const ONNX_WASM_DIR = path.resolve(__dirname, 'node_modules/onnxruntime-web/dist');
+const ONNX_WASM_FILE_RE = /^ort-wasm-simd-threaded.*\.(?:mjs|wasm)$/;
+
+function listOnnxRuntimeFiles(): string[] {
+  if (!fs.existsSync(ONNX_WASM_DIR)) return [];
+  return fs
+    .readdirSync(ONNX_WASM_DIR)
+    .filter((name) => ONNX_WASM_FILE_RE.test(name))
+    .sort();
+}
+
+function createOnnxWasmPlugin(): Plugin {
+  let resolvedBase = '/';
+  return {
+    name: 'self-host-onnx-wasm',
+    configResolved(config) {
+      resolvedBase = config.base.startsWith('/') ? config.base : '/';
+      if (!resolvedBase.endsWith('/')) {
+        resolvedBase = `${resolvedBase}/`;
+      }
+    },
+    configureServer(server) {
+      const mountPrefix = `${resolvedBase}ort-wasm/`;
+      server.middlewares.use((req, res, next) => {
+        const reqPath = (req.url || '').split('?')[0];
+        if (!reqPath.startsWith(mountPrefix) && !reqPath.startsWith('/ort-wasm/')) {
+          next();
+          return;
+        }
+        const fileName = reqPath.startsWith(mountPrefix)
+          ? reqPath.slice(mountPrefix.length)
+          : reqPath.slice('/ort-wasm/'.length);
+        if (!ONNX_WASM_FILE_RE.test(fileName)) {
+          next();
+          return;
+        }
+        const fullPath = path.join(ONNX_WASM_DIR, fileName);
+        if (!fs.existsSync(fullPath)) {
+          next();
+          return;
+        }
+        res.setHeader(
+          'Content-Type',
+          fileName.endsWith('.wasm') ? 'application/wasm' : 'application/javascript; charset=utf-8',
+        );
+        res.setHeader('Cache-Control', 'no-cache');
+        fs.createReadStream(fullPath).pipe(res);
+      });
+    },
+    configurePreviewServer(server) {
+      const mountPrefix = `${resolvedBase}ort-wasm/`;
+      server.middlewares.use((req, res, next) => {
+        const reqPath = (req.url || '').split('?')[0];
+        if (!reqPath.startsWith(mountPrefix) && !reqPath.startsWith('/ort-wasm/')) {
+          next();
+          return;
+        }
+        const fileName = reqPath.startsWith(mountPrefix)
+          ? reqPath.slice(mountPrefix.length)
+          : reqPath.slice('/ort-wasm/'.length);
+        if (!ONNX_WASM_FILE_RE.test(fileName)) {
+          next();
+          return;
+        }
+        const fullPath = path.join(ONNX_WASM_DIR, fileName);
+        if (!fs.existsSync(fullPath)) {
+          next();
+          return;
+        }
+        res.setHeader(
+          'Content-Type',
+          fileName.endsWith('.wasm') ? 'application/wasm' : 'application/javascript; charset=utf-8',
+        );
+        fs.createReadStream(fullPath).pipe(res);
+      });
+    },
+    generateBundle() {
+      for (const fileName of listOnnxRuntimeFiles()) {
+        const fullPath = path.join(ONNX_WASM_DIR, fileName);
+        this.emitFile({
+          type: 'asset',
+          fileName: `ort-wasm/${fileName}`,
+          source: fs.readFileSync(fullPath),
+        });
+      }
+    },
+  };
+}
 
 function extractOrigin(rawUrl: string | undefined): string | null {
   if (!rawUrl || !rawUrl.trim()) return null;
@@ -38,6 +128,7 @@ function buildProductionCsp(isLearner: boolean, env: Record<string, string>): st
     env.VITE_DATA_BASE_URL,
     env.VITE_OAUTH_RELAY_URL,
     env.VITE_LEARNER_API_URL,
+    env.VITE_TELEMETRY_API_URL,
   ]) {
     const origin = extractOrigin(envUrl);
     if (origin) connectOrigins.add(origin);
@@ -79,17 +170,18 @@ export default defineConfig(({ mode }) => {
     plugins: [
       react(),
       tailwindcss(),
+      createOnnxWasmPlugin(),
       {
         name: 'html-title-and-csp-by-mode',
         transformIndexHtml: {
           order: 'post',
           handler(html, ctx) {
-            let nextHtml = html.replace(/<title>.*?<\/title>/, `<title>${seo.title}</title>`);
-            nextHtml = nextHtml.replace(/<meta\s+name="description"[\s\S]*?\/>/, seo.headMetaHtml);
-            nextHtml = nextHtml.replace('<div id="root"></div>', `<div id="root"></div>\n    ${seo.noscriptHtml}`);
+            let nextHtml = html.replace(/<title>.*?<\/title>/, () => `<title>${seo.title}</title>`);
+            nextHtml = nextHtml.replace(/<meta\s+name="description"[\s\S]*?\/>/, () => seo.headMetaHtml);
+            nextHtml = nextHtml.replace('<div id="root"></div>', () => `<div id="root"></div>\n    ${seo.noscriptHtml}`);
             if (!ctx.server) {
               const cspMeta = `\n    <meta http-equiv="Content-Security-Policy" content="${buildProductionCsp(isLearner, env)}" />`;
-              nextHtml = nextHtml.replace('<meta charset="UTF-8" />', `<meta charset="UTF-8" />${cspMeta}`);
+              nextHtml = nextHtml.replace('<meta charset="UTF-8" />', () => `<meta charset="UTF-8" />${cspMeta}`);
             }
             return nextHtml;
           },

@@ -4,33 +4,27 @@ import {
   BookOpen,
   ChevronDown,
   ClipboardCheck,
-  Cloud,
-  Download,
   ExternalLink,
   FlaskConical,
   GraduationCap,
-  HardDrive,
   HelpCircle,
   History,
-  LogIn,
   LogOut,
   Moon,
   Sun,
-  Upload,
   User,
-  X,
 } from 'lucide-react';
 import { HelpSopDrawer } from '@/components/HelpSopDrawer';
+import { LocalOnlyModal } from '@/components/LocalOnlyModal';
 import { TutorialHotspotOverlay } from '@/components/TutorialHotspotOverlay';
 import { LocalOnlyGitHubButton } from '@/components/LocalOnlyGitHubButton';
 import { GitHubIcon } from '@/components/ui/GitHubIcon';
 import { Badge, Button, Separator } from '@/components/ui/primitives';
 import { SlidingPillIndicator, useSlidingIndicator } from '@/components/ui/SlidingIndicator';
 import { readTutorialMode, writeTutorialMode } from '@/lib/tutorialModeStore';
-import { triggerTextDownload } from '@/lib/exporters/download';
 import { type GitHubSession } from '@/lib/githubAuth';
-import { exportLearnerBackupJson, importLearnerBackupJson } from '@/lib/learnerAttemptStore';
 import { readTelemetryPrefs, subscribeTelemetryPrefs } from '@/lib/telemetryStore';
+import { sanitizeGitHubAvatarUrl } from '@/lib/urlSafety';
 import { cn } from '@/lib/utils';
 import type { ManifestData } from '@/types/question';
 
@@ -136,13 +130,9 @@ export function LearnerNavbar({
   }, [tutorialPillVisible, tutorialEnabled]);
   const [profileOpen, setProfileOpen] = useState(false);
   const [internalLocalOnlyOpen, setInternalLocalOnlyOpen] = useState(false);
-  const [sharedDevice, setSharedDevice] = useState(false);
-  const [backupBusy, setBackupBusy] = useState(false);
-  const [importError, setImportError] = useState<string | null>(null);
   const [telemetryPrefs, setTelemetryPrefs] = useState(() => readTelemetryPrefs());
   const [pendingOptIn, setPendingOptIn] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
-  const backupFileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => subscribeTelemetryPrefs(setTelemetryPrefs), []);
 
@@ -172,24 +162,19 @@ export function LearnerNavbar({
     onLocalOnlyOpenChange?.(open);
   };
 
-  useEffect(() => {
-    if (localOnlyOpen) {
-      setSharedDevice(false);
-    }
-  }, [localOnlyOpen]);
+  const safeAvatarUrl = sanitizeGitHubAvatarUrl(githubSession?.avatarUrl);
 
   useEffect(() => {
-    if (!aboutOpen && !profileOpen && !localOnlyOpen) return;
+    if (!aboutOpen && !profileOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setAboutOpen(false);
         setProfileOpen(false);
-        setLocalOnlyOpen(false);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [aboutOpen, profileOpen, localOnlyOpen]);
+  }, [aboutOpen, profileOpen]);
 
   useEffect(() => {
     if (!profileOpen) return;
@@ -304,9 +289,9 @@ export function LearnerNavbar({
                     className="border-emerald-300/80 bg-emerald-50/50 hover:bg-emerald-50 dark:border-emerald-800/80 dark:bg-emerald-950/30 dark:hover:bg-emerald-950/50"
                   >
                     <span className="relative flex h-5 w-5 shrink-0 items-center justify-center">
-                      {githubSession.avatarUrl ? (
+                      {safeAvatarUrl ? (
                         <img
-                          src={githubSession.avatarUrl}
+                          src={safeAvatarUrl}
                           alt={`@${githubSession.username}`}
                           className="h-5 w-5 rounded-full object-cover border border-[var(--border-color)]"
                         />
@@ -333,9 +318,9 @@ export function LearnerNavbar({
                       className="absolute right-0 top-full z-50 mt-2 w-72 rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-3.5 shadow-xl space-y-3"
                     >
                       <div className="flex items-start gap-3">
-                        {githubSession.avatarUrl ? (
+                        {safeAvatarUrl ? (
                           <img
-                            src={githubSession.avatarUrl}
+                            src={safeAvatarUrl}
                             alt={`@${githubSession.username}`}
                             className="h-10 w-10 rounded-full object-cover border border-[var(--border-color)] shrink-0"
                           />
@@ -594,249 +579,21 @@ export function LearnerNavbar({
         appMode="learner"
       />
 
-      {localOnlyOpen && !githubSession && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="learner-local-only-modal-title"
-        >
-          <div
-            className="fixed inset-0 bg-slate-900/50 backdrop-blur-[1px]"
-            onClick={() => setLocalOnlyOpen(false)}
-            aria-hidden="true"
-          />
-          <div className="relative z-10 flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] shadow-2xl">
-            <div className="flex items-center justify-between gap-4 border-b border-[var(--border-color)] px-6 py-4">
-              <div className="flex items-center gap-2.5">
-                <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--cream-border)] bg-[var(--cream-icon-surface)] text-[var(--cream-text)]">
-                  <HardDrive className="h-4 w-4" aria-hidden="true" />
-                </div>
-                <div className="flex flex-wrap items-center gap-2 print:hidden">
-                  <h2
-                    id="learner-local-only-modal-title"
-                    className="text-base font-bold text-[var(--text-primary)]"
-                  >
-                    Local Only Mode
-                  </h2>
-                  <Badge
-                    variant="outline"
-                    className="text-[11px] border-[var(--cream-border)] bg-[var(--cream-icon-surface)] text-[var(--cream-text)]"
-                  >
-                    Browser Storage
-                  </Badge>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setLocalOnlyOpen(false)}
-                aria-label="Close modal"
-                className="rounded-md p-1 text-[var(--text-secondary)] hover:bg-[var(--cream-surface-soft)] hover:text-[var(--text-primary)] cursor-pointer"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="space-y-4 overflow-y-auto px-6 py-4 text-sm text-[var(--text-secondary)]">
-              <p className="leading-relaxed text-[var(--text-primary)]">
-                You are currently practicing in <strong>Local Only</strong> mode. Your practice
-                attempts, mastery progress, and bookmarked questions are stored strictly in this
-                browser&apos;s IndexedDB. Clearing browser data, using private browsing, or switching
-                devices will not carry your progress over unless you sign in with GitHub.
-              </p>
-
-              <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)] px-3.5 py-2.5 text-xs text-[var(--text-secondary)]">
-                {localAttemptCount === 0 && localBookmarkCount === 0 ? (
-                  <p className="font-medium text-[var(--text-primary)]">
-                    No local practice attempts or bookmarks saved yet.
-                  </p>
-                ) : (
-                  <p className="font-medium text-[var(--text-primary)]">
-                    Stored locally: {localAttemptCount} attempt(s), {localBookmarkCount} bookmark(s).
-                  </p>
-                )}
-              </div>
-
-              {/* Local-Only Sync (JSON Backup & Import) */}
-              <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)] p-3.5 space-y-3">
-                <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
-                  Local-Only Sync
-                </h3>
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <div className="space-y-1.5">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={backupBusy}
-                      onClick={async () => {
-                        setBackupBusy(true);
-                        setImportError(null);
-                        try {
-                          const json = await exportLearnerBackupJson();
-                          const dateStr = new Date().toISOString().slice(0, 10);
-                          triggerTextDownload(
-                            json,
-                            `mls-oer-learner-backup-${dateStr}.json`,
-                            'application/json',
-                          );
-                          onNotice?.('Downloaded learner backup JSON.');
-                        } catch (err) {
-                          setImportError(
-                            err instanceof Error ? err.message : 'Failed to export backup JSON.',
-                          );
-                        } finally {
-                          setBackupBusy(false);
-                        }
-                      }}
-                      className="w-full justify-center bg-[var(--bg-surface)]"
-                    >
-                      <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                      Backup JSON
-                    </Button>
-                    <p className="text-[11px] leading-snug text-[var(--text-secondary)]">
-                      Download your local attempts, mastery, and bookmarks as a portable JSON file.
-                    </p>
-                  </div>
-                  <div className="space-y-1.5">
-                    <input
-                      ref={backupFileInputRef}
-                      type="file"
-                      accept=".json,application/json"
-                      onChange={async (e) => {
-                        const file = e.target.files?.[0];
-                        e.target.value = '';
-                        if (!file) return;
-                        setBackupBusy(true);
-                        setImportError(null);
-                        try {
-                          const text = await file.text();
-                          const res = await importLearnerBackupJson(text);
-                          await onLocalDataChanged?.();
-                          onNotice?.(
-                            `Imported ${res.importedAttempts} attempt(s) and ${res.importedMastery} mastery record(s).`,
-                          );
-                        } catch (err) {
-                          setImportError(
-                            err instanceof Error ? err.message : 'Failed to import backup JSON.',
-                          );
-                        } finally {
-                          setBackupBusy(false);
-                        }
-                      }}
-                      className="hidden"
-                      aria-label="Import learner backup JSON file"
-                    />
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={backupBusy}
-                      onClick={() => backupFileInputRef.current?.click()}
-                      className="w-full justify-center bg-[var(--bg-surface)]"
-                    >
-                      <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                      Import JSON
-                    </Button>
-                    <p className="text-[11px] leading-snug text-[var(--text-secondary)]">
-                      Merge a saved learner backup JSON file into this browser without losing progress.
-                    </p>
-                  </div>
-                </div>
-                {importError && (
-                  <p role="alert" className="text-xs text-rose-600 dark:text-rose-400">
-                    {importError}
-                  </p>
-                )}
-              </div>
-
-              <div className="space-y-2.5">
-                <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
-                  Signing in with GitHub unlocks:
-                </h3>
-                <ul className="space-y-2 text-xs">
-                  <li className="flex items-start gap-2.5">
-                    <Cloud
-                      className="mt-0.5 h-4 w-4 shrink-0 text-indigo-600 dark:text-indigo-400"
-                      aria-hidden="true"
-                    />
-                    <span>
-                      <strong className="text-[var(--text-primary)]">
-                        Cross-Device History &amp; Mastery Sync:
-                      </strong>{' '}
-                      Keep your completed attempts, spaced repetition queue, and topic stats synced
-                      across browsers and devices.
-                    </span>
-                  </li>
-                  <li className="flex items-start gap-2.5">
-                    <GraduationCap
-                      className="mt-0.5 h-4 w-4 shrink-0 text-indigo-600 dark:text-indigo-400"
-                      aria-hidden="true"
-                    />
-                    <span>
-                      <strong className="text-[var(--text-primary)]">
-                        Courses &amp; Assignments:
-                      </strong>{' '}
-                      Join courses with an invite code, complete assigned quizzes, and share
-                      selected attempts with your educator.
-                    </span>
-                  </li>
-                  <li className="flex items-start gap-2.5">
-                    <BarChart3
-                      className="mt-0.5 h-4 w-4 shrink-0 text-indigo-600 dark:text-indigo-400"
-                      aria-hidden="true"
-                    />
-                    <span>
-                      <strong className="text-[var(--text-primary)]">
-                        Anonymous Global Benchmarks:
-                      </strong>{' '}
-                      Optionally contribute de-identified scores and compare your progress with
-                      peers.
-                    </span>
-                  </li>
-                </ul>
-              </div>
-
-              <div className="rounded-xl border border-[var(--border-color)] bg-[var(--bg-primary)] px-3.5 py-2.5">
-                <label className="flex items-start gap-2.5 text-xs text-[var(--text-primary)] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={sharedDevice}
-                    onChange={(e) => setSharedDevice(e.target.checked)}
-                    className="mt-0.5 h-3.5 w-3.5 accent-indigo-600"
-                  />
-                  <span>
-                    <strong>This is a shared / public computer</strong>
-                    <span className="block text-[11px] text-[var(--text-secondary)]">
-                      Keep your GitHub session in this tab only and clear your cached account data
-                      on sign-out.
-                    </span>
-                  </span>
-                </label>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[var(--border-color)] px-6 py-3.5">
-              <Button variant="ghost" size="sm" onClick={() => setLocalOnlyOpen(false)}>
-                Continue Local Only
-              </Button>
-              <Button
-                variant="primary"
-                size="sm"
-                onClick={() => {
-                  setLocalOnlyOpen(false);
-                  onGitHubLogin({ sharedDevice });
-                }}
-                disabled={githubAuthBusy}
-              >
-                <GitHubIcon className="h-3.5 w-3.5" />
-                <span>Sign in with GitHub</span>
-                <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
-              </Button>
-            </div>
-          </div>
-        </div>
-      )}
+      <LocalOnlyModal
+        open={localOnlyOpen && !githubSession}
+        onClose={() => setLocalOnlyOpen(false)}
+        mode="learner"
+        localAttemptCount={localAttemptCount}
+        localBookmarkCount={localBookmarkCount}
+        githubAuthBusy={githubAuthBusy}
+        onGitHubLogin={(options) => {
+          setLocalOnlyOpen(false);
+          onGitHubLogin(options);
+        }}
+        onWorkspaceChanged={onLocalDataChanged}
+        onNotice={(msg) => onNotice?.(msg, 'info')}
+        onError={(msg) => onNotice?.(msg, 'error')}
+      />
     </>
   );
 }

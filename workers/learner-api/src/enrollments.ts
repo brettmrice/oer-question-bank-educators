@@ -693,7 +693,7 @@ export async function handleEnrollmentsAndProfileRoute(
       };
     });
 
-    return json({ enrollments: enriched }, 200, corsHeaders);
+    return json({ enrollments: enriched, serverTime: new Date().toISOString() }, 200, corsHeaders);
   }
 
   // PATCH / DELETE /api/enrollments/:id

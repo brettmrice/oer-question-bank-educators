@@ -243,41 +243,87 @@ export async function enqueueSyncMutation(
   method: 'PUT' | 'POST' | 'PATCH' | 'DELETE',
   body: unknown,
 ): Promise<void> {
-  const id = `sq_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-  await db.learnerSyncQueue.put({
-    id,
-    endpoint,
-    method,
-    bodyJson: JSON.stringify(body ?? {}),
-    createdAt: new Date().toISOString(),
+  const bodyJson = JSON.stringify(body ?? {});
+  const now = new Date().toISOString();
+  await db.transaction('rw', db.learnerSyncQueue, async () => {
+    const existing = await db.learnerSyncQueue
+      .filter((item) => item.endpoint === endpoint && item.method === method)
+      .toArray();
+    if (existing.length > 0) {
+      const [keep, ...dups] = existing;
+      if (dups.length > 0) {
+        await db.learnerSyncQueue.bulkDelete(dups.map((d) => d.id));
+      }
+      await db.learnerSyncQueue.put({
+        ...keep,
+        bodyJson,
+        createdAt: now,
+      });
+      return;
+    }
+    const id = `sq_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    await db.learnerSyncQueue.put({
+      id,
+      endpoint,
+      method,
+      bodyJson,
+      createdAt: now,
+    });
   });
 }
 
+let activeSyncFlushPromise: Promise<{ flushed: number; remaining: number }> | null = null;
+let syncFlushRerunRequested = false;
+let syncFlushLatestToken: string | null = null;
+
 export async function flushSyncQueue(token: string): Promise<{ flushed: number; remaining: number }> {
   if (!isLearnerApiConfigured()) return { flushed: 0, remaining: 0 };
-  const items = await db.learnerSyncQueue.orderBy('createdAt').toArray();
-  let flushed = 0;
-  for (const item of items) {
-    try {
-      await apiFetch(item.endpoint, {
-        method: item.method,
-        token,
-        body: item.method === 'DELETE' ? undefined : JSON.parse(item.bodyJson),
-      });
-      await db.learnerSyncQueue.delete(item.id);
-      flushed += 1;
-    } catch (err) {
-      if (!isRetryableSyncError(err)) {
-        // Drop permanently rejected client mutations (400/403/404/409/413/422) so the queue cannot wedge.
-        await db.learnerSyncQueue.delete(item.id);
-        continue;
-      }
-      // Stop on first transient network/auth/5xx error to preserve ordering.
-      break;
-    }
+  syncFlushLatestToken = token;
+  if (activeSyncFlushPromise) {
+    syncFlushRerunRequested = true;
+    return activeSyncFlushPromise;
   }
-  const remaining = await db.learnerSyncQueue.count();
-  return { flushed, remaining };
+
+  const run = async (): Promise<{ flushed: number; remaining: number }> => {
+    let flushed = 0;
+    try {
+      let stoppedByRetryableError = false;
+      do {
+        syncFlushRerunRequested = false;
+        const activeToken = syncFlushLatestToken ?? token;
+        const items = await db.learnerSyncQueue.orderBy('createdAt').toArray();
+        for (const item of items) {
+          try {
+            await apiFetch(item.endpoint, {
+              method: item.method,
+              token: activeToken,
+              body: item.method === 'DELETE' ? undefined : JSON.parse(item.bodyJson),
+            });
+            await db.learnerSyncQueue.delete(item.id);
+            flushed += 1;
+          } catch (err) {
+            if (!isRetryableSyncError(err)) {
+              // Drop permanently rejected client mutations (400/403/404/409/413/422) so the queue cannot wedge.
+              await db.learnerSyncQueue.delete(item.id);
+              continue;
+            }
+            // Stop on first transient network/auth/5xx error to preserve ordering.
+            stoppedByRetryableError = true;
+            break;
+          }
+        }
+      } while (syncFlushRerunRequested && !stoppedByRetryableError);
+    } finally {
+      activeSyncFlushPromise = null;
+      syncFlushRerunRequested = false;
+      syncFlushLatestToken = null;
+    }
+    const remaining = await db.learnerSyncQueue.count();
+    return { flushed, remaining };
+  };
+
+  activeSyncFlushPromise = run();
+  return activeSyncFlushPromise;
 }
 
 export function serializeAttemptForApi(attempt: LearnerAttemptRecord) {
@@ -427,7 +473,9 @@ export async function joinCourseByInviteCode(
   return apiFetch('/api/enrollments/join', { method: 'POST', token, body: input });
 }
 
-export async function fetchEnrollments(token: string): Promise<{ enrollments: LearnerEnrollment[] }> {
+export async function fetchEnrollments(
+  token: string,
+): Promise<{ enrollments: LearnerEnrollment[]; serverTime?: string }> {
   return apiFetch('/api/enrollments', { token });
 }
 
@@ -519,12 +567,14 @@ export async function fetchQuestionBenchmarkCatalog(): Promise<QuestionBenchmark
 export async function contributeGuestBenchmarks(
   participantId: string,
   attempt: LearnerAttemptRecord,
+  token?: string | null,
 ): Promise<{ ok: boolean; recorded: number }> {
-  if (!isLearnerApiConfigured()) {
+  if (!isLearnerApiConfigured() || !token) {
     return { ok: false, recorded: 0 };
   }
   return apiFetch('/api/benchmarks/contribute', {
     method: 'POST',
+    token,
     body: {
       participantId,
       kind: attempt.kind,

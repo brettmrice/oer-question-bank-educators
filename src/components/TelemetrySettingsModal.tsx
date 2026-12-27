@@ -17,6 +17,7 @@ import {
   TELEMETRY_LOCAL_MAX_AGE_DAYS,
   TELEMETRY_LOCAL_MAX_EVENTS,
 } from '@/config/telemetry';
+import { triggerTextDownload } from '@/lib/exporters/download';
 import {
   getGoogleAnalyticsConfig,
   isGaOptedOut,
@@ -24,6 +25,7 @@ import {
   subscribeGaOptOut,
 } from '@/lib/googleAnalytics';
 import type { GitHubSession } from '@/lib/githubAuth';
+import { isLearnerApiConfigured, updateLearnerSettings } from '@/lib/learnerApi';
 import {
   formatDiagnosticEventsJson,
   optInToStudy,
@@ -40,7 +42,7 @@ import {
   subscribeTelemetryPrefs,
   updateTelemetryPrefs,
 } from '@/lib/telemetryStore';
-import { Badge, Button, Separator } from './ui/primitives';
+import { Badge, Button, ModalDialog, Separator } from './ui/primitives';
 
 export interface TelemetrySettingsModalProps {
   open: boolean;
@@ -169,17 +171,6 @@ export function TelemetrySettingsModal({
     }
   }, [open, githubSession, prefs.cloudConsent, refreshCounts, refreshRepoAccess]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') handleDismiss();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, handleDismiss]);
-
-  if (!open) return null;
-
   const isOptedIn = prefs.cloudConsent === 'opted_in';
 
   const handleParticipate = async () => {
@@ -222,6 +213,16 @@ export function TelemetrySettingsModal({
     if (!githubSession) return;
     setRepoChecking(true);
     try {
+      if (githubSession.accessToken && isLearnerApiConfigured()) {
+        try {
+          await updateLearnerSettings(githubSession.accessToken, {
+            telemetryConsent: 'opted_in',
+            telemetryConsentUpdatedAt: prefs.consentUpdatedAt ?? new Date().toISOString(),
+          });
+        } catch {
+          // Best-effort remote consent sync before repo-access grant; server still enforces consent.
+        }
+      }
       const result = await syncTelemetryRepoAccess('grant', githubSession);
       setRepoAccess(result);
     } finally {
@@ -240,13 +241,11 @@ export function TelemetrySettingsModal({
   const handleDownloadLocalLog = async () => {
     const events = await getRecentLocalTelemetryEvents(TELEMETRY_LOCAL_MAX_EVENTS);
     const json = formatDiagnosticEventsJson(events);
-    const blob = new Blob([json], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `oer-local-telemetry-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    triggerTextDownload(
+      json,
+      `oer-local-telemetry-${new Date().toISOString().slice(0, 10)}.json`,
+      'application/json',
+    );
   };
 
   const handleClearLocalLog = async () => {
@@ -256,32 +255,24 @@ export function TelemetrySettingsModal({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Settings and Usage Research Study"
+    <ModalDialog
+      open={open}
+      onClose={handleDismiss}
+      ariaLabel="Settings and Usage Research Study"
+      backdropClassName={`transition-opacity duration-250 ${isClosing ? 'opacity-0' : 'opacity-100'}`}
+      panelRef={modalCardRef}
+      panelClassName="max-w-lg will-change-transform"
+      panelStyle={
+        isClosing && closingTransform
+          ? {
+              transform: `translate3d(${closingTransform.tx}px, ${closingTransform.ty}px, 0) scale(0.08)`,
+              opacity: 0,
+              transition:
+                'transform 280ms cubic-bezier(0.4, 0, 0.2, 1), opacity 240ms ease',
+            }
+          : undefined
+      }
     >
-      <div
-        className={`fixed inset-0 bg-slate-900/50 backdrop-blur-[1px] transition-opacity duration-250 ${
-          isClosing ? 'opacity-0' : 'opacity-100'
-        }`}
-        onClick={handleDismiss}
-      />
-      <div
-        ref={modalCardRef}
-        style={
-          isClosing && closingTransform
-            ? {
-                transform: `translate3d(${closingTransform.tx}px, ${closingTransform.ty}px, 0) scale(0.08)`,
-                opacity: 0,
-                transition:
-                  'transform 280ms cubic-bezier(0.4, 0, 0.2, 1), opacity 240ms ease',
-              }
-            : undefined
-        }
-        className="relative z-10 flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-[var(--border-color)] bg-[var(--bg-surface)] shadow-2xl will-change-transform"
-      >
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
         <div className="flex items-start justify-between gap-3">
           <div>
@@ -576,7 +567,6 @@ export function TelemetrySettingsModal({
           </div>
         </section>
         </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 }

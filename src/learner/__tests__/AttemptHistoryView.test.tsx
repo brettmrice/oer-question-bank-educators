@@ -392,4 +392,78 @@ describe('AttemptHistoryView', () => {
     );
     expect(screen.queryByText(/Not signed in/i)).not.toBeInTheDocument();
   });
+
+  it('sets inert on off-screen carousel panels and opens Share/Review modals as accessible Escape-dismissible ModalDialogs', async () => {
+    const user = userEvent.setup();
+    const completed = makeAttempt({ id: 'a_modal', title: 'Modal Access Quiz' });
+    const archived = makeAttempt({
+      id: 'a_arch',
+      title: 'Archived Access Quiz',
+      archivedAt: '2026-12-20T14:00:00.000Z',
+    });
+
+    render(
+      <AttemptHistoryView
+        attempts={[completed, archived]}
+        enrollments={[sampleEnrollment]}
+        isSignedIn={true}
+        hideLoginBanner={true}
+        onShareAttempts={vi.fn().mockResolvedValue(undefined)}
+        onUnshareAttempt={vi.fn().mockResolvedValue(undefined)}
+        onRetakeAttempt={vi.fn()}
+      />,
+    );
+
+    const completePanel = screen.getByTestId('history-panel-complete');
+    const inProgressPanel = screen.getByTestId('history-panel-in_progress');
+    const archivedPanel = screen.getByTestId('history-panel-archived');
+    expect(completePanel).not.toHaveAttribute('inert');
+    expect(inProgressPanel).toHaveAttribute('inert');
+    expect(archivedPanel).toHaveAttribute('inert');
+
+    // Share modal uses role="dialog", aria-modal="true", and closes on Escape
+    await user.click(screen.getByRole('button', { name: 'Share Modal Access Quiz' }));
+    const shareDialog = screen.getByRole('dialog', { name: /Share .*Modal Access Quiz/i });
+    expect(shareDialog).toHaveAttribute('aria-modal', 'true');
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    // Review modal uses role="dialog", aria-modal="true", and closes on Escape
+    await user.click(screen.getByRole('button', { name: 'Review Modal Access Quiz' }));
+    const reviewDialog = screen.getByRole('dialog', { name: 'Modal Access Quiz' });
+    expect(reviewDialog).toHaveAttribute('aria-modal', 'true');
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('paginates lists exceeding 100 attempts', async () => {
+    const user = userEvent.setup();
+    const manyAttempts = Array.from({ length: 120 }, (_, i) =>
+      makeAttempt({
+        id: `att_many_${i + 1}`,
+        title: `Attempt Row ${i + 1}`,
+      }),
+    );
+
+    render(
+      <AttemptHistoryView
+        attempts={manyAttempts}
+        enrollments={[]}
+        isSignedIn={true}
+        hideLoginBanner={true}
+        onShareAttempts={vi.fn()}
+        onUnshareAttempt={vi.fn()}
+        onRetakeAttempt={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('Showing 1–100 of 120')).toBeInTheDocument();
+    expect(screen.getByText('Attempt Row 1')).toBeInTheDocument();
+    expect(screen.queryByText('Attempt Row 101')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    expect(screen.getByText('Showing 101–120 of 120')).toBeInTheDocument();
+    expect(screen.getByText('Attempt Row 101')).toBeInTheDocument();
+    expect(screen.queryByText('Attempt Row 1')).not.toBeInTheDocument();
+  });
 });

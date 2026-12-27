@@ -11,7 +11,7 @@
     "build:learner": "tsc -b && vite build --mode learner",
     "preview": "vite preview",
     "preview:learner": "vite preview --port 4174",
-    "lint": "oxlint src workers",
+    "lint": "oxlint src workers landing impact",
     "test": "vitest run",
     "test:watch": "vitest"
   },

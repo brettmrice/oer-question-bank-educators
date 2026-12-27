@@ -45,3 +45,25 @@ export function sanitizeExternalHttpsUrl(
 export function sanitizeGitHubUrl(raw: unknown): string | undefined {
   return sanitizeExternalHttpsUrl(raw, GITHUB_ALLOWED_HOSTS);
 }
+
+export function sanitizeGitHubAvatarUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+      return null;
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'avatars.githubusercontent.com' ||
+      (host.endsWith('.githubusercontent.com') && host.length > '.githubusercontent.com'.length)
+    ) {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}

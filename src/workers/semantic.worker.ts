@@ -7,13 +7,27 @@ import {
 
 env.allowLocalModels = false;
 env.useBrowserCache = true;
+env.useWasmCache = false;
+if (env.backends.onnx.wasm) {
+  if (import.meta.env.DEV) {
+    const baseUrl = import.meta.env.BASE_URL || '/';
+    const normalizedBase = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`;
+    const origin =
+      typeof self !== 'undefined' && self.location?.origin && self.location.origin !== 'null'
+        ? self.location.origin
+        : 'http://localhost';
+    env.backends.onnx.wasm.wasmPaths = new URL(`${normalizedBase}ort-wasm/`, origin).href;
+  } else {
+    env.backends.onnx.wasm.wasmPaths = new URL('../ort-wasm/', import.meta.url).href;
+  }
+}
 
 const BGE_QUERY_PREFIX = 'Represent this sentence for searching relevant passages: ';
 const ALLOWED_EMBEDDING_MODELS = new Set(['Xenova/bge-small-en-v1.5']);
 const PINNED_MODEL_REVISIONS: Record<string, string> = {
   'Xenova/bge-small-en-v1.5': 'ea104dacec62c0de699686887e3f920caeb4f3e3',
 };
-const MAX_LOADED_VECTOR_SHARDS = 64;
+export const MAX_LOADED_VECTOR_SHARDS = 128;
 
 let extractor: FeatureExtractionPipeline | null = null;
 let extractorInitPromise: Promise<FeatureExtractionPipeline> | null = null;
@@ -171,6 +185,20 @@ self.onmessage = async (event: MessageEvent<WorkerInMessage>) => {
     }
 
     if (msg.type === 'LOAD_CENTROIDS') {
+      if (
+        !Number.isInteger(msg.dim) ||
+        msg.dim <= 0 ||
+        !Array.isArray(msg.shardOrder) ||
+        !msg.buffer ||
+        typeof msg.buffer.byteLength !== 'number' ||
+        msg.buffer.byteLength !== msg.shardOrder.length * msg.dim * Float32Array.BYTES_PER_ELEMENT
+      ) {
+        self.postMessage({
+          type: 'WORKER_ERROR',
+          error: 'Invalid centroids buffer dimensions.',
+        });
+        return;
+      }
       centroidsState = {
         centroids: new Float32Array(msg.buffer),
         shardOrder: msg.shardOrder,

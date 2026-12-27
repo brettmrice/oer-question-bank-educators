@@ -276,58 +276,13 @@ export function buildOrderByClause(
   }
 }
 
-export function buildQuestionQuery(
-  parquetPaths: string[],
-  filters: FilterState,
-): { countSql: string; rowsSql: string } {
-  const source = formatParquetSource(parquetPaths);
-  const where = buildWhereClause(filters);
-  const orderBy = buildOrderByClause(filters.sortBy, filters.benchmarkConstraint?.sortOrderIds);
-  const pageSize = Math.max(1, Math.min(200, Math.floor(filters.pageSize)));
-  const page = Math.max(1, Math.floor(filters.page));
-  const offset = (page - 1) * pageSize;
-
-  const countSql = `SELECT COUNT(*) AS total FROM ${source} ${where}`;
-  const rowsSql = `
-    SELECT
-      id,
-      display_id,
-      discipline_code,
-      discipline_name,
-      topic_code,
-      topic_name,
-      taxonomic_code,
-      ascp_subtopic,
-      leaf_topic,
-      ascp_path,
-      guidelines_json,
-      subset_tags_json,
-      bloom_level,
-      difficulty,
-      difficulty_rationale,
-      question_type,
-      objective,
-      question_text,
-      options_json,
-      hint,
-      similar_ids_json,
-      source_files_json
-    FROM ${source}
-    ${where}
-    ${orderBy}
-    LIMIT ${pageSize} OFFSET ${offset}
-  `.trim();
-
-  return { countSql, rowsSql };
-}
-
 export function buildVariantIndexQuery(
   parquetPaths: string[],
   filters: FilterState,
 ): string {
   const source = formatParquetSource(parquetPaths);
   const where = buildWhereClause(filters);
-  const orderBy = buildOrderByClause(filters.sortBy);
+  const orderBy = buildOrderByClause(filters.sortBy, filters.benchmarkConstraint?.sortOrderIds);
   return `
     SELECT
       id,

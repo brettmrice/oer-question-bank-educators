@@ -43,7 +43,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: "pages-spa"
+  group: "pages-spa-${{ github.ref }}"
   cancel-in-progress: true
 
 jobs:

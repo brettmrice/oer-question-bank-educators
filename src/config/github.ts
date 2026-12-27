@@ -16,6 +16,10 @@ export interface GitHubConfig {
 const DEFAULT_GITHUB_REPO = 'brettmrice/mls-oer-question-bank';
 const DEFAULT_EDUCATOR_ALLOWLIST = ['edu'];
 
+function isEduAutoAllowed(): boolean {
+  return String(import.meta.env.VITE_EDUCATOR_AUTO_ALLOW_EDU ?? '').trim().toLowerCase() !== 'false';
+}
+
 function cleanEnv(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
@@ -30,8 +34,9 @@ export function parseEducatorEmailAllowlist(raw: unknown): string[] {
         .map((item) => item.trim().toLowerCase())
         .filter((item) => item.length > 0)
     : [];
+  const defaultAllowlist = isEduAutoAllowed() ? DEFAULT_EDUCATOR_ALLOWLIST : [];
   return Array.from(
-    new Set([...customEntries, ...DEFAULT_EDUCATOR_ALLOWLIST, ...ALLOWED_EDUCATOR_DOMAINS]),
+    new Set([...customEntries, ...defaultAllowlist, ...ALLOWED_EDUCATOR_DOMAINS]),
   );
 }
 

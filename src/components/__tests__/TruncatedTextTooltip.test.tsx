@@ -248,4 +248,35 @@ describe('TruncatedTextTooltip', () => {
     fireEvent.mouseOver(screen.getByTestId('leaf'));
     expect(textContentSpy).not.toHaveBeenCalled();
   });
+
+  it('short-circuits early on touch pointer events without displaying a tooltip', () => {
+    render(
+      <div>
+        <TruncatedTextTooltip />
+        <button
+          type="button"
+          style={{
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+            width: '120px',
+          }}
+        >
+          Very Long Truncated Label For Touch Device Test
+        </button>
+      </div>,
+    );
+
+    const btn = screen.getByRole('button');
+    mockBox(btn, { scrollWidth: 320, clientWidth: 120 });
+
+    fireEvent.pointerOver(btn, { pointerType: 'touch' });
+    fireEvent.mouseOver(btn);
+
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+  });
 });

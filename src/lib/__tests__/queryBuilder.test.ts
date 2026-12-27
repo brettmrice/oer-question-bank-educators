@@ -7,7 +7,6 @@ import {
   buildFacetQuery,
   buildMatchingIdsQuery,
   buildOrderByClause,
-  buildQuestionQuery,
   buildQuestionsByIdsQuery,
   buildSemanticCandidateQueries,
   buildVariantIndexQuery,
@@ -139,7 +138,7 @@ describe('queryBuilder', () => {
     expect(sql).not.toContain('leaf_topic IN');
   });
 
-  it('applies sort allowlist and pagination LIMIT/OFFSET', () => {
+  it('applies sort allowlist including psychometric sortOrderIds in buildVariantIndexQuery', () => {
     expect(buildOrderByClause(DEFAULT_FILTERS.sortBy)).toBe(
       'ORDER BY difficulty ASC, topic_code ASC, display_id ASC',
     );
@@ -149,15 +148,12 @@ describe('queryBuilder', () => {
     expect(buildOrderByClause('bloom_desc')).toContain("WHEN 'AN' THEN 4");
     expect(buildOrderByClause('topic_asc')).toContain('ORDER BY topic_code ASC');
     expect(buildOrderByClause('topic_desc')).toContain('ORDER BY topic_code DESC');
-    const { countSql, rowsSql } = buildQuestionQuery(['topics/BB_01.parquet'], {
+    const sql = buildVariantIndexQuery(['topics/BB_01.parquet'], {
       ...DEFAULT_FILTERS,
-      sortBy: 'difficulty_desc',
-      page: 3,
-      pageSize: 50,
+      sortBy: 'empirical_hardest',
+      benchmarkConstraint: { sortOrderIds: ['q_2', 'q_1'] },
     });
-    expect(countSql).toContain('SELECT COUNT(*) AS total FROM read_parquet');
-    expect(rowsSql).toContain('ORDER BY difficulty DESC');
-    expect(rowsSql).toContain('LIMIT 50 OFFSET 100');
+    expect(sql).toContain("ORDER BY CASE id WHEN 'q_2' THEN 0 WHEN 'q_1' THEN 1 ELSE 999999 END ASC");
   });
 
   it('separates dense top-ID fetch from kw_hits-ordered keyword candidates', () => {

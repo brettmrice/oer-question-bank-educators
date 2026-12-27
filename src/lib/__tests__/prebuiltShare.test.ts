@@ -6,6 +6,7 @@ import {
   parsePrebuiltLocationHash,
 } from '@/lib/prebuiltShare';
 import { cloneQuizStructure, type QuizStructure } from '@/lib/quizStructure';
+import { sanitizeGitHubAvatarUrl } from '@/lib/urlSafety';
 
 describe('prebuiltShare & dataSource security bounds', () => {
   it('round-trips valid LZ-encoded Unicode/JSON payloads and aborts oversized expansions', () => {
@@ -54,5 +55,26 @@ describe('prebuiltShare & dataSource security bounds', () => {
     expect(parsed?.payload?.customPoints).toEqual({ q_1: 4 });
     expect(Object.prototype.hasOwnProperty.call(parsed?.payload?.customPoints ?? {}, '__proto__')).toBe(false);
     expect(Object.prototype.hasOwnProperty.call(parsed?.payload?.customPoints ?? {}, 'constructor')).toBe(false);
+  });
+
+  it('rejects non-string or blank titles in parsePrebuiltLocationHash and validates GitHub avatar URLs', () => {
+    for (const badTitle of [{}, 123, ['arr'], '   ']) {
+      const encoded = LZString.compressToEncodedURIComponent(
+        JSON.stringify({ title: badTitle, questionIds: ['q_1'] }),
+      );
+      expect(parsePrebuiltLocationHash(`#prebuilt=lz:${encoded}`)).toBeNull();
+    }
+
+    expect(sanitizeGitHubAvatarUrl('https://avatars.githubusercontent.com/u/12345?v=4')).toBe(
+      'https://avatars.githubusercontent.com/u/12345?v=4',
+    );
+    expect(sanitizeGitHubAvatarUrl('https://avatars0.githubusercontent.com/u/1')).toBe(
+      'https://avatars0.githubusercontent.com/u/1',
+    );
+    expect(sanitizeGitHubAvatarUrl('http://avatars.githubusercontent.com/u/1')).toBeNull();
+    expect(sanitizeGitHubAvatarUrl('https://user:pass@avatars.githubusercontent.com/u/1')).toBeNull();
+    expect(sanitizeGitHubAvatarUrl('https://evilgithubusercontent.com/u/1')).toBeNull();
+    expect(sanitizeGitHubAvatarUrl('https://github.com/user.png')).toBeNull();
+    expect(sanitizeGitHubAvatarUrl('javascript:alert(1)')).toBeNull();
   });
 });

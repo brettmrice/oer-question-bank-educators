@@ -15,6 +15,9 @@ import {
   importLearnerBackupJson,
   importLocalLearnerAttemptsToAccount,
   recordAdaptiveAttemptAsLearnerAttempt,
+  saveLearnerAttempt,
+  setLearnerAttemptArchived,
+  updateMasteryForItems,
 } from '@/lib/learnerAttemptStore';
 
 describe('learnerAttemptStore spaced repetition scheduling', () => {
@@ -333,5 +336,244 @@ describe('current-session-only local guest import', () => {
     expect(await db.questionMastery.get('q_old')).toBeUndefined();
     expect(await localDb.learnerAttempts.get('att_old')).toBeDefined();
     expect(await localDb.questionMastery.get('q_old')).toBeDefined();
+  });
+});
+
+describe('learnerApi coalescing, mutex, auth guard & learnerAttemptStore tx/rollback', () => {
+  beforeEach(async () => {
+    setActiveWorkspaceScope('local');
+    await db.learnerAttempts.clear();
+    await db.questionMastery.clear();
+    await db.learnerSyncQueue.clear();
+  });
+
+  it('coalesces learnerSyncQueue mutations by method:endpoint and enforces single-flight flushSyncQueue mutex', async () => {
+    const { vi } = await import('vitest');
+    const { enqueueSyncMutation, flushSyncQueue } = await import('@/lib/learnerApi');
+    const origUrl = import.meta.env.VITE_LEARNER_API_URL;
+    import.meta.env.VITE_LEARNER_API_URL = 'https://api.example.com';
+
+    try {
+      await enqueueSyncMutation('/api/attempts/att_coalesce', 'PUT', { step: 1 });
+      await enqueueSyncMutation('/api/attempts/att_coalesce', 'PUT', { step: 2 });
+      expect(await db.learnerSyncQueue.count()).toBe(1);
+      const queued = await db.learnerSyncQueue.toArray();
+      expect(JSON.parse(queued[0].bodyJson)).toEqual({ step: 2 });
+
+      let inFlight = 0;
+      let maxConcurrent = 0;
+      const fetchMock = vi.fn(async () => {
+        inFlight += 1;
+        maxConcurrent = Math.max(maxConcurrent, inFlight);
+        await new Promise((r) => setTimeout(r, 15));
+        inFlight -= 1;
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const [r1, r2] = await Promise.all([
+        flushSyncQueue('tok_test'),
+        flushSyncQueue('tok_test'),
+      ]);
+      expect(maxConcurrent).toBe(1);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(r1.remaining).toBe(0);
+      expect(r2.remaining).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+      import.meta.env.VITE_LEARNER_API_URL = origUrl;
+      await db.learnerSyncQueue.clear();
+    }
+  });
+
+  it('guards contributeGuestBenchmarks against unauthenticated posts', async () => {
+    const { vi } = await import('vitest');
+    const { contributeGuestBenchmarks } = await import('@/lib/learnerApi');
+    const origUrl = import.meta.env.VITE_LEARNER_API_URL;
+    import.meta.env.VITE_LEARNER_API_URL = 'https://api.example.com';
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    try {
+      const res = await contributeGuestBenchmarks('part_1', {
+        id: 'att_guest',
+        kind: 'fixed',
+        sourceType: 'custom',
+        title: 'Guest',
+        mode: 'tutor',
+        status: 'completed',
+        totalQuestions: 1,
+        correctCount: 1,
+        scorePct: 100,
+        timeLimitSeconds: null,
+        remainingSeconds: null,
+        elapsedSeconds: 5,
+        currentIndex: 0,
+        items: [],
+        startedAt: '2026-12-27T00:00:00.000Z',
+        updatedAt: '2026-12-27T00:00:00.000Z',
+      });
+      expect(res).toEqual({ ok: false, recorded: 0 });
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+      import.meta.env.VITE_LEARNER_API_URL = origUrl;
+    }
+  });
+
+  it('batches updateMasteryForItems in a rw transaction and rolls back 4xx assigned attempt without mutating mastery', async () => {
+    const { vi } = await import('vitest');
+    const origUrl = import.meta.env.VITE_LEARNER_API_URL;
+    import.meta.env.VITE_LEARNER_API_URL = 'https://api.example.com';
+
+    try {
+      await updateMasteryForItems(
+        [
+          {
+            index: 0,
+            questionId: 'q_batch_1',
+            disciplineCode: 'CH',
+            topicCode: 'CH_01',
+            bloomLevel: 'AP',
+            difficulty: 5,
+            selectedOption: 'A',
+            correctOption: 'A',
+            isCorrect: true,
+            flagged: false,
+            eliminatedOptions: [],
+            timeSpentMs: 1000,
+          },
+          {
+            index: 1,
+            questionId: 'q_batch_1',
+            disciplineCode: 'CH',
+            topicCode: 'CH_01',
+            bloomLevel: 'AP',
+            difficulty: 5,
+            selectedOption: 'B',
+            correctOption: 'A',
+            isCorrect: false,
+            flagged: false,
+            eliminatedOptions: [],
+            timeSpentMs: 1000,
+          },
+        ],
+        '2026-12-27T01:00:00.000Z',
+      );
+      const m1 = await db.questionMastery.get('q_batch_1');
+      expect(m1?.timesSeen).toBe(2);
+      expect(m1?.timesCorrect).toBe(1);
+      expect(m1?.consecutiveCorrect).toBe(0);
+
+      // Assigned attempt rejected with 422 must revert learnerAttempts and leave questionMastery untouched
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () =>
+          new Response(JSON.stringify({ error: 'time_limit_exceeded' }), {
+            status: 422,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        ),
+      );
+
+      await expect(
+        saveLearnerAttempt(
+          {
+            id: 'att_assigned_422',
+            kind: 'fixed',
+            sourceType: 'assigned',
+            assignmentId: 'asgn_1',
+            title: 'Timed Exam',
+            mode: 'exam',
+            status: 'completed',
+            totalQuestions: 1,
+            correctCount: 1,
+            scorePct: 100,
+            timeLimitSeconds: 60,
+            remainingSeconds: 0,
+            elapsedSeconds: 90,
+            currentIndex: 0,
+            items: [
+              {
+                index: 0,
+                questionId: 'q_assigned_only',
+                disciplineCode: 'HE',
+                topicCode: 'HE_01',
+                bloomLevel: 'RE',
+                difficulty: 3,
+                selectedOption: 'A',
+                correctOption: 'A',
+                isCorrect: true,
+                flagged: false,
+                eliminatedOptions: [],
+                timeSpentMs: 1000,
+              },
+            ],
+            startedAt: '2026-12-27T00:00:00.000Z',
+            updatedAt: '2026-12-27T00:01:30.000Z',
+          },
+          { githubToken: 'tok_test' },
+        ),
+      ).rejects.toThrow();
+
+      expect(await db.learnerAttempts.get('att_assigned_422')).toBeUndefined();
+      expect(await db.questionMastery.get('q_assigned_only')).toBeUndefined();
+    } finally {
+      vi.unstubAllGlobals();
+      import.meta.env.VITE_LEARNER_API_URL = origUrl;
+    }
+  });
+
+  it('enqueues archive/delete sync mutations only for retryable errors', async () => {
+    const { vi } = await import('vitest');
+    const origUrl = import.meta.env.VITE_LEARNER_API_URL;
+    import.meta.env.VITE_LEARNER_API_URL = 'https://api.example.com';
+
+    try {
+      await db.learnerAttempts.put({
+        id: 'att_arch',
+        kind: 'fixed',
+        sourceType: 'custom',
+        title: 'Archive Me',
+        mode: 'tutor',
+        status: 'completed',
+        totalQuestions: 0,
+        correctCount: 0,
+        scorePct: 0,
+        timeLimitSeconds: null,
+        remainingSeconds: null,
+        elapsedSeconds: 0,
+        currentIndex: 0,
+        items: [],
+        startedAt: '2026-12-27T00:00:00.000Z',
+        updatedAt: '2026-12-27T00:00:00.000Z',
+      });
+
+      // 404 non-retryable should NOT enqueue
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response(JSON.stringify({ error: 'not_found' }), { status: 404 })),
+      );
+      await setLearnerAttemptArchived('att_arch', true, { githubToken: 'tok' });
+      expect(await db.learnerSyncQueue.count()).toBe(0);
+
+      await deleteLearnerAttempt('att_arch', { githubToken: 'tok' });
+      expect(await db.learnerSyncQueue.count()).toBe(0);
+
+      // 503 retryable SHOULD enqueue
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response(JSON.stringify({ error: 'unavailable' }), { status: 503 })),
+      );
+      await deleteLearnerAttempt('att_arch', { githubToken: 'tok' });
+      expect(await db.learnerSyncQueue.count()).toBe(1);
+    } finally {
+      vi.unstubAllGlobals();
+      import.meta.env.VITE_LEARNER_API_URL = origUrl;
+      await db.learnerSyncQueue.clear();
+    }
   });
 });

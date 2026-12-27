@@ -23,6 +23,7 @@ import { LocalOnlyModal } from '@/components/LocalOnlyModal';
 import { GitHubIcon } from '@/components/ui/GitHubIcon';
 import { Badge, Button, Separator } from '@/components/ui/primitives';
 import { getGitHubConfig } from '@/config/github';
+import { sanitizeGitHubAvatarUrl } from '@/lib/urlSafety';
 import { readTutorialMode, writeTutorialMode } from '@/lib/tutorialModeStore';
 import { readTelemetryPrefs, subscribeTelemetryPrefs } from '@/lib/telemetryStore';
 import {
@@ -163,6 +164,7 @@ export function Navbar({
   };
   const profileMenuRef = useRef<HTMLDivElement | null>(null);
   const effectiveUsername = githubSession?.username ?? githubUsername ?? null;
+  const safeAvatarUrl = sanitizeGitHubAvatarUrl(githubSession?.avatarUrl);
   const activeNavTab: 'explore' | 'courses' = activeView === 'courses' ? 'courses' : 'explore';
   const isContributorSignedIn = Boolean(githubSession && hasFullEducatorScopes(githubSession));
   const handleOpenContributorSignIn = () => {
@@ -171,9 +173,10 @@ export function Navbar({
       return;
     }
     if (getGitHubConfig().isOAuthConfigured) {
-      startGitHubOAuthFlow({
+      void startGitHubOAuthFlow({
         sharedDevice: githubSession.sharedDevice,
         elevateScopes: true,
+        onError: (msg) => onNotice?.(msg),
       });
       return;
     }
@@ -346,9 +349,9 @@ export function Navbar({
                     className="border-emerald-300/80 bg-emerald-50/50 hover:bg-emerald-50 dark:border-emerald-800/80 dark:bg-emerald-950/30 dark:hover:bg-emerald-950/50"
                   >
                     <span className="relative flex h-5 w-5 shrink-0 items-center justify-center">
-                      {githubSession?.avatarUrl ? (
+                      {safeAvatarUrl ? (
                         <img
-                          src={githubSession.avatarUrl}
+                          src={safeAvatarUrl}
                           alt={`@${effectiveUsername}`}
                           className="h-5 w-5 rounded-full object-cover border border-[var(--border-color)]"
                         />
@@ -375,9 +378,9 @@ export function Navbar({
                       className="absolute right-0 top-full z-50 mt-2 w-72 rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-3.5 shadow-xl space-y-3"
                     >
                       <div className="flex items-start gap-3">
-                        {githubSession?.avatarUrl ? (
+                        {safeAvatarUrl ? (
                           <img
-                            src={githubSession.avatarUrl}
+                            src={safeAvatarUrl}
                             alt={`@${effectiveUsername}`}
                             className="h-10 w-10 rounded-full object-cover border border-[var(--border-color)] shrink-0"
                           />
@@ -424,9 +427,10 @@ export function Navbar({
                               size="sm"
                               onClick={() => {
                                 setProfileOpen(false);
-                                startGitHubOAuthFlow({
+                                void startGitHubOAuthFlow({
                                   sharedDevice: githubSession.sharedDevice,
                                   elevateScopes: true,
+                                  onError: (msg) => onNotice?.(msg),
                                 });
                               }}
                               className="w-full h-7 text-[11px] bg-[var(--bg-surface)]"
