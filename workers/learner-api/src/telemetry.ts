@@ -238,8 +238,8 @@ export async function handlePublicTelemetryRoute(
     const parsed = await parseJsonBodyOrError(request, corsHeaders);
     if (!parsed.ok) return parsed.response;
     const bodyObj =
-      parsed.body && typeof parsed.body === 'object' && !Array.isArray(parsed.body)
-        ? (parsed.body as Record<string, unknown>)
+      parsed.data && typeof parsed.data === 'object' && !Array.isArray(parsed.data)
+        ? (parsed.data as Record<string, unknown>)
         : {};
     const rawCount = bodyObj.count;
     if (
