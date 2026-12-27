@@ -132,6 +132,12 @@ describe('HelpSopDrawer', () => {
       'target',
       '_blank',
     );
+    const educatorImpactLink = screen.getByRole('link', {
+      name: /Impact.*Live activity, reach & usage/i,
+    });
+    expect(educatorImpactLink).toHaveAttribute('href', 'https://impact.mlsascp.prof');
+    expect(educatorImpactLink).toHaveAttribute('target', '_blank');
+    expect(educatorImpactLink).toHaveAttribute('rel', 'noopener noreferrer');
 
     rerender(
       <HelpSopDrawer
@@ -151,6 +157,12 @@ describe('HelpSopDrawer', () => {
       'target',
       '_blank',
     );
+    const learnerImpactLink = screen.getByRole('link', {
+      name: /Impact.*Live activity, reach & usage/i,
+    });
+    expect(learnerImpactLink).toHaveAttribute('href', 'https://impact.mlsascp.prof');
+    expect(learnerImpactLink).toHaveAttribute('target', '_blank');
+    expect(learnerImpactLink).toHaveAttribute('rel', 'noopener noreferrer');
   });
 
   it('renders the three GitHub repo links in the footer for both educator and learner modes', () => {

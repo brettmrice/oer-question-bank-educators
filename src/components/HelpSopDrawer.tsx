@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  BarChart3,
   BookOpen,
   ExternalLink,
   FlaskConical,
@@ -11,7 +12,7 @@ import {
 } from 'lucide-react';
 import { Badge, ModalDialog } from '@/components/ui/primitives';
 import { GitHubIcon } from '@/components/ui/GitHubIcon';
-import { getEducatorAppBaseUrl, getLearnerAppBaseUrl } from '@/config/appMode';
+import { getEducatorAppBaseUrl, getLearnerAppBaseUrl, getStatsAppBaseUrl } from '@/config/appMode';
 import { getGitHubConfig } from '@/config/github';
 import { cn } from '@/lib/utils';
 import type { ManifestData } from '@/types/question';
@@ -52,6 +53,7 @@ export function HelpSopDrawer({
   const githubIssuesUrl = `https://github.com/${getGitHubConfig().repo}/issues`;
   const educatorUrl = getEducatorAppBaseUrl();
   const learnerUrl = getLearnerAppBaseUrl();
+  const statsUrl = getStatsAppBaseUrl();
 
   if (!open) return null;
 
@@ -283,7 +285,8 @@ export function HelpSopDrawer({
             </ul>
           </div>
 
-          {/* Side-by-side Educator & Learner Mini Cards */}
+          {/* Side-by-side Educator & Learner Mini Cards + Centered Impact Card */}
+          <div className="space-y-2.5">
           <div className="grid grid-cols-2 gap-2.5">
             {isEducator ? (
               <div
@@ -378,6 +381,33 @@ export function HelpSopDrawer({
                 </p>
               </a>
             )}
+          </div>
+
+          <div className="flex justify-center">
+            <a
+              href={statsUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="group flex w-[calc(50%-0.3125rem)] flex-col gap-1 rounded-xl border border-[var(--border-color)] bg-[var(--bg-surface)] p-3 transition-colors hover:border-[var(--cream-border)] hover:bg-[var(--cream-surface-soft)] focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+            >
+              <div className="flex items-center justify-between gap-1">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+                  <BarChart3
+                    className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)] group-hover:text-[var(--text-primary)]"
+                    aria-hidden="true"
+                  />
+                  Impact
+                </span>
+                <ExternalLink
+                  className="h-3 w-3 shrink-0 text-[var(--text-secondary)] transition-colors group-hover:text-[var(--text-primary)]"
+                  aria-hidden="true"
+                />
+              </div>
+              <p className="text-[11px] leading-tight text-[var(--text-secondary)]">
+                Live activity, reach &amp; usage
+              </p>
+            </a>
+          </div>
           </div>
         </div>
 

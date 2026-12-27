@@ -32,3 +32,7 @@ export function getLearnerAppBaseUrl(): string {
     (import.meta.env.DEV ? 'http://localhost:5174' : 'https://learners.mlsascp.prof')
   );
 }
+
+export function getStatsAppBaseUrl(): string {
+  return cleanEnvUrl(import.meta.env.VITE_STATS_APP_URL) ?? 'https://impact.mlsascp.prof';
+}
