@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://impact.mlsascp.prof/sitemap.xml

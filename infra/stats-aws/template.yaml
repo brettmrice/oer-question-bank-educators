@@ -5,7 +5,7 @@ Description: Public OER Impact Dashboard JSON pipeline (EventBridge -> Lambda ->
 Parameters:
   StatsOrigin:
     Type: String
-    Default: https://stats.mlsascp.prof
+    Default: https://impact.mlsascp.prof
     Description: Allowed CORS origin for the public impact dashboard.
   Ga4PropertyId:
     Type: String

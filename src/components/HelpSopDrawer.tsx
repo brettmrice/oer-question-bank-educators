@@ -9,13 +9,20 @@ import {
   UserPlus,
   X,
 } from 'lucide-react';
-import { Badge, Button } from '@/components/ui/primitives';
+import { Badge } from '@/components/ui/primitives';
+import { GitHubIcon } from '@/components/ui/GitHubIcon';
 import { getEducatorAppBaseUrl, getLearnerAppBaseUrl } from '@/config/appMode';
 import { getGitHubConfig } from '@/config/github';
 import { cn } from '@/lib/utils';
 import type { ManifestData } from '@/types/question';
 
 const CC0_LICENSE_URL = 'https://creativecommons.org/publicdomain/zero/1.0/';
+
+const GITHUB_REPO_LINKS = [
+  { label: 'Learners', href: 'https://github.com/brettmrice/oer-question-bank-learners' },
+  { label: 'Educators', href: 'https://github.com/brettmrice/oer-question-bank-educators' },
+  { label: 'Impact', href: 'https://github.com/brettmrice/oer-impact-pages' },
+] as const;
 
 export interface HelpSopDrawerProps {
   open: boolean;
@@ -397,10 +404,28 @@ export function HelpSopDrawer({
         </div>
 
         {/* Footer */}
-        <div className="flex shrink-0 justify-end border-t border-[var(--border-color)] px-5 py-3">
-          <Button variant="outline" size="sm" onClick={onClose}>
-            Close
-          </Button>
+        <div className="flex shrink-0 justify-center border-t border-[var(--border-color)] px-5 py-3.5">
+          <nav
+            aria-label="GitHub repositories"
+            className="grid w-full max-w-[420px] grid-cols-1 gap-2 min-[361px]:grid-cols-3"
+          >
+            {GITHUB_REPO_LINKS.map((repo) => (
+              <a
+                key={repo.label}
+                href={repo.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-[7px] border border-[var(--border-color)] bg-[var(--bg-primary)] px-2 py-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--cream-border)] hover:bg-[var(--cream-surface-soft)] focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+              >
+                <GitHubIcon className="h-[13px] w-[13px]" />
+                <span>{repo.label}</span>
+                <ExternalLink
+                  className="h-3 w-3 shrink-0 text-[var(--text-secondary)]"
+                  aria-hidden="true"
+                />
+              </a>
+            ))}
+          </nav>
         </div>
       </div>
     </div>

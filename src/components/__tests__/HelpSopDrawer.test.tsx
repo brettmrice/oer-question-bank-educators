@@ -46,7 +46,8 @@ describe('HelpSopDrawer', () => {
     expect(onToggleTutorial).toHaveBeenCalledWith(true);
     expect(onClose).toHaveBeenCalledTimes(1);
 
-    await user.click(within(dialog).getByRole('button', { name: 'Close' }));
+    expect(within(dialog).queryByRole('button', { name: 'Close' })).not.toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'Close modal' }));
     expect(onClose).toHaveBeenCalledTimes(2);
 
     await user.keyboard('{Escape}');
@@ -127,7 +128,10 @@ describe('HelpSopDrawer', () => {
     const currentEducator = screen.getByText('Current').closest('[aria-current="page"]');
     expect(currentEducator).not.toBeNull();
     expect(within(currentEducator as HTMLElement).getByText('Educator')).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /Learner/i })).toHaveAttribute('target', '_blank');
+    expect(screen.getByRole('link', { name: /Practice exams, stats & mastery/i })).toHaveAttribute(
+      'target',
+      '_blank',
+    );
 
     rerender(
       <HelpSopDrawer
@@ -143,6 +147,53 @@ describe('HelpSopDrawer', () => {
     const currentLearner = screen.getByText('Current').closest('[aria-current="page"]');
     expect(currentLearner).not.toBeNull();
     expect(within(currentLearner as HTMLElement).getByText('Learner')).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /Educator/i })).toHaveAttribute('target', '_blank');
+    expect(screen.getByRole('link', { name: /Build quizzes, remix & export/i })).toHaveAttribute(
+      'target',
+      '_blank',
+    );
+  });
+
+  it('renders the three GitHub repo links in the footer for both educator and learner modes', () => {
+    const expectedLinks = [
+      { label: 'Learners', href: 'https://github.com/brettmrice/oer-question-bank-learners' },
+      { label: 'Educators', href: 'https://github.com/brettmrice/oer-question-bank-educators' },
+      { label: 'Impact', href: 'https://github.com/brettmrice/oer-impact-pages' },
+    ];
+
+    const { rerender } = render(
+      <HelpSopDrawer
+        open={true}
+        onClose={vi.fn()}
+        appMode="educator"
+        manifest={SAMPLE_MANIFEST}
+        tutorialEnabled={false}
+        onToggleTutorial={vi.fn()}
+      />,
+    );
+
+    for (const mode of ['educator', 'learner'] as const) {
+      rerender(
+        <HelpSopDrawer
+          open={true}
+          onClose={vi.fn()}
+          appMode={mode}
+          manifest={SAMPLE_MANIFEST}
+          tutorialEnabled={false}
+          onToggleTutorial={vi.fn()}
+        />,
+      );
+
+      const dialog = screen.getByRole('dialog', { name: /About OER Question Bank/i });
+      const repoNav = within(dialog).getByRole('navigation', { name: 'GitHub repositories' });
+      const links = within(repoNav).getAllByRole('link');
+      expect(links).toHaveLength(3);
+
+      for (const { label, href } of expectedLinks) {
+        const link = within(repoNav).getByRole('link', { name: label });
+        expect(link).toHaveAttribute('href', href);
+        expect(link).toHaveAttribute('target', '_blank');
+        expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+      }
+    }
   });
 });

@@ -65,7 +65,7 @@
   function resolveBaseUrl() {
     var main = document.getElementById('dashboard');
     var raw = main ? (main.getAttribute('data-base-url') || '').trim() : '';
-    if (!raw || raw.indexOf('__STATS_DATA_BASE_URL__') !== -1) {
+    if (!raw || raw.indexOf('__IMPACT_DATA_BASE_URL__') !== -1) {
       return null;
     }
     return raw.replace(/\/+$/, '');
@@ -1085,7 +1085,7 @@
     var archiveLink = document.getElementById('archive-link');
     if (archiveLink) {
       var href = archiveLink.getAttribute('href') || '';
-      if (!href || href.indexOf('__STATS_ARCHIVE_URL__') !== -1) {
+      if (!href || href.indexOf('__IMPACT_ARCHIVE_URL__') !== -1) {
         archiveLink.hidden = true;
       }
     }

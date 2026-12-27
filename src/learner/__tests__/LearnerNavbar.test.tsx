@@ -54,7 +54,8 @@ describe('LearnerNavbar', () => {
     expect(within(dialog).getByText('2')).toBeInTheDocument();
     expect(within(dialog).getByText('CC0-1.0')).toBeInTheDocument();
 
-    await user.click(within(dialog).getByRole('button', { name: 'Close' }));
+    expect(within(dialog).queryByRole('button', { name: 'Close' })).not.toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'Close modal' }));
     expect(screen.queryByRole('dialog', { name: /About OER Question Bank/i })).not.toBeInTheDocument();
 
     await user.click(brand);

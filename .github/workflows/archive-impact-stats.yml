@@ -12,22 +12,22 @@ jobs:
   archive:
     runs-on: ubuntu-latest
     env:
-      STATS_DATA_BASE_URL: ${{ vars.STATS_DATA_BASE_URL || '' }}
-      STATS_ARCHIVE_REPO: ${{ vars.STATS_ARCHIVE_REPO || '' }}
-      STATS_ARCHIVE_PUSH_TOKEN: ${{ secrets.STATS_ARCHIVE_PUSH_TOKEN || '' }}
+      IMPACT_DATA_BASE_URL: ${{ vars.IMPACT_DATA_BASE_URL || '' }}
+      IMPACT_ARCHIVE_REPO: ${{ vars.IMPACT_ARCHIVE_REPO || '' }}
+      IMPACT_ARCHIVE_PUSH_TOKEN: ${{ secrets.IMPACT_ARCHIVE_PUSH_TOKEN || '' }}
       CURRENT_REPO: ${{ github.repository }}
     steps:
       - name: Check archive configuration
         id: check
         run: |
-          if [[ -z "${STATS_DATA_BASE_URL}" || -z "${STATS_ARCHIVE_REPO}" || -z "${STATS_ARCHIVE_PUSH_TOKEN}" ]]; then
+          if [[ -z "${IMPACT_DATA_BASE_URL}" || -z "${IMPACT_ARCHIVE_REPO}" || -z "${IMPACT_ARCHIVE_PUSH_TOKEN}" ]]; then
             echo "configured=false" >> "$GITHUB_OUTPUT"
             echo "::notice::Impact stats archive variables/secrets are not configured; skipping run."
-          elif [[ "${STATS_ARCHIVE_REPO}" == "${CURRENT_REPO}" ]]; then
+          elif [[ "${IMPACT_ARCHIVE_REPO}" == "${CURRENT_REPO}" ]]; then
             echo "::error::Refusing to push daily impact snapshots onto the source repository (${CURRENT_REPO})."
             exit 1
-          elif ! [[ "${STATS_ARCHIVE_REPO}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
-            echo "::error::Invalid STATS_ARCHIVE_REPO format: ${STATS_ARCHIVE_REPO}"
+          elif ! [[ "${IMPACT_ARCHIVE_REPO}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+            echo "::error::Invalid IMPACT_ARCHIVE_REPO format: ${IMPACT_ARCHIVE_REPO}"
             exit 1
           else
             echo "configured=true" >> "$GITHUB_OUTPUT"
@@ -43,7 +43,7 @@ jobs:
           import os
           import urllib.request
 
-          base = os.environ["STATS_DATA_BASE_URL"].rstrip("/")
+          base = os.environ["IMPACT_DATA_BASE_URL"].rstrip("/")
           url = f"{base}/history.json"
           with urllib.request.urlopen(url, timeout=20) as resp:
               data = json.loads(resp.read().decode("utf-8"))
@@ -81,9 +81,9 @@ jobs:
       - name: Commit snapshot to public archive repo
         if: steps.check.outputs.configured == 'true'
         run: |
-          AUTH_B64="$(printf 'x-access-token:%s' "${STATS_ARCHIVE_PUSH_TOKEN}" | base64 | tr -d '\n')"
+          AUTH_B64="$(printf 'x-access-token:%s' "${IMPACT_ARCHIVE_PUSH_TOKEN}" | base64 | tr -d '\n')"
           echo "::add-mask::${AUTH_B64}"
-          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH_B64}" clone "https://github.com/${STATS_ARCHIVE_REPO}.git" archive_repo
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH_B64}" clone "https://github.com/${IMPACT_ARCHIVE_REPO}.git" archive_repo
           mkdir -p archive_repo/latest archive_repo/snapshots
           cp -r archive_out/latest/. archive_repo/latest/
           cp -r archive_out/snapshots/. archive_repo/snapshots/

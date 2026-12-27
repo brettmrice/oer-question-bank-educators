@@ -4,7 +4,7 @@ EventBridge Scheduler invokes a single TypeScript (`nodejs22.x`, `arm64`) Lambda
 - **GA4 Realtime API** every 2 minutes → `realtime.json` (`max-age=60`)
 - **GA4 Data API** + **`learner-api` `/api/telemetry/impact-summary`** every hour → `history.json` (`max-age=900`)
 
-Both JSON files are stored in a private S3 bucket and served through CloudFront with CORS restricted to `https://stats.mlsascp.prof`.
+Both JSON files are stored in a private S3 bucket and served through CloudFront with CORS restricted to `https://impact.mlsascp.prof`.
 
 ## Prerequisites
 
@@ -41,19 +41,19 @@ sam deploy --guided
 During `sam deploy --guided`, supply:
 - `Ga4PropertyId`: your numeric GA4 property ID
 - `LearnerApiSummaryUrl`: `https://<your-learner-api>/api/telemetry/impact-summary` (optional; leave empty for GA4-only)
-- `StatsOrigin`: `https://stats.mlsascp.prof`
+- `StatsOrigin`: `https://impact.mlsascp.prof`
 
 ## Connect to GitHub Pages & Daily Archive
 
 Copy the `StatsDataBaseUrl` output (`https://<dist>.cloudfront.net`) into your repository **Settings → Secrets and variables → Actions**:
 - **Variables:**
-  - `STATS_DATA_BASE_URL` = `https://<dist>.cloudfront.net`
-  - `STATS_CNAME` = `stats.mlsascp.prof` (optional default)
-  - `STATS_DEPLOY_REPO` = `<owner>/<stats-pages-repo>`
-  - `STATS_ARCHIVE_REPO` = `<owner>/<public-impact-archive-repo>` (optional)
+  - `IMPACT_DATA_BASE_URL` = `https://<dist>.cloudfront.net`
+  - `IMPACT_CNAME` = `impact.mlsascp.prof` (optional default)
+  - `IMPACT_DEPLOY_REPO` = `<owner>/<impact-pages-repo>`
+  - `IMPACT_ARCHIVE_REPO` = `<owner>/<public-impact-archive-repo>` (optional)
 - **Secrets:**
-  - `STATS_DEPLOY_TOKEN` = GitHub token with push access to `STATS_DEPLOY_REPO`
-  - `STATS_ARCHIVE_PUSH_TOKEN` = GitHub token with push access to `STATS_ARCHIVE_REPO`
+  - `IMPACT_DEPLOY_TOKEN` = GitHub token with push access to `IMPACT_DEPLOY_REPO`
+  - `IMPACT_ARCHIVE_PUSH_TOKEN` = GitHub token with push access to `IMPACT_ARCHIVE_REPO`
 
 You can trigger an immediate initial snapshot with:
 ```bash

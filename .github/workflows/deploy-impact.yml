@@ -1,0 +1,139 @@
+name: Deploy Impact Dashboard to GitHub Pages
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "impact/**"
+      - ".github/workflows/deploy-impact.yml"
+      - "public/favicon.svg"
+      - "public/favicon-400x400.png"
+      - "public/_headers"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "impact/**"
+      - ".github/workflows/deploy-impact.yml"
+      - "public/favicon.svg"
+      - "public/favicon-400x400.png"
+      - "public/_headers"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "pages-impact"
+  cancel-in-progress: true
+
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Stage static impact bundle
+        env:
+          IMPACT_CNAME: ${{ vars.IMPACT_CNAME || 'impact.mlsascp.prof' }}
+          IMPACT_DATA_BASE_URL: ${{ vars.IMPACT_DATA_BASE_URL || '' }}
+          IMPACT_ARCHIVE_REPO: ${{ vars.IMPACT_ARCHIVE_REPO || '' }}
+        run: |
+          if ! [[ "$IMPACT_CNAME" =~ ^[A-Za-z0-9.-]+$ ]]; then
+            echo "::error::Invalid IMPACT_CNAME value: $IMPACT_CNAME"
+            exit 1
+          fi
+          rm -rf dist-impact
+          mkdir -p dist-impact
+          cp -r impact/. dist-impact/
+          cp public/favicon.svg dist-impact/favicon.svg
+          cp public/favicon-400x400.png dist-impact/favicon-400x400.png
+          cp public/_headers dist-impact/_headers
+
+          if [ -n "$IMPACT_DATA_BASE_URL" ]; then
+            CLEAN_BASE_URL="${IMPACT_DATA_BASE_URL%/}"
+            DATA_ORIGIN="$(python3 -c 'import sys, urllib.parse; u = urllib.parse.urlparse(sys.argv[1]); print(f"{u.scheme}://{u.netloc}" if u.scheme == "https" and u.netloc else "")' "$CLEAN_BASE_URL")"
+            if [ -z "$DATA_ORIGIN" ]; then
+              echo "::error::IMPACT_DATA_BASE_URL must be a valid https:// URL"
+              exit 1
+            fi
+            sed -i "s|__IMPACT_DATA_BASE_URL__|${CLEAN_BASE_URL}|g" dist-impact/index.html
+            sed -i "s|connect-src 'self';|connect-src 'self' ${DATA_ORIGIN};|g" dist-impact/index.html
+          fi
+
+          if [ -n "$IMPACT_ARCHIVE_REPO" ]; then
+            if ! [[ "$IMPACT_ARCHIVE_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+              echo "::error::Invalid IMPACT_ARCHIVE_REPO format: $IMPACT_ARCHIVE_REPO"
+              exit 1
+            fi
+            sed -i "s|__IMPACT_ARCHIVE_URL__|https://github.com/${IMPACT_ARCHIVE_REPO}|g" dist-impact/index.html
+          fi
+
+          LASTMOD="$(date -u +%Y-%m-%d)"
+          sed -i "s|<loc>https://impact.mlsascp.prof/</loc>|<loc>https://impact.mlsascp.prof/</loc>\n    <lastmod>${LASTMOD}</lastmod>|" dist-impact/sitemap.xml
+          printf '%s\n' "$IMPACT_CNAME" > dist-impact/CNAME
+          touch dist-impact/.nojekyll
+
+      - name: Verify staged impact bundle
+        run: |
+          for file in index.html styles.css theme.js dashboard.js robots.txt sitemap.xml favicon.svg favicon-400x400.png _headers CNAME .nojekyll; do
+            if [ ! -e "dist-impact/$file" ]; then
+              echo "::error::Missing required impact asset: dist-impact/$file"
+              exit 1
+            fi
+          done
+          python3 -m json.tool dist-impact/demo-data/realtime.json > /dev/null
+          python3 -m json.tool dist-impact/demo-data/history.json > /dev/null
+
+      - name: Upload impact dist artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: impact-dist
+          path: dist-impact
+          retention-days: 1
+
+  deploy:
+    if: github.event_name != 'pull_request'
+    needs: build-and-verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Download impact dist artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: impact-dist
+          path: dist-impact
+
+      - name: Publish dist-impact/ to impact deploy repo
+        env:
+          IMPACT_DEPLOY_REPO: ${{ vars.IMPACT_DEPLOY_REPO || '' }}
+          IMPACT_DEPLOY_TOKEN: ${{ secrets.IMPACT_DEPLOY_TOKEN || '' }}
+          CURRENT_REPO: ${{ github.repository }}
+        run: |
+          if [ -z "$IMPACT_DEPLOY_REPO" ] || [ -z "$IMPACT_DEPLOY_TOKEN" ]; then
+            echo "::notice::Skipping publish: set IMPACT_DEPLOY_REPO variable and IMPACT_DEPLOY_TOKEN secret to enable automatic deployment to impact.mlsascp.prof."
+            exit 0
+          fi
+          if ! [[ "$IMPACT_DEPLOY_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+            echo "::error::Invalid IMPACT_DEPLOY_REPO format: $IMPACT_DEPLOY_REPO"
+            exit 1
+          fi
+          if [ "$IMPACT_DEPLOY_REPO" = "$CURRENT_REPO" ]; then
+            echo "::error::Refusing to force-push impact dist/ onto the source repository ($CURRENT_REPO)."
+            exit 1
+          fi
+          cd dist-impact
+          git init
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b gh-pages
+          git add -A
+          git commit -m "Deploy impact.mlsascp.prof dashboard from ${{ github.sha }}"
+          AUTH_B64="$(printf 'x-access-token:%s' "$IMPACT_DEPLOY_TOKEN" | base64 | tr -d '\n')"
+          echo "::add-mask::${AUTH_B64}"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH_B64}" push --force "https://github.com/${IMPACT_DEPLOY_REPO}.git" gh-pages
