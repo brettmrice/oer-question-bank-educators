@@ -413,7 +413,8 @@ describe('worker telemetry endpoints', () => {
     expect(okRes.headers.get('Cache-Control')).toBe('no-store');
     const body = (await okRes.json()) as Record<string, unknown>;
     expect(body).toMatchObject({
-      questionsAnswered: 1420,
+      questionsAnswered: 2640,
+      questionsAnsweredRanges: { '7d': 0, '30d': 0, '90d': 0, allTime: 2640 },
       distinctQuestionsPracticed: 310,
       completedExams: 88,
       examQuestionsCompleted: 2640,
@@ -441,7 +442,7 @@ describe('worker telemetry endpoints', () => {
     expect(resNoTel.status).toBe(200);
     const bodyNoTel = (await resNoTel.json()) as Record<string, unknown>;
     expect(bodyNoTel).toMatchObject({
-      questionsAnswered: 1420,
+      questionsAnswered: 2640,
       distinctQuestionsPracticed: 310,
       completedExams: 88,
       examQuestionsCompleted: 2640,
