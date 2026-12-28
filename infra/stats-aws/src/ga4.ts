@@ -991,6 +991,12 @@ export async function fetchHistorySnapshot(
       allTime: detailsAll.countries,
     },
     suppressedCountryBuckets: detailsAll.suppressedCountryBuckets,
+    suppressedCountryBucketsByRange: {
+      '7d': details7d.suppressedCountryBuckets,
+      '30d': details30d.suppressedCountryBuckets,
+      '90d': details90d.suppressedCountryBuckets,
+      allTime: detailsAll.suppressedCountryBuckets,
+    },
     usStates: detailsAll.usStates,
     usStatesByRange: {
       '7d': details7d.usStates,
@@ -999,6 +1005,12 @@ export async function fetchHistorySnapshot(
       allTime: detailsAll.usStates,
     },
     suppressedUsStateBuckets: detailsAll.suppressedUsStateBuckets,
+    suppressedUsStateBucketsByRange: {
+      '7d': details7d.suppressedUsStateBuckets,
+      '30d': details30d.suppressedUsStateBuckets,
+      '90d': details90d.suppressedUsStateBuckets,
+      allTime: detailsAll.suppressedUsStateBuckets,
+    },
     topPages: details30d.topPages,
     topPagesByRange: {
       '7d': details7d.topPages,

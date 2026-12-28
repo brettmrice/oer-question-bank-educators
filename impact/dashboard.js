@@ -953,6 +953,10 @@
     return { '7d': '7-day', '30d': '30-day', '90d': '90-day', allTime: 'All-time' }[range] || '30-day';
   }
 
+  function formatSuppressedSuffix(count, threshold) {
+    return ' (' + count + ' small ' + (count === 1 ? 'bucket' : 'buckets') + ' < ' + threshold + ' suppressed)';
+  }
+
   function renderVisitorOrigin(history) {
     var threshold = history.minCellThreshold || 1;
     var hasExact = Boolean(history.visitorOrigin && history.visitorOrigin[state.range]);
@@ -976,7 +980,7 @@
     if (sourcesNote) {
       var suppressed = origin.suppressedSourceBuckets || 0;
       sourcesNote.textContent = threshold > 1 && suppressed > 0
-        ? prefix + 'referring domains & search engines (' + suppressed + ' small buckets < ' + threshold + ' suppressed)'
+        ? prefix + 'referring domains & search engines' + formatSuppressedSuffix(suppressed, threshold)
         : prefix + 'referring domains & search engines';
     }
 
@@ -1000,17 +1004,28 @@
     renderTopPages(topPages);
 
     var threshold = history.minCellThreshold || 1;
+    var suppressedCountries =
+      history.suppressedCountryBucketsByRange &&
+      typeof history.suppressedCountryBucketsByRange[range] === 'number'
+        ? history.suppressedCountryBucketsByRange[range]
+        : (history.suppressedCountryBuckets || 0);
+    var suppressedUsStates =
+      history.suppressedUsStateBucketsByRange &&
+      typeof history.suppressedUsStateBucketsByRange[range] === 'number'
+        ? history.suppressedUsStateBucketsByRange[range]
+        : (history.suppressedUsStateBuckets || 0);
+
     var cNote = document.getElementById('country-note');
     if (cNote) {
-      cNote.textContent = threshold > 1 && history.suppressedCountryBuckets > 0
-        ? prefix + ' country-level aggregates (' + history.suppressedCountryBuckets + ' small buckets < ' + threshold + ' suppressed)'
+      cNote.textContent = threshold > 1 && suppressedCountries > 0
+        ? prefix + ' country-level aggregates' + formatSuppressedSuffix(suppressedCountries, threshold)
         : prefix + ' country-level aggregates';
     }
 
     var sNote = document.getElementById('state-note');
     if (sNote) {
-      sNote.textContent = threshold > 1 && history.suppressedUsStateBuckets > 0
-        ? prefix + ' state-level aggregates (' + history.suppressedUsStateBuckets + ' small buckets < ' + threshold + ' suppressed)'
+      sNote.textContent = threshold > 1 && suppressedUsStates > 0
+        ? prefix + ' state-level aggregates' + formatSuppressedSuffix(suppressedUsStates, threshold)
         : prefix + ' state-level aggregates';
     }
 

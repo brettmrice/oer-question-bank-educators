@@ -280,4 +280,89 @@ describe('ga4 query hardening, small-cell suppression, and SSM cache', () => {
     expect(template).toContain(':parameter/${Ga4CredentialsParam}');
     expect(template).toContain(':parameter/${LearnerApiTokenParam}');
   });
+
+  it('populates suppressedCountryBucketsByRange and suppressedUsStateBucketsByRange per range', async () => {
+    const mockClient: Ga4ClientLike = {
+      runRealtimeReport: vi.fn(async (): Promise<[Ga4RunResponse]> => [{ rows: [] }]),
+      runReport: vi.fn(async (req): Promise<[Ga4RunResponse]> => {
+        const dims = (req.dimensions as Array<{ name: string }> | undefined) ?? [];
+        const dateStart = (req.dateRanges as Array<{ startDate: string }>)[0]?.startDate;
+        if (dims[0]?.name === 'country') {
+          if (dateStart === '6daysAgo') {
+            return [
+              {
+                rows: [
+                  { dimensionValues: [{ value: 'United States' }], metricValues: [{ value: '12' }] },
+                  { dimensionValues: [{ value: 'Canada' }], metricValues: [{ value: '2' }] },
+                ],
+              },
+            ];
+          }
+          return [
+            {
+              rows: [
+                { dimensionValues: [{ value: 'United States' }], metricValues: [{ value: '20' }] },
+                { dimensionValues: [{ value: 'Canada' }], metricValues: [{ value: '2' }] },
+                { dimensionValues: [{ value: 'India' }], metricValues: [{ value: '1' }] },
+                { dimensionValues: [{ value: 'Germany' }], metricValues: [{ value: '3' }] },
+              ],
+            },
+          ];
+        }
+        if (dims[0]?.name === 'region') {
+          if (dateStart === '6daysAgo') {
+            return [
+              {
+                rows: [
+                  { dimensionValues: [{ value: 'Iowa' }], metricValues: [{ value: '10' }] },
+                ],
+              },
+            ];
+          }
+          return [
+            {
+              rows: [
+                { dimensionValues: [{ value: 'Iowa' }], metricValues: [{ value: '13' }] },
+                { dimensionValues: [{ value: 'Georgia' }], metricValues: [{ value: '2' }] },
+                { dimensionValues: [{ value: 'Texas' }], metricValues: [{ value: '1' }] },
+              ],
+            },
+          ];
+        }
+        return [{ rows: [] }];
+      }),
+    };
+
+    const suppressed = await fetchHistorySnapshot(mockClient, '123456', 5, '2024-01-01');
+    expect(suppressed.suppressedCountryBuckets).toBe(3);
+    expect(suppressed.suppressedCountryBucketsByRange).toEqual({
+      '7d': 1,
+      '30d': 3,
+      '90d': 3,
+      allTime: 3,
+    });
+    expect(suppressed.suppressedUsStateBuckets).toBe(2);
+    expect(suppressed.suppressedUsStateBucketsByRange).toEqual({
+      '7d': 0,
+      '30d': 2,
+      '90d': 2,
+      allTime: 2,
+    });
+
+    const unsuppressed = await fetchHistorySnapshot(mockClient, '123456', 1, '2024-01-01');
+    expect(unsuppressed.suppressedCountryBuckets).toBe(0);
+    expect(unsuppressed.suppressedCountryBucketsByRange).toEqual({
+      '7d': 0,
+      '30d': 0,
+      '90d': 0,
+      allTime: 0,
+    });
+    expect(unsuppressed.suppressedUsStateBuckets).toBe(0);
+    expect(unsuppressed.suppressedUsStateBucketsByRange).toEqual({
+      '7d': 0,
+      '30d': 0,
+      '90d': 0,
+      allTime: 0,
+    });
+  });
 });

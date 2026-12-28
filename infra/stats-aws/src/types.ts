@@ -163,6 +163,12 @@ export interface HistorySnapshot {
     allTime: RegionCount[];
   };
   suppressedCountryBuckets: number;
+  suppressedCountryBucketsByRange?: {
+    '7d': number;
+    '30d': number;
+    '90d': number;
+    allTime: number;
+  };
   usStates: RegionCount[];
   usStatesByRange?: {
     '7d': RegionCount[];
@@ -171,6 +177,12 @@ export interface HistorySnapshot {
     allTime: RegionCount[];
   };
   suppressedUsStateBuckets: number;
+  suppressedUsStateBucketsByRange?: {
+    '7d': number;
+    '30d': number;
+    '90d': number;
+    allTime: number;
+  };
   topPages: TopPage[];
   topPagesByRange?: {
     '7d': TopPage[];
