@@ -18,9 +18,9 @@
       name="description"
       content="Privacy-preserving public impact dashboard for Laboratory Science OER (mlsascp.prof): active visitors, global reach, portal usage, and practice statistics."
     />
-    <link rel="stylesheet" href="./styles.css?v=20261228a" />
-    <script src="./theme.js?v=20261228a"></script>
-    <script src="./dashboard.js?v=20261228a" defer></script>
+    <link rel="stylesheet" href="./styles.css?v=20261228c" />
+    <script src="./theme.js?v=20261228c"></script>
+    <script src="./dashboard.js?v=20261228c" defer></script>
   </head>
   <body>
     <a class="skip-link" href="#dashboard">Skip to dashboard</a>
@@ -249,59 +249,68 @@
       </div>
 
       <div class="container dashboard-shell dashboard-shell--body">
-        <!-- 2. KPI Summary Grid -->
+        <!-- 2. KPI Summary & Discipline Breakdown -->
         <section aria-labelledby="kpi-heading">
-          <div class="kpi-grid">
-            <article class="card kpi-card">
-              <span class="kpi-label">Visitors</span>
-              <div class="kpi-split-3">
-                <div class="kpi-split-col">
-                  <span class="kpi-split-label">Total</span>
-                  <span id="kpi-visitors" class="kpi-value">--</span>
+          <div class="overview-grid">
+            <div class="kpi-stack">
+              <article class="card kpi-card">
+                <span class="kpi-label">Questions Answered</span>
+                <div class="kpi-split-2">
+                  <div class="kpi-split-col">
+                    <span class="kpi-split-label">Total</span>
+                    <span id="kpi-questions" class="kpi-value">--</span>
+                  </div>
+                  <div class="kpi-split-col">
+                    <span class="kpi-split-label">% Correct</span>
+                    <span id="kpi-questions-pct" class="kpi-split-value">--</span>
+                  </div>
                 </div>
-                <div class="kpi-split-col">
-                  <span class="kpi-split-label">Learners</span>
-                  <span id="kpi-visitors-learners" class="kpi-split-value">--</span>
+                <span id="kpi-questions-sub" class="kpi-sub">Selected window</span>
+              </article>
+              <article class="card kpi-card">
+                <span class="kpi-label">Visitors</span>
+                <div class="kpi-split-3">
+                  <div class="kpi-split-col">
+                    <span class="kpi-split-label">Total</span>
+                    <span id="kpi-visitors" class="kpi-value">--</span>
+                  </div>
+                  <div class="kpi-split-col">
+                    <span class="kpi-split-label">Learners</span>
+                    <span id="kpi-visitors-learners" class="kpi-split-value">--</span>
+                  </div>
+                  <div class="kpi-split-col">
+                    <span class="kpi-split-label">Educators</span>
+                    <span id="kpi-visitors-educators" class="kpi-split-value">--</span>
+                  </div>
                 </div>
-                <div class="kpi-split-col">
-                  <span class="kpi-split-label">Educators</span>
-                  <span id="kpi-visitors-educators" class="kpi-split-value">--</span>
+                <span id="kpi-visitors-sub" class="kpi-sub">Selected window</span>
+              </article>
+              <article class="card kpi-card">
+                <span class="kpi-label">Page Views</span>
+                <div class="kpi-split-3">
+                  <div class="kpi-split-col">
+                    <span class="kpi-split-label">Total</span>
+                    <span id="kpi-pageviews" class="kpi-value">--</span>
+                  </div>
+                  <div class="kpi-split-col">
+                    <span class="kpi-split-label">Learners</span>
+                    <span id="kpi-pageviews-learners" class="kpi-split-value">--</span>
+                  </div>
+                  <div class="kpi-split-col">
+                    <span class="kpi-split-label">Educators</span>
+                    <span id="kpi-pageviews-educators" class="kpi-split-value">--</span>
+                  </div>
                 </div>
+                <span id="kpi-pageviews-sub" class="kpi-sub">Selected window</span>
+              </article>
+            </div>
+            <div class="overview-discipline-slot">
+              <div class="card discipline-card" aria-labelledby="disciplines-heading">
+                <h2 id="disciplines-heading" class="section-title">Questions by Discipline</h2>
+                <p id="disciplines-note" class="meta-text">Attempted questions and accuracy by discipline</p>
+                <div id="disciplines-list" class="table-wrap discipline-table-wrap"></div>
               </div>
-              <span id="kpi-visitors-sub" class="kpi-sub">Selected window</span>
-            </article>
-            <article class="card kpi-card">
-              <span class="kpi-label">Page Views</span>
-              <div class="kpi-split-3">
-                <div class="kpi-split-col">
-                  <span class="kpi-split-label">Total</span>
-                  <span id="kpi-pageviews" class="kpi-value">--</span>
-                </div>
-                <div class="kpi-split-col">
-                  <span class="kpi-split-label">Learners</span>
-                  <span id="kpi-pageviews-learners" class="kpi-split-value">--</span>
-                </div>
-                <div class="kpi-split-col">
-                  <span class="kpi-split-label">Educators</span>
-                  <span id="kpi-pageviews-educators" class="kpi-split-value">--</span>
-                </div>
-              </div>
-              <span id="kpi-pageviews-sub" class="kpi-sub">Selected window</span>
-            </article>
-            <article class="card kpi-card">
-              <span class="kpi-label">Questions Answered</span>
-              <div class="kpi-split-2">
-                <div class="kpi-split-col">
-                  <span class="kpi-split-label">Total</span>
-                  <span id="kpi-questions" class="kpi-value">--</span>
-                </div>
-                <div class="kpi-split-col">
-                  <span class="kpi-split-label">% Correct</span>
-                  <span id="kpi-questions-pct" class="kpi-split-value">--</span>
-                </div>
-              </div>
-              <span id="kpi-questions-sub" class="kpi-sub">Selected window</span>
-            </article>
+            </div>
           </div>
         </section>
 
@@ -365,9 +374,9 @@
           </div>
         </section>
 
-        <!-- 6. Top OER Pages -->
+        <!-- 7. Top Pages -->
         <section class="card card--half-center" aria-labelledby="pages-heading">
-          <h2 id="pages-heading" class="section-title">Top OER Pages</h2>
+          <h2 id="pages-heading" class="section-title">Top Pages</h2>
           <p id="pages-note" class="meta-text">Query strings are stripped before aggregation</p>
           <div id="pages-list" class="table-wrap"></div>
         </section>

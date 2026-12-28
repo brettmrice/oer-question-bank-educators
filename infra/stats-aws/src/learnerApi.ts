@@ -1,5 +1,5 @@
 import { GetParameterCommand, SSMClient } from '@aws-sdk/client-ssm';
-import type { PracticeStats } from './types';
+import type { DisciplinePracticeStat, PracticeStats } from './types';
 
 const SSM_TOKEN_CACHE_TTL_MS = 20 * 60 * 1000;
 
@@ -20,6 +20,36 @@ function parseFiniteNonNegativeInt(value: unknown, fallback = 0): number {
 
 function parseFiniteNumber(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function parseDisciplineStatsList(raw: unknown): DisciplinePracticeStat[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: DisciplinePracticeStat[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const code =
+      typeof rec.disciplineCode === 'string'
+        ? rec.disciplineCode.trim().toUpperCase()
+        : '';
+    if (!code) continue;
+    const count = parseFiniteNumber(rec.questionsAnswered);
+    if (count === null || Math.round(count) <= 0) continue;
+    const rawPct = parseFiniteNumber(rec.percentCorrect);
+    const percentCorrect =
+      rawPct === null ? null : Math.max(0, Math.min(100, Math.round(rawPct)));
+    out.push({
+      disciplineCode: code,
+      questionsAnswered: Math.round(count),
+      percentCorrect,
+    });
+  }
+  out.sort(
+    (a, b) =>
+      b.questionsAnswered - a.questionsAnswered ||
+      a.disciplineCode.localeCompare(b.disciplineCode),
+  );
+  return out;
 }
 
 async function getBearerToken(
@@ -133,6 +163,17 @@ export async function fetchPracticeStats(
           }
         : undefined;
     const questionsPercentCorrect = parseFiniteNumber(data.questionsPercentCorrect);
+    const disciplineStats = parseDisciplineStatsList(data.disciplineStats);
+    const rawDiscRanges = data.disciplineStatsByRange;
+    const disciplineStatsByRange =
+      rawDiscRanges && typeof rawDiscRanges === 'object'
+        ? {
+            '7d': parseDisciplineStatsList(rawDiscRanges['7d']) ?? [],
+            '30d': parseDisciplineStatsList(rawDiscRanges['30d']) ?? [],
+            '90d': parseDisciplineStatsList(rawDiscRanges['90d']) ?? [],
+            allTime: parseDisciplineStatsList(rawDiscRanges.allTime) ?? [],
+          }
+        : undefined;
 
     return {
       generatedAt:
@@ -143,6 +184,8 @@ export async function fetchPracticeStats(
       ...(questionsAnsweredRanges ? { questionsAnsweredRanges } : {}),
       ...(questionsPercentCorrect !== undefined ? { questionsPercentCorrect } : {}),
       ...(questionsPercentCorrectRanges ? { questionsPercentCorrectRanges } : {}),
+      ...(disciplineStats ? { disciplineStats } : {}),
+      ...(disciplineStatsByRange ? { disciplineStatsByRange } : {}),
       distinctQuestionsPracticed: parseFiniteNonNegativeInt(data.distinctQuestionsPracticed, 0),
       completedExams: parseFiniteNonNegativeInt(data.completedExams, 0),
       examQuestionsCompleted: parseFiniteNonNegativeInt(data.examQuestionsCompleted, 0),

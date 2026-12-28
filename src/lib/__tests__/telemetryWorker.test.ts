@@ -454,6 +454,182 @@ describe('worker telemetry endpoints', () => {
     });
   });
 
+  it('returns disciplineStats and disciplineStatsByRange with global_question_stats fallback for allTime', async () => {
+    const makeMockDb = (opts: {
+      benchmarkTotal: number;
+      examTotal: number;
+    }): D1DatabaseLike => {
+      const makeStmt = (sql: string): D1PreparedStatementLike => ({
+        bind: () => makeStmt(sql),
+        first: async <T,>() => {
+          if (sql.includes('FROM global_question_stats')) {
+            return {
+              questions_answered: opts.benchmarkTotal,
+              questions_correct: Math.round(opts.benchmarkTotal * 0.7),
+              distinct_questions_practiced: 50,
+            } as T;
+          }
+          if (sql.includes('FROM learner_attempts')) {
+            return {
+              completed_exams: 5,
+              exam_questions_completed: opts.examTotal,
+              exam_questions_correct: Math.round(opts.examTotal * 0.6),
+              exam_questions_7d: 20,
+              exam_correct_7d: 15,
+              exam_questions_30d: 40,
+              exam_correct_30d: 28,
+              exam_questions_90d: 60,
+              exam_correct_90d: 42,
+            } as T;
+          }
+          if (sql.includes('FROM courses')) {
+            return { active_courses: 1 } as T;
+          }
+          return null;
+        },
+        all: async <T,>() => {
+          if (sql.includes('json_each')) {
+            return {
+              results: [
+                {
+                  discipline_code: 'CH',
+                  total_all_time: 20,
+                  correct_all_time: 12,
+                  total_7d: 5,
+                  correct_7d: 4,
+                  total_30d: 10,
+                  correct_30d: 7,
+                  total_90d: 20,
+                  correct_90d: 12,
+                },
+                {
+                  discipline_code: 'CH_01',
+                  total_all_time: 5,
+                  correct_all_time: 4,
+                  total_7d: 0,
+                  correct_7d: 0,
+                  total_30d: 5,
+                  correct_30d: 4,
+                  total_90d: 5,
+                  correct_90d: 4,
+                },
+                {
+                  discipline_code: 'CH_04',
+                  total_all_time: 5,
+                  correct_all_time: 2,
+                  total_7d: 5,
+                  correct_7d: 2,
+                  total_30d: 5,
+                  correct_30d: 2,
+                  total_90d: 5,
+                  correct_90d: 2,
+                },
+                {
+                  discipline_code: 'HE',
+                  total_all_time: 40,
+                  correct_all_time: 30,
+                  total_7d: 15,
+                  correct_7d: 11,
+                  total_30d: 30,
+                  correct_30d: 21,
+                  total_90d: 40,
+                  correct_90d: 30,
+                },
+                {
+                  discipline_code: 'UNKNOWN_CODE',
+                  total_all_time: 100,
+                  correct_all_time: 100,
+                  total_7d: 100,
+                  correct_7d: 100,
+                  total_30d: 100,
+                  correct_30d: 100,
+                  total_90d: 100,
+                  correct_90d: 100,
+                },
+              ] as T[],
+            };
+          }
+          if (sql.includes('GROUP BY UPPER(TRIM(discipline_code))')) {
+            return {
+              results: [
+                { discipline_code: 'BB', total: 80, correct: 60 },
+                { discipline_code: 'MI', total: 120, correct: 84 },
+                { discipline_code: 'UA', total: 0, correct: 0 },
+              ] as T[],
+            };
+          }
+          return { results: [] };
+        },
+        run: async () => ({ success: true }),
+      });
+      return {
+        prepare: (sql: string) => makeStmt(sql),
+        batch: async () => [],
+      };
+    };
+
+    // Case 1: benchmarkTotal > examTotal -> allTime uses global_question_stats
+    const resBench = await handleLearnerApiRequest(
+      new Request('https://api.example/api/telemetry/impact-summary', {
+        method: 'GET',
+        headers: { Authorization: 'Bearer impact-token' },
+      }),
+      {
+        DB: makeMockDb({ benchmarkTotal: 200, examTotal: 60 }),
+        ALLOWED_ORIGINS: 'https://educators.mlsascp.prof',
+        IMPACT_SUMMARY_TOKEN: 'impact-token',
+      },
+    );
+    expect(resBench.status).toBe(200);
+    const bodyBench = (await resBench.json()) as {
+      disciplineStats: unknown;
+      disciplineStatsByRange: Record<string, unknown>;
+    };
+    expect(bodyBench.disciplineStats).toEqual([
+      { disciplineCode: 'MI', questionsAnswered: 120, percentCorrect: 70 },
+      { disciplineCode: 'BB', questionsAnswered: 80, percentCorrect: 75 },
+    ]);
+    expect(bodyBench.disciplineStatsByRange).toEqual({
+      '7d': [
+        { disciplineCode: 'HE', questionsAnswered: 15, percentCorrect: 73 },
+        { disciplineCode: 'CH', questionsAnswered: 10, percentCorrect: 60 },
+      ],
+      '30d': [
+        { disciplineCode: 'HE', questionsAnswered: 30, percentCorrect: 70 },
+        { disciplineCode: 'CH', questionsAnswered: 20, percentCorrect: 65 },
+      ],
+      '90d': [
+        { disciplineCode: 'HE', questionsAnswered: 40, percentCorrect: 75 },
+        { disciplineCode: 'CH', questionsAnswered: 30, percentCorrect: 60 },
+      ],
+      allTime: [
+        { disciplineCode: 'MI', questionsAnswered: 120, percentCorrect: 70 },
+        { disciplineCode: 'BB', questionsAnswered: 80, percentCorrect: 75 },
+      ],
+    });
+
+    // Case 2: examTotal >= benchmarkTotal -> allTime uses learner_attempts
+    const resAttempts = await handleLearnerApiRequest(
+      new Request('https://api.example/api/telemetry/impact-summary', {
+        method: 'GET',
+        headers: { Authorization: 'Bearer impact-token' },
+      }),
+      {
+        DB: makeMockDb({ benchmarkTotal: 20, examTotal: 60 }),
+        ALLOWED_ORIGINS: 'https://educators.mlsascp.prof',
+        IMPACT_SUMMARY_TOKEN: 'impact-token',
+      },
+    );
+    expect(resAttempts.status).toBe(200);
+    const bodyAttempts = (await resAttempts.json()) as {
+      disciplineStats: unknown;
+    };
+    expect(bodyAttempts.disciplineStats).toEqual([
+      { disciplineCode: 'HE', questionsAnswered: 40, percentCorrect: 75 },
+      { disciplineCode: 'CH', questionsAnswered: 30, percentCorrect: 60 },
+    ]);
+  });
+
   it('enforces SEC-05 strict allowlists, password/pat key blocking, and CSV formula neutralization', async () => {
     const { db, rows } = createMockTelemetryDb();
     const env: LearnerApiEnv = {

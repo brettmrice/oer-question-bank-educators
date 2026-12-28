@@ -101,6 +101,12 @@ export interface EventCount {
   users: number;
 }
 
+export interface DisciplinePracticeStat {
+  disciplineCode: string;
+  questionsAnswered: number;
+  percentCorrect: number | null;
+}
+
 export interface PracticeStats {
   generatedAt: string;
   questionsAnswered: number;
@@ -116,6 +122,13 @@ export interface PracticeStats {
     '30d': number | null;
     '90d': number | null;
     allTime: number | null;
+  };
+  disciplineStats?: DisciplinePracticeStat[];
+  disciplineStatsByRange?: {
+    '7d': DisciplinePracticeStat[];
+    '30d': DisciplinePracticeStat[];
+    '90d': DisciplinePracticeStat[];
+    allTime: DisciplinePracticeStat[];
   };
   distinctQuestionsPracticed: number;
   completedExams: number;

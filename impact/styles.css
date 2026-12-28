@@ -1301,12 +1301,62 @@ html:not([data-theme="dark"]) .icon-moon {
   margin: 0.5rem 0 0;
 }
 
+.overview-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+  align-items: stretch;
+}
+
+.kpi-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+  min-width: 0;
+}
+
+.overview-discipline-slot {
+  position: relative;
+  min-width: 0;
+}
+
+.discipline-card {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.discipline-table-wrap {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+
+.discipline-table-wrap .pages-table thead th {
+  position: sticky;
+  top: 0;
+  background: var(--bg-surface);
+  z-index: 1;
+}
+
 @media (max-width: 860px) {
   .pulse-card,
+  .overview-grid,
   .two-col,
   .kpi-grid,
   .portal-cards {
     grid-template-columns: 1fr;
+  }
+
+  .discipline-card {
+    position: static;
+  }
+
+  .discipline-table-wrap {
+    overflow-y: visible;
   }
 
   .card--half-center {

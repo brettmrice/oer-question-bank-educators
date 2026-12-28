@@ -153,6 +153,63 @@
       "90d": 75,
       "allTime": 74
     },
+    "disciplineStats": [
+      { "disciplineCode": "HE", "questionsAnswered": 41200, "percentCorrect": 76 },
+      { "disciplineCode": "CH", "questionsAnswered": 38450, "percentCorrect": 71 },
+      { "disciplineCode": "MI", "questionsAnswered": 35920, "percentCorrect": 74 },
+      { "disciplineCode": "BB", "questionsAnswered": 31800, "percentCorrect": 73 },
+      { "disciplineCode": "IM", "questionsAnswered": 14600, "percentCorrect": 77 },
+      { "disciplineCode": "UA", "questionsAnswered": 9850, "percentCorrect": 81 },
+      { "disciplineCode": "MB", "questionsAnswered": 6400, "percentCorrect": 69 },
+      { "disciplineCode": "BF", "questionsAnswered": 4200, "percentCorrect": 75 },
+      { "disciplineCode": "LO", "questionsAnswered": 4000, "percentCorrect": 80 }
+    ],
+    "disciplineStatsByRange": {
+      "7d": [
+        { "disciplineCode": "HE", "questionsAnswered": 2540, "percentCorrect": 79 },
+        { "disciplineCode": "CH", "questionsAnswered": 2310, "percentCorrect": 75 },
+        { "disciplineCode": "MI", "questionsAnswered": 2120, "percentCorrect": 78 },
+        { "disciplineCode": "BB", "questionsAnswered": 1950, "percentCorrect": 77 },
+        { "disciplineCode": "IM", "questionsAnswered": 920, "percentCorrect": 81 },
+        { "disciplineCode": "UA", "questionsAnswered": 620, "percentCorrect": 84 },
+        { "disciplineCode": "MB", "questionsAnswered": 380, "percentCorrect": 72 },
+        { "disciplineCode": "BF", "questionsAnswered": 210, "percentCorrect": 78 },
+        { "disciplineCode": "LO", "questionsAnswered": 190, "percentCorrect": 82 }
+      ],
+      "30d": [
+        { "disciplineCode": "HE", "questionsAnswered": 10840, "percentCorrect": 77 },
+        { "disciplineCode": "CH", "questionsAnswered": 10120, "percentCorrect": 73 },
+        { "disciplineCode": "MI", "questionsAnswered": 9460, "percentCorrect": 76 },
+        { "disciplineCode": "BB", "questionsAnswered": 8410, "percentCorrect": 75 },
+        { "disciplineCode": "IM", "questionsAnswered": 3890, "percentCorrect": 78 },
+        { "disciplineCode": "UA", "questionsAnswered": 2540, "percentCorrect": 82 },
+        { "disciplineCode": "MB", "questionsAnswered": 1680, "percentCorrect": 71 },
+        { "disciplineCode": "BF", "questionsAnswered": 1040, "percentCorrect": 76 },
+        { "disciplineCode": "LO", "questionsAnswered": 940, "percentCorrect": 80 }
+      ],
+      "90d": [
+        { "disciplineCode": "HE", "questionsAnswered": 27650, "percentCorrect": 76 },
+        { "disciplineCode": "CH", "questionsAnswered": 25780, "percentCorrect": 72 },
+        { "disciplineCode": "MI", "questionsAnswered": 24020, "percentCorrect": 75 },
+        { "disciplineCode": "BB", "questionsAnswered": 21340, "percentCorrect": 74 },
+        { "disciplineCode": "IM", "questionsAnswered": 9720, "percentCorrect": 77 },
+        { "disciplineCode": "UA", "questionsAnswered": 6480, "percentCorrect": 81 },
+        { "disciplineCode": "MB", "questionsAnswered": 4210, "percentCorrect": 70 },
+        { "disciplineCode": "BF", "questionsAnswered": 2780, "percentCorrect": 75 },
+        { "disciplineCode": "LO", "questionsAnswered": 2620, "percentCorrect": 79 }
+      ],
+      "allTime": [
+        { "disciplineCode": "HE", "questionsAnswered": 41200, "percentCorrect": 76 },
+        { "disciplineCode": "CH", "questionsAnswered": 38450, "percentCorrect": 71 },
+        { "disciplineCode": "MI", "questionsAnswered": 35920, "percentCorrect": 74 },
+        { "disciplineCode": "BB", "questionsAnswered": 31800, "percentCorrect": 73 },
+        { "disciplineCode": "IM", "questionsAnswered": 14600, "percentCorrect": 77 },
+        { "disciplineCode": "UA", "questionsAnswered": 9850, "percentCorrect": 81 },
+        { "disciplineCode": "MB", "questionsAnswered": 6400, "percentCorrect": 69 },
+        { "disciplineCode": "BF", "questionsAnswered": 4200, "percentCorrect": 75 },
+        { "disciplineCode": "LO", "questionsAnswered": 4000, "percentCorrect": 80 }
+      ]
+    },
     "distinctQuestionsPracticed": 1840,
     "completedExams": 1425,
     "examQuestionsCompleted": 41250,

@@ -153,4 +153,56 @@ describe('fetchPracticeStats SSM caching and numeric sanitization', () => {
     expect(stats?.telemetrySessions).toBe(8);
     expect(stats?.telemetryEvents).toBe(0);
   });
+
+  it('sanitizes and sorts disciplineStats and disciplineStatsByRange', async () => {
+    const mockFetch = vi.fn(async () => {
+      return new Response(
+        JSON.stringify({
+          generatedAt: '2026-12-28T12:00:00Z',
+          questionsAnswered: 60,
+          disciplineStats: [
+            { disciplineCode: ' ch ', questionsAnswered: 15.6, percentCorrect: 120 },
+            { disciplineCode: 'he', questionsAnswered: 44, percentCorrect: 74.6 },
+            { disciplineCode: '', questionsAnswered: 10, percentCorrect: 50 },
+            { disciplineCode: 'BB', questionsAnswered: 0, percentCorrect: 80 },
+            { disciplineCode: 'MI', questionsAnswered: 'bad', percentCorrect: 60 },
+            { disciplineCode: 'UA', questionsAnswered: 4, percentCorrect: 'nope' },
+          ],
+          disciplineStatsByRange: {
+            '7d': [{ disciplineCode: 'bb', questionsAnswered: 5, percentCorrect: -10 }],
+            '30d': [{ disciplineCode: 'he', questionsAnswered: 12, percentCorrect: 75 }],
+            '90d': 'invalid',
+            allTime: [{ disciplineCode: 'he', questionsAnswered: 44, percentCorrect: 75 }],
+          },
+          distinctQuestionsPracticed: 30,
+          completedExams: 2,
+          examQuestionsCompleted: 60,
+          activeCourses: 1,
+          telemetryConfigured: true,
+          quizExports: 0,
+          telemetrySessions: 0,
+          telemetryEvents: 0,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as unknown as typeof fetch;
+
+    const stats = await fetchPracticeStats(
+      'https://api.example.test/impact-summary',
+      undefined,
+      { fetchFn: mockFetch, tokenOverride: 'override-token' },
+    );
+
+    expect(stats?.disciplineStats).toEqual([
+      { disciplineCode: 'HE', questionsAnswered: 44, percentCorrect: 75 },
+      { disciplineCode: 'CH', questionsAnswered: 16, percentCorrect: 100 },
+      { disciplineCode: 'UA', questionsAnswered: 4, percentCorrect: null },
+    ]);
+    expect(stats?.disciplineStatsByRange).toEqual({
+      '7d': [{ disciplineCode: 'BB', questionsAnswered: 5, percentCorrect: 0 }],
+      '30d': [{ disciplineCode: 'HE', questionsAnswered: 12, percentCorrect: 75 }],
+      '90d': [],
+      allTime: [{ disciplineCode: 'HE', questionsAnswered: 44, percentCorrect: 75 }],
+    });
+  });
 });

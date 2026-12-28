@@ -20,6 +20,9 @@ const TELEMETRY_THEME_RE = /^(light|dark)$/;
 const TELEMETRY_APP_VERSION_RE = /^[A-Za-z0-9_.-]{1,32}$/;
 
 const ALLOWED_APP_MODES = new Set(['educator', 'learner']);
+const KNOWN_DISCIPLINE_CODES = new Set([
+  'BB', 'BF', 'CG', 'CH', 'CYM', 'HE', 'IM', 'LO', 'MB', 'MI', 'QLS', 'UA',
+]);
 const ALLOWED_EVENT_FAMILIES = new Set([
   'consent',
   'workflow',
@@ -506,6 +509,8 @@ export async function handlePublicTelemetryRoute(
       courseStatsRow,
       telemetryStatsRow,
       dailyRespRow,
+      attemptDisciplineRows,
+      benchmarkDisciplineRows,
     ] = await Promise.all([
       env.DB.prepare(
         `SELECT COALESCE(SUM(attempt_count), 0) AS questions_answered,
@@ -581,6 +586,49 @@ export async function handlePublicTelemetryRoute(
           correct_90d: number | null;
         }>()
         .catch(() => null),
+      env.DB.prepare(
+        `SELECT UPPER(TRIM(COALESCE(json_extract(item.value, '$.disciplineCode'), ''))) AS discipline_code,
+                COUNT(*) AS total_all_time,
+                COALESCE(SUM(CASE WHEN json_extract(item.value, '$.isCorrect') = 1 THEN 1 ELSE 0 END), 0) AS correct_all_time,
+                COALESCE(SUM(CASE WHEN la.completed_at >= ?1 THEN 1 ELSE 0 END), 0) AS total_7d,
+                COALESCE(SUM(CASE WHEN la.completed_at >= ?1 AND json_extract(item.value, '$.isCorrect') = 1 THEN 1 ELSE 0 END), 0) AS correct_7d,
+                COALESCE(SUM(CASE WHEN la.completed_at >= ?2 THEN 1 ELSE 0 END), 0) AS total_30d,
+                COALESCE(SUM(CASE WHEN la.completed_at >= ?2 AND json_extract(item.value, '$.isCorrect') = 1 THEN 1 ELSE 0 END), 0) AS correct_30d,
+                COALESCE(SUM(CASE WHEN la.completed_at >= ?3 THEN 1 ELSE 0 END), 0) AS total_90d,
+                COALESCE(SUM(CASE WHEN la.completed_at >= ?3 AND json_extract(item.value, '$.isCorrect') = 1 THEN 1 ELSE 0 END), 0) AS correct_90d
+         FROM learner_attempts la,
+              json_each(la.payload_json, '$.items') AS item
+         WHERE la.status = 'completed'
+           AND json_valid(la.payload_json) = 1
+           AND json_type(la.payload_json, '$.items') = 'array'
+         GROUP BY UPPER(TRIM(COALESCE(json_extract(item.value, '$.disciplineCode'), '')))`,
+      )
+        .bind(cutoff7d, cutoff30d, cutoff90d)
+        .all<{
+          discipline_code: string | null;
+          total_all_time: number | null;
+          correct_all_time: number | null;
+          total_7d: number | null;
+          correct_7d: number | null;
+          total_30d: number | null;
+          correct_30d: number | null;
+          total_90d: number | null;
+          correct_90d: number | null;
+        }>()
+        .catch(() => ({ results: [] })),
+      env.DB.prepare(
+        `SELECT UPPER(TRIM(discipline_code)) AS discipline_code,
+                COALESCE(SUM(attempt_count), 0) AS total,
+                COALESCE(SUM(correct_count), 0) AS correct
+         FROM global_question_stats
+         GROUP BY UPPER(TRIM(discipline_code))`,
+      )
+        .all<{
+          discipline_code: string | null;
+          total: number | null;
+          correct: number | null;
+        }>()
+        .catch(() => ({ results: [] })),
     ]);
 
     const pickWindowStats = (candidates: Array<{ total: number; correct: number }>) => {
@@ -596,10 +644,87 @@ export async function handlePublicTelemetryRoute(
       };
     };
 
+    interface DisciplineStatEntry {
+      disciplineCode: string;
+      questionsAnswered: number;
+      percentCorrect: number | null;
+    }
+
+    const buildDisciplineStats = (
+      rows: Array<{ disciplineCode: string; total: number; correct: number }>,
+    ): DisciplineStatEntry[] => {
+      const merged = new Map<string, { total: number; correct: number }>();
+      for (const r of rows) {
+        const code = r.disciplineCode.split('_')[0];
+        if (!KNOWN_DISCIPLINE_CODES.has(code) || r.total <= 0) continue;
+        const curr = merged.get(code) ?? { total: 0, correct: 0 };
+        curr.total += r.total;
+        curr.correct += r.correct;
+        merged.set(code, curr);
+      }
+      return Array.from(merged.entries())
+        .map(([disciplineCode, counts]) => ({
+          disciplineCode,
+          questionsAnswered: counts.total,
+          percentCorrect: counts.total > 0 ? Math.round((counts.correct / counts.total) * 100) : null,
+        }))
+        .sort(
+          (a, b) =>
+            b.questionsAnswered - a.questionsAnswered ||
+            a.disciplineCode.localeCompare(b.disciplineCode),
+        );
+    };
+
+    const attemptDiscResults = attemptDisciplineRows?.results ?? [];
+    const benchmarkDiscResults = benchmarkDisciplineRows?.results ?? [];
+
     const benchmarkQuestionsAnswered = Number(questionStatsRow?.questions_answered ?? 0);
     const benchmarkQuestionsCorrect = Number(questionStatsRow?.questions_correct ?? 0);
     const examQuestionsCompleted = Number(attemptStatsRow?.exam_questions_completed ?? 0);
     const examQuestionsCorrect = Number(attemptStatsRow?.exam_questions_correct ?? 0);
+
+    const benchmarkDiscStats = buildDisciplineStats(
+      benchmarkDiscResults.map((r) => ({
+        disciplineCode: String(r.discipline_code ?? '').trim().toUpperCase(),
+        total: Number(r.total ?? 0),
+        correct: Number(r.correct ?? 0),
+      })),
+    );
+    const attemptDiscAllTime = buildDisciplineStats(
+      attemptDiscResults.map((r) => ({
+        disciplineCode: String(r.discipline_code ?? '').trim().toUpperCase(),
+        total: Number(r.total_all_time ?? 0),
+        correct: Number(r.correct_all_time ?? 0),
+      })),
+    );
+
+    const disciplineStatsByRange = {
+      '7d': buildDisciplineStats(
+        attemptDiscResults.map((r) => ({
+          disciplineCode: String(r.discipline_code ?? '').trim().toUpperCase(),
+          total: Number(r.total_7d ?? 0),
+          correct: Number(r.correct_7d ?? 0),
+        })),
+      ),
+      '30d': buildDisciplineStats(
+        attemptDiscResults.map((r) => ({
+          disciplineCode: String(r.discipline_code ?? '').trim().toUpperCase(),
+          total: Number(r.total_30d ?? 0),
+          correct: Number(r.correct_30d ?? 0),
+        })),
+      ),
+      '90d': buildDisciplineStats(
+        attemptDiscResults.map((r) => ({
+          disciplineCode: String(r.discipline_code ?? '').trim().toUpperCase(),
+          total: Number(r.total_90d ?? 0),
+          correct: Number(r.correct_90d ?? 0),
+        })),
+      ),
+      allTime:
+        benchmarkQuestionsAnswered > examQuestionsCompleted && benchmarkDiscStats.length > 0
+          ? benchmarkDiscStats
+          : attemptDiscAllTime,
+    };
 
     // Verified totals come strictly from learner_attempts and global_question_stats;
     // unauthenticated daily_question_responses are segregated below.
@@ -637,6 +762,8 @@ export async function handlePublicTelemetryRoute(
         questionsAnsweredRanges,
         questionsPercentCorrect: questionsPercentCorrectRanges.allTime,
         questionsPercentCorrectRanges,
+        disciplineStats: disciplineStatsByRange.allTime,
+        disciplineStatsByRange,
         unverifiedQuestionResponses: Number(dailyRespRow?.total_all_time ?? 0),
         unverifiedQuestionResponsesRanges: {
           '7d': Number(dailyRespRow?.total_7d ?? 0),

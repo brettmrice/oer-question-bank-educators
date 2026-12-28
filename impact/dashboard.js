@@ -909,6 +909,98 @@
     return path;
   }
 
+  var DISCIPLINE_NAMES = {
+    BB: 'Blood Banking',
+    BF: 'Body Fluids',
+    CG: 'Cytogenetics',
+    CH: 'Chemistry',
+    CYM: 'Cytometry',
+    HE: 'Hematology',
+    IM: 'Immunology',
+    LO: 'Laboratory Operations',
+    MB: 'Molecular Biology',
+    MI: 'Microbiology',
+    QLS: 'Laboratory Safety',
+    UA: 'Urinalysis',
+  };
+
+  function renderDisciplineStats(history) {
+    var container = document.getElementById('disciplines-list');
+    var note = document.getElementById('disciplines-note');
+    if (!container) return;
+    clear(container);
+
+    var range = state.range;
+    var prefix = resolveRangeLabel(range, 'prefix');
+    if (note) {
+      note.textContent = prefix + ' · Attempted questions & accuracy';
+    }
+
+    var practice = history && history.practiceStats;
+    var raw = null;
+    if (practice) {
+      if (practice.disciplineStatsByRange && Array.isArray(practice.disciplineStatsByRange[range])) {
+        raw = practice.disciplineStatsByRange[range];
+      } else if ((range === 'allTime' || !practice.disciplineStatsByRange) && Array.isArray(practice.disciplineStats)) {
+        raw = practice.disciplineStats;
+      }
+    }
+
+    var rows = Array.isArray(raw)
+      ? raw
+          .filter(function (item) {
+            return (
+              item &&
+              typeof item.disciplineCode === 'string' &&
+              typeof item.questionsAnswered === 'number' &&
+              Number.isFinite(item.questionsAnswered) &&
+              item.questionsAnswered > 0
+            );
+          })
+          .map(function (item) {
+            var code = item.disciplineCode.trim().toUpperCase();
+            return {
+              name: DISCIPLINE_NAMES[code] || code,
+              questionsAnswered: Math.round(item.questionsAnswered),
+              percentCorrect:
+                typeof item.percentCorrect === 'number' && Number.isFinite(item.percentCorrect)
+                  ? Math.round(item.percentCorrect)
+                  : null,
+            };
+          })
+          .sort(function (a, b) {
+            return b.questionsAnswered - a.questionsAnswered || a.name.localeCompare(b.name);
+          })
+      : [];
+
+    if (rows.length === 0) {
+      container.appendChild(el('p', 'empty-state', 'No question data recorded yet.'));
+      return;
+    }
+
+    var table = el('table', 'pages-table');
+    var thead = el('thead');
+    var hr = el('tr');
+    hr.appendChild(el('th', '', 'Discipline'));
+    hr.appendChild(el('th', 'num', 'Questions'));
+    hr.appendChild(el('th', 'num', '% Correct'));
+    thead.appendChild(hr);
+    table.appendChild(thead);
+
+    var tbody = el('tbody');
+    rows.forEach(function (row) {
+      var tr = el('tr');
+      tr.appendChild(el('td', '', row.name));
+      tr.appendChild(el('td', 'num', formatNumber(row.questionsAnswered)));
+      tr.appendChild(
+        el('td', 'num', row.percentCorrect !== null ? row.percentCorrect + '%' : '--')
+      );
+      tbody.appendChild(tr);
+    });
+    table.appendChild(tbody);
+    container.appendChild(table);
+  }
+
   function renderTopPages(pages) {
     var container = document.getElementById('pages-list');
     if (!container) return;
@@ -1001,6 +1093,7 @@
 
     renderBarList('countries-list', countries, 'label', 'users', 'users');
     renderBarList('states-list', usStates, 'label', 'users', 'users');
+    renderDisciplineStats(history);
     renderTopPages(topPages);
 
     var threshold = history.minCellThreshold || 1;
